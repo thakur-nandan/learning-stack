@@ -1,0 +1,87 @@
+---
+title: 'Language Model Harnesses Are Compositional Generalizers'
+description: Zhang and Khattab argue that generalization should be the harness's job. A good harness makes every model call locally in-distribution, so tasks with the same decomposition look alike to the model. RL-training a recursive language model on short tasks transfers to 8–32× longer tasks and to new domains far better than training the plain Transformer.
+sidebar:
+  label: 'Harness generalization'
+  order: 40
+paper:
+  kind: blog
+  authors: Alex Zhang, Omar Khattab
+  year: 2026
+  venue: Blog post (MIT CSAIL), July 2026
+  links:
+    blog: https://alexzhang13.github.io/blog/2026/harness/
+    code: https://github.com/alexzhang13/rlm
+  track: agents
+  tier: extended
+  era: frontier
+  prereqs: [agents/paradigms/recursive-language-models]
+  tags: [harness-engineering, recursive-language-models, generalization, long-context, agentic-rl]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 1, R: 2 }
+questions:
+  - type: mechanism
+    q: 'Explain how the two parts of a recursive language model, context offloading and programmatic sub-calls, make the root model''s trajectory nearly the same for two tasks that share a decomposition but differ in length or domain, such as BrowseComp-Plus and OOLONG. Why does a ReAct-style agent that appends tool outputs to its context not get this benefit?'
+    covers:
+      - 'Context offloading stores the long input as a variable in a REPL, so the root model sees a short, task-agnostic description instead of the raw text.'
+      - 'Programmatic sub-calls run sub-models and tools as functions whose outputs go into variables, so task-specific content need not return to the root context.'
+      - 'The root model then writes similar code (chunk, fan out sub-calls, aggregate) for both tasks, so its tokens look alike: the harness groups the tasks into one equivalence class.'
+      - 'A ReAct or Claude Code style agent appends every observation to a growing prefix, so long or new-domain tasks produce out-of-distribution contexts (context rot).'
+      - 'Each sub-call handles a small piece that is in-distribution on its own, which is what locally in-distribution means.'
+  - type: derive
+    q: 'The appendix measures how close evaluation trajectories are to training ones by averaging, over evaluation samples, the minimum distance to any earlier training trajectory, using token edit distance, 3-gram containment, Jaccard, weighted Jaccard and length ratio. Write the 3-gram containment distance and explain why the authors take a minimum over training trajectories, and why a content-blind length ratio is included.'
+    covers:
+      - 'Containment distance = 1 − |N3(eval) ∩ N3(train)| / |N3(eval)|, where N3 is the multiset of word 3-grams; it asks how much of the eval trajectory already appeared in a training trajectory.'
+      - 'Taking the minimum over earlier training trajectories finds the nearest seen trajectory, a nearest-neighbour test of whether the eval trajectory is in-distribution.'
+      - 'Averaging that nearest distance over eval samples gives one number per checkpoint that can be compared between the RLM and the base Transformer.'
+      - 'The length ratio ignores content, so it shows how much of the similarity comes just from the RLM keeping its root context short and stable.'
+      - 'All of these are surface proxies; they do not show that the same decomposition strategy is used, which the authors admit.'
+  - type: critique
+    q: 'The essay claims about 10× more evaluation lift than training the Transformer directly, for the same training lift. Critique the evidence: what is held fixed, what could explain the gap besides compositional generalization, and what would make the claim stronger?'
+    covers:
+      - 'Same model (Qwen3-30B-A3B-Instruct-2507), same RL recipe and steps, but the RLM uses a different harness and 1.5–3× more training runtime, so compute is not matched.'
+      - 'The base Transformer must read 8–32× longer inputs at eval, beyond its training lengths even with YaRN, so part of the gap is plain long-context failure rather than poor composition.'
+      - 'For MRCRv2 the RLM needed a nudge to decompose before it learned a strategy that generalised, so success depends on finding the right decomposition.'
+      - 'These are the authors'' own experiments in a blog post on six length and three cross-domain tasks; independent replication and comparison with other harnesses (e.g. a memory-folding ReAct agent) are missing.'
+      - 'Stronger evidence: compute-matched baselines, more seeds, and tasks where the decomposition is not obvious from training.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** This essay argues that the harness, the program between the environment and the language model, is where **compositional generalization** should live. A good harness reduces unfamiliar or complex problems to calls that are each **locally in-distribution** for the model, so tasks that the harness handles with the same program look alike to the model. The authors test this by RL-training a [recursive language model](/learning-stack/agents/paradigms/recursive-language-models/) (RLM): trained on short tasks, it improves on tasks 8–32× longer, and trained on one domain, it transfers to another, while training the same Transformer without the harness barely transfers.
+
+## Key idea
+
+**New input versus new program.** Start with two illustrative tasks. Task A asks a question over a long log of TREC questions; task B asks a similar question over a long collection of web pages. A harness can solve both with the same control program: split the corpus into chunks, read each chunk with a sub-call, then aggregate the answers. The inputs differ, but the program does not, so the model at the top of the harness sees almost the same trajectory. A task C that needs a different tool sequence (say, search first, then follow links) is not a new input to the same program; it asks for a different program, which is a different and harder generalization claim.
+
+**The formal version.** The essay writes this as an equivalence relation $\sim_H$ on tasks: two tasks are equivalent under harness $H$ when $H$ reduces them to the same pattern of calls (A and B above). The model then only needs to learn the much smaller quotient set $\mathcal{T}/\sim_H$, one representative per class, rather than every task in $\mathcal{T}$.
+
+**Why harnesses, not weights.** Transformers are unreliable at composing what they learn, so post-training keeps adding environments and longer horizons. The authors propose that the harness carry a higher-level inductive bias: break a state $s$ that may be huge or unfamiliar into smaller observations $o$ that the model has effectively seen before.
+
+**How the RLM does it.**
+- **Context offloading.** The long input sits in a variable of a REPL (a read-eval-print loop: a code session the model writes into and runs); the root model never reads it directly, so different tasks start from nearly the same prompt.
+- **Programmatic sub-calls.** Tools and sub-models are functions in the REPL, and their outputs are stored in variables. Task-specific content can flow between sub-calls without entering the root context.
+
+Together these make the root model's trajectory on BrowseComp-Plus and OOLONG nearly identical in principle (the essay's Fig. 2), so learning one helps the other.
+
+<KeyPoints>
+- **Locally in-distribution calls.** Each model call should see something like its training data, even when the full task does not.
+- **Harnesses define equivalence classes.** Tasks with the same decomposition collapse to similar root trajectories, which is what enables transfer.
+- **Appending context breaks this.** ReAct-style agents grow one long history and drift out of distribution.
+- **Data still drives scaling;** the harness sets how well that data generalises.
+</KeyPoints>
+
+## Key results
+
+- **Setup.** Qwen3-30B-A3B-Instruct-2507 trained with prime-rl for 150 steps (batch 64, 4 rollouts each), as an RLM, as an RLM with a nudge to decompose, and as a plain Transformer (with YaRN for long inputs).
+- **Length generalization (Fig. 6).** Six environments (MRCRv2, GraphWalks, LongBenchPro, OOLONG, OOLONG-Pairs, Ada-LEval), training on short splits and evaluating on splits 8–32× longer. RLM evaluation scores rise with training reward; the Transformer's stay flat even when its training reward is higher. On four tasks the trained 30B RLM approaches or beats GPT-5.5 in the same harness. On MRCRv2 the nudge was needed to find a strategy that generalises.
+- **Cross-domain transfer (Fig. 7, 500 steps).** OOLONG TREC questions to spam questions; OBLIQ-Bench analogues from writing to math and descriptive search from Twitter stance to WildChat errors (scored by nDCG@10). The RLM's evaluation curve tracks its training curve; the Transformer improves little beyond learning the answer format.
+- **Cost.** RLM training takes 1.5–3× longer than the base model on the same tasks, but scales better as tasks get longer.
+- **Trajectory similarity (appendix).** On five surface metrics, RLM evaluation trajectories are closer to their nearest training trajectory than the Transformer's are. The authors note these proxies do not capture whether the same strategy is used.
+
+## Connections
+
+- **The harness being trained:** [recursive language models](/learning-stack/agents/paradigms/recursive-language-models/); **appended-context baselines:** [ReAct](/learning-stack/agents/fundamentals/react/), [CodeAct](/learning-stack/agents/autonomy/codeact/).
+- **Searching for harnesses automatically:** [Meta-Harness](/learning-stack/agents/frontier/meta-harness/); **learning a domain before tasks arrive:** [machine studying](/learning-stack/agents/frontier/machine-studying/).
+- **Why long appended context fails:** [context rot](/learning-stack/llm/long-context/context-rot/), [YaRN](/learning-stack/llm/long-context/yarn/), [context folding](/learning-stack/agents/memory/context-folding/).
+- **Benchmarks used:** [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) as the motivating example.

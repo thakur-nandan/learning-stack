@@ -1,0 +1,125 @@
+---
+title: 'Rank-R1: Enhancing Reasoning in LLM-based Document Rerankers via Reinforcement Learning'
+description: Rank-R1 adds an R1-style think-then-answer prompt to a setwise reranker and trains it with GRPO, using only MS MARCO relevance labels as the reward and no reasoning traces.
+sidebar:
+  label: Rank-R1
+  order: 14
+paper:
+  kind: paper
+  authors: Shengyao Zhuang, Xueguang Ma, Bevan Koopman, … Guido Zuccon
+  year: 2025
+  arxiv: '2503.06034'
+  links:
+    paper: https://arxiv.org/abs/2503.06034
+    code: https://github.com/ielab/llm-rankers/tree/main/Rank-R1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/rankgpt, ir/rerankers/rank1, rl/reasoning/deepseekmath-grpo]
+  tags: [reranking, setwise, reasoning, grpo, reinforcement-learning, bright]
+  minutes: 40
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Rank-R1 samples G = 8 completions per setwise prompt with a 0/1 reward. In one group, 3 completions pick the labelled document. Compute each completion''s advantage (with the population std, then with the sample std that PyTorch uses by default). Then, if the policy is right with probability p independently, compute the fraction of groups with no reward-driven policy-gradient signal at p = 0.7 and p = 0.95.'
+    covers:
+      - 'Mean = 3/8 = 0.375. Population std = sqrt(0.375 × 0.625) ≈ 0.484, so correct completions get (1 − 0.375)/0.484 ≈ +1.29 and wrong ones −0.375/0.484 ≈ −0.775. Check: 3 × 1.29 − 5 × 0.775 ≈ 0.'
+      - 'Sample std multiplies by sqrt(8/7): about 0.518, giving about +1.21 and −0.72. The signs and ratio are unchanged; only the step size moves.'
+      - 'With the raw std in the denominator an all-equal group gives 0/0; with a stabilised denominator, Aᵢ = (rᵢ − mean(r))/(std(r) + ε), every advantage is zero. Such groups occur with probability p^8 + (1 − p)^8, about 0.058 at p = 0.7 and about 0.66 at p = 0.95. They carry no reward-driven signal, though the KL regulariser can still contribute a gradient.'
+      - 'As the reranker gets good on easy MS MARCO prompts, most groups stop contributing reward signal; filtering out solved prompts (DAPO''s dynamic sampling) or harder negatives would keep the signal.'
+  - type: mechanism
+    q: 'Rank-R1''s reward is 1 only if the output has the think/answer format and the answer is the label of the one MS MARCO positive among 20 documents (19 sampled from BM25). Explain what behaviour this reward does and does not train, how that matches heapsort inference, and what happens when one of the 19 BM25 documents is an unlabelled relevant passage.'
+    covers:
+      - 'It trains top-1 selection from a set of 20, which is exactly the operation each heapify step needs, so training and inference use the same prompt and decision.'
+      - 'The reasoning text is never scored: any trace that ends in the right label is reinforced, so faithfulness and quality of the explanation are not optimised.'
+      - 'It does not train an ordering of the other 19 documents or a calibrated score, so it says nothing about how close the runner-up is.'
+      - 'MS MARCO has about one judged positive per query, so a BM25 document that is actually relevant becomes a false negative: choosing it gets reward 0 and its trace gets a negative advantage, pushing the model toward the annotators'' choice rather than relevance.'
+  - type: ablation
+    q: 'Rank-R1 reports zero-shot Setwise (no reasoning), zero-shot Rank-R1 (reasoning prompt), Setwise SFT and Rank-R1 GRPO. Using DL19 and BRIGHT averages at 3B, 7B and 14B, separate the effect of the reasoning prompt, of training, and of RL specifically. Which comparison is missing to attribute the BRIGHT gain to reasoning?'
+    covers:
+      - 'Prompt only: at 3B, DL19 jumps from .371 to .605, largely because the small model follows the reasoning format better; at 14B the prompt adds little on DL19 (.677 to .679) but helps BRIGHT (.180 to .193).'
+      - 'Training in-domain: GRPO and SFT are close on DL19 (7B .727 vs .738; 14B .714 vs .729), with GRPO using about 18% of the data.'
+      - 'BRIGHT: at 7B SFT and GRPO tie (.167 vs .164); at 14B GRPO wins (.205 vs .167), but SFT is below its own zero-shot (.180), so part of the gap is SFT hurting transfer.'
+      - 'Missing: GRPO without the think span (RL on the bare answer) and SFT on reasoning traces. Without them, reasoning and RL are confounded, and so is the instruct starting point.'
+  - type: critique
+    q: 'The abstract says Rank-R1 largely outperforms zero-shot and SFT rerankers on out-of-domain data and that its reasoning improves explainability; §4.3 adds that the 14B model surpasses a GPT-4 listwise reranker on BRIGHT. Critique the evidence for these claims and list what a reviewer should ask for.'
+    covers:
+      - 'RankGPT4''s BRIGHT number is copied from another paper and reranks a different BM25 run with a higher average than this paper''s, so the comparison is not like for like.'
+      - '"Largely outperforms" holds at 14B, not at 7B, where GRPO (.164) is slightly below SFT (.167); the 14B margin over zero-shot Rank-R1 is about .012 nDCG@10, with no variance or significance tests reported.'
+      - 'Explainability rests on one 3B case study; there is no human evaluation or faithfulness test of whether the trace explains the decision.'
+      - 'Ask for: same first stage for all systems, variance over seeds, latency or tokens per query (heapsort makes chained calls, each with a trace), and the missing no-reasoning RL ablation.'
+  - type: design
+    q: 'You want to train a reasoning reranker with RL for BrowseComp-Plus-style deep-research queries, where each query has several human-verified evidence documents and a fixed corpus. You have four H100s for one week. Adapt the Rank-R1 recipe: prompt format, reward, data, and the main risk.'
+    covers:
+      - 'Keep setwise selection (choose the best of k) so the reward stays rule-based, but accept any annotated evidence document as correct; with several positives, sample sets that contain one or two to keep the task non-trivial.'
+      - 'Negatives: mine from the agent''s own retriever so that the training distribution matches inference, and check a sample for unlabelled relevant documents before training, since false negatives become negative advantages.'
+      - 'Budget: Rank-R1 needed 3–5 days on four H100s for 18% of MS MARCO at 3–14B; start from a 7B instruct model with LoRA, G = 8, and drop prompts that are always solved.'
+      - 'Risk: queries need multi-hop evidence, so a single document is rarely sufficient on its own; evaluate end-to-end answer accuracy of the agent, not only reranking nDCG.'
+  - type: research
+    q: 'Rank-R1''s reward only checks one label, and completion length did not grow during training. Propose a richer reward for RL-trained rerankers and an experiment that would show whether longer or better reasoning actually emerges.'
+    covers:
+      - 'Graded or listwise reward: ask for a full ordering of the set and reward nDCG of that ordering against graded labels (for example from a TREC-style pool or LLM judges), giving partial credit instead of 0/1.'
+      - 'Guard against false negatives and judge hacking: use multiple judged positives, or a margin-based reward that does not punish choosing an unlabelled but relevant document as hard.'
+      - 'Start from a base model as well as an instruct model, and use harder training queries (e.g. reasoning-intensive ones), since the authors attribute flat length to both.'
+      - 'Measure: completion length and reward curves, BRIGHT nDCG at matched tokens per query, and a faithfulness probe (does editing the trace change the answer?).'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Rank-R1 takes the setwise reranker (pick the most relevant of 20 documents, then heapsort over the top 100) and adds a DeepSeek-R1-Zero-style system prompt: think in a reasoning span, then put the chosen label in an answer span. Qwen2.5-instruct models (3B, 7B, 14B) are then trained with GRPO. The reward is 1 if the format is right and the chosen label is the MS MARCO positive, otherwise 0. No reasoning traces are needed. In-domain, it roughly matches supervised fine-tuning while using about 18% of the data. On BRIGHT, the 14B model reaches .205 nDCG@10 against .167 for SFT.
+
+**Why it matters now.** Rank1 distils reasoning from a stronger model; Rank-R1 gets reasoning from relevance labels alone. That is the same recipe as RL with verifiable rewards for maths, with relevance labels as the verifier. It is an early, small-scale test of whether RL helps search the way it helps maths, and a template for an IR group with relevance labels and a few GPUs.
+
+## Key idea
+
+**Setwise prompting with reasoning.** Each prompt holds a query and 20 documents labelled [1] to [20]. The model must write its reasoning, then output one label such as [4]. At inference, heapsort builds a heap over the BM25 top 100; each heapify step is one such prompt, so the reranker only ever makes "best of a set" decisions.
+
+**GRPO with a label-matching reward.** For each training prompt, 8 completions are sampled. Rewards are normalised within the group to give advantages:
+
+$$
+A_i = \frac{r_i - \operatorname{mean}(r_1,\dots,r_G)}{\operatorname{std}(r_1,\dots,r_G)}, \qquad r_i \in \{0, 1\}
+$$
+
+This is Eq. 3 as printed. If all G rewards are equal, the raw denominator gives 0/0; implementations typically add a small ε to the std, so such a group gets zero advantages and contributes only through the KL term below.
+
+Each batch is used for a single update, so the old and current policies coincide and the PPO clip never activates. The objective reduces to a policy gradient with a KL penalty to the instruction-tuned starting model:
+
+$$
+\mathcal{J}(\theta) = \mathbb{E}\Big[\frac{1}{G}\sum_{i=1}^{G} \frac{\pi_\theta(o_i \mid q)}{\operatorname{sg}[\pi_\theta(o_i \mid q)]}\,A_i\Big] - \beta\, \mathbb{D}_{\mathrm{KL}}(\pi_\theta \,\|\, \pi_{\mathrm{ref}})
+$$
+
+Here sg is stop-gradient: the ratio equals 1, but its gradient is that of the log-probability. **What is optimised:** the probability of completions that end in the labelled document's identifier. The reasoning text earns credit only through the answer it leads to, and is never checked itself.
+
+**Training data.** Training uses Tevatron's MS MARCO split: 19 BM25 documents plus 1 labelled positive per prompt. The SFT baseline uses the same prompt without the reasoning instruction and is trained with cross-entropy on the answer label (about 400k examples). GRPO saw about 18% of the data in 3 days (3B, 7B) to 5 days (14B) on four H100s, with LoRA rank 16 and TRL.
+
+<Diagram name="rank-r1" caption="Original sketch. Top: GRPO on setwise prompts with a binary label-matching reward. Bottom: heapsort over the BM25 top 100, one setwise prompt per heapify step." />
+
+<KeyPoints>
+- **Reward needs only relevance labels.** RL replaces both human reasoning annotation and teacher traces, unlike Rank1's distillation.
+- **In-domain, RL is about as good as SFT.** On DL19, 7B GRPO scores .727 against .738 for SFT, with less data. After 5–7% of the data the learning curves overlap (§4.2), and SFT is much cheaper to train.
+- **Out of domain, the gain appears at 14B.** On BRIGHT, Rank-R1-14B GRPO scores .205 against .193 zero-shot and .167 SFT; at 7B, GRPO and SFT tie (.164 vs .167).
+- **Reasoning did not get longer.** Reward rises during training but completion length stays flat. The authors attribute this to starting from an instruct model and to MS MARCO being easy.
+- **The reasoning prompt alone helps small models.** At 3B, adding it lifts zero-shot DL19 from .371 to .605.
+</KeyPoints>
+
+## Key results
+Paper-reported nDCG@10; all rerankers start from the same Pyserini BM25 top 100 unless noted. No variance across runs is reported.
+
+- **TREC DL19 / DL20 (Table 1).** BM25 scores .506 / .480, RankZephyr-7B .739 / .706 and RankGPT-4 .756 / .706 (copied from the RankGPT paper). Rank-R1 GRPO scores .713 / .668 (3B), .727 / .685 (7B) and .714 / .691 (14B). Setwise SFT scores .734 / .672, .738 / .692 and .729 / .689 at the same sizes.
+- **BRIGHT average (Table 2).** BM25 scores .137 and RankZephyr .130, below BM25 on most subsets. RankGPT4 scores .170, but on a different, stronger BM25 run. At 7B, Setwise SFT scores .167 and Rank-R1 GRPO .164. At 14B, Setwise zero-shot scores .180, Setwise SFT .167, Rank-R1 zero-shot .193 and Rank-R1 GRPO .205.
+- **Data efficiency (Fig. 2).** GRPO beats SFT early in training; past 5–7% of the training data the curves track each other.
+- **Case study (Fig. 4, 3B).** For "common minerals list", the zero-shot model lists what each document says and picks the wrong one. The GRPO model compares the two candidates and picks the one with an actual list.
+
+## Limitations & open questions
+- **Work in progress.** There are no significance tests or seed variance, and BRIGHT has small subsets.
+- **No cost numbers.** Heapsort chains many prompts, each with a reasoning span, and latency is not reported.
+- **The reward is sparse and label-bound.** There is a single positive, so unlabelled relevant BM25 documents are punished, and there is no partial credit. As the model improves, more groups get identical rewards and no reward-driven signal (only the KL term still produces a gradient).
+- **Confounded attribution.** There is no RL-without-reasoning run, so the BRIGHT gain cannot be split between reasoning and RL. The SFT 14B model also gets worse than its zero-shot version on BRIGHT.
+- **Explainability is claimed, not measured.**
+- **Open:** do listwise or graded rewards, harder training queries, or starting from a base model produce longer and more useful reasoning?
+
+## Connections
+- **Before:** [RankGPT](/learning-stack/ir/rerankers/rankgpt/) (listwise prompting) and [Rank1](/learning-stack/ir/rerankers/rank1/) (SFT on R1 traces, pointwise). The [reranker map](/learning-stack/ir/rerankers/reranker-map/) places setwise between pairwise and listwise.
+- **RL background:** [GRPO in DeepSeekMath](/learning-stack/rl/reasoning/deepseekmath-grpo/), [PPO](/learning-stack/rl/fundamentals/ppo/) for the clipped objective that disappears here, [Dr. GRPO](/learning-stack/rl/reasoning/dr-grpo/) on biases from std normalisation, and [DAPO](/learning-stack/rl/reasoning/dapo/) on dropping zero-signal groups.
+- **Evaluation:** [BRIGHT](/learning-stack/ir/eval/bright/).
+- **Reasoning retrievers:** [ReasonIR](/learning-stack/ir/reasoning/reasonir/) builds reasoning into the first stage instead of the reranker.

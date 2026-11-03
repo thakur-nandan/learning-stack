@@ -1,0 +1,83 @@
+---
+title: 's3: You Don''t Need That Much Data to Train a Search Agent via RL'
+description: Jiang et al. train only the searcher, keep the answer generator frozen, and reward the searcher by how much its documents improve the generator's accuracy over naive RAG.
+sidebar:
+  label: s3
+  order: 55
+paper:
+  kind: paper
+  authors: Pengcheng Jiang, Xueqiang Xu, Jiacheng Lin, …, Jiawei Han
+  year: 2025
+  venue: EMNLP 2025
+  arxiv: '2505.14146'
+  links:
+    paper: https://arxiv.org/abs/2505.14146
+    code: https://github.com/pat-jj/s3
+  track: agents
+  tier: extended
+  era: frontier
+  prereqs: [agents/rl-agents/search-r1, rl/fundamentals/ppo]
+  tags: [search-agents, rlvr, ppo, frozen-generator, reward-design, data-efficiency]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'The s3 reward is GBR(Q) = Acc(G(Q, D_s3), A) − Acc(G(Q, D_RAG), A), where Acc is binary generation accuracy. List the values GBR can take in general, then show what it reduces to on the training set the authors actually use, and explain why "begin with search" (q0 = Q) matters for this reward.'
+    covers:
+      - 'In general Acc is 0 or 1 for both terms, so GBR is in the set of −1, 0 and +1: +1 when s3''s documents fix a RAG failure, −1 when they break a RAG success, 0 otherwise.'
+      - 'Training keeps only questions where naive RAG already fails (Acc_RAG = 0; 169,615 NQ + HotpotQA questions reduced to 70,286), so GBR = Acc(G(Q, D_s3)) and is 0 or 1: an outcome reward on hard questions, with no −1 case seen in training.'
+      - 'Because the baseline term is precomputed and constant per question, it only shifts rewards; with PPO and a critic, such a shift mainly changes the value targets, not the ranking of trajectories.'
+      - 'q0 = Q makes the first retrieval identical to naive RAG, so s3 starts from the same documents and can only add or filter; the paper reports a significant drop when this is removed.'
+  - type: mechanism
+    q: 'Explain what is trained and what is frozen in s3, what the policy''s actions are, and why the authors argue that training only the searcher can beat end-to-end training such as Search-R1. What does this assume about the generator?'
+    covers:
+      - 'Trained: a Qwen2.5-7B-Instruct searcher with PPO. Frozen: the E5 retriever, the 2018 Wikipedia corpus and the generator (Qwen2.5-14B-Instruct in training; Qwen2.5-7B/14B or Claude-3-Haiku at test).'
+      - 'Actions: write a query, select a subset of the retrieved documents (important_info tags), and decide to stop (search_complete); the union of selected documents is passed to the generator.'
+      - 'Credit flows only through the documents the generator sees, so the reward measures retrieval usefulness rather than answer style; any generator can be plugged in at test time.'
+      - 'It assumes the generator can use better context. The authors list this dependence as a limitation; a weak generator would hide retrieval gains, and Search-R1''s end-to-end policy (52.7 GenAcc with Qwen2.5-7B as both searcher and generator) is a different system, not a direct ablation.'
+  - type: critique
+    q: 'The title says you do not need much data, and Table 4 reports about 33 times less training time than Search-R1. Recompute the training-time ratio, list the costs it leaves out, and check the text''s claimed +1.5 and +4.6 average gains against Table 1.'
+    covers:
+      - 'Table 4: s3 20 steps × 5.7 min = 114 min; Search-R1 about 2,100 steps × 1.8 min = 3,780 min; 3,780 / 114 ≈ 33.'
+      - 'Left out: running the 14B generator on all 169,615 training questions to precompute the RAG baseline and filter to 70,286, the frozen generator''s inference during every reward computation (counted per step but not as data), and the 2.4k figure counts only examples seen in 20 steps of batch 120.'
+      - 'Table 1 (Claude-3-Haiku generator): s3 58.9 vs Search-R1-7B (Ret) 57.8 is +1.1, and vs IRCoT-14B 54.7 is +4.2, not +1.5 and +4.6 as stated in §5; other generator blocks also give different gaps. Quote the table, not the prose.'
+      - 'Per dataset, Search-R1-7B (Ret) is higher on MuSiQue (29.3 vs 26.2 with Haiku), so the "consistently outperforms" claim holds for averages only. Results are averaged over three runs.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** s3 separates the search agent from the answer writer. A 7B searcher is trained with PPO to issue queries, keep the useful documents and decide when to stop. A frozen generator then answers from the kept documents. The reward is the generator's accuracy gain over naive top-k RAG, and training converges in about 20 PPO steps (2.4k questions). The name stands for the search, select and serve loop.
+
+## Key idea
+
+Search-R1 trains one model to both search and answer, so its reward mixes retrieval quality with answer phrasing. s3 freezes the generator $\mathcal{G}$ and trains only the searcher $\pi_{\text{s3}}$. The loop (§3.1) is:
+
+1. Start with $q_0 = Q$ and retrieve the top-$k$ documents with E5 over 2018 Wikipedia ("begin with search").
+2. In each turn, the searcher selects useful documents in `<important_info>`, says whether to stop in `<search_complete>`, and otherwise writes a new `<query>`.
+3. The union of selected documents, $\mathcal{D}_{\text{s3}}$, is served to $\mathcal{G}$, which answers.
+
+The reward is Gain Beyond RAG,
+
+$$
+\mathrm{GBR}(Q)=\mathrm{Acc}\big(\mathcal{G}(Q,\mathcal{D}_{\text{s3}}),A\big)-\mathrm{Acc}\big(\mathcal{G}(Q,\mathcal{D}_{\text{RAG}}),A\big),
+$$
+
+where Acc is *generation accuracy* (GenAcc): an answer is correct if a normalised gold span appears in it or if an LLM judge says it is correct. Training is restricted to questions where naive RAG fails, so in practice the reward is just whether s3's documents let the generator answer. PPO runs on 5 A100s with batch 120; the default configuration retrieves 8 documents per turn, keeps at most 3, and runs 3 turns.
+
+<KeyPoints>
+- **Train the searcher, freeze the generator.** The reward measures whether the retrieved context helps a fixed reader, which is an IR-style utility signal.
+- **Reward the gain over naive RAG.** Questions RAG already solves are filtered out, so the policy only learns from cases where searching beyond the first top-k matters.
+- **The metric shapes the policy.** GenAcc agreed with human labels on 96.4% of sampled cases vs 15.8% for EM (Appendix B), and training with EM gave the lowest accuracy (Table 5).
+- **Few steps, expensive steps.** About 20 PPO steps, but each step runs a frozen LLM to compute rewards (5.7 min vs 1.8 min per step for Search-R1).
+</KeyPoints>
+
+## Key results
+
+Paper-reported (arXiv v2, averages over three runs, GenAcc). On six general QA sets with Claude-3-Haiku as the generator, s3 averages 58.9 vs 57.8 for documents retrieved by Search-R1-7B and 54.7 for IRCoT-14B (Table 1). The §5 prose states +1.5 and +4.6 for these gaps, which do not match the v2 table. On five MIRAGE medical QA sets with a Wikipedia + PubMed + textbook corpus, s3 reaches 76.6 without any medical training data (Table 2). Reward ablations (Table 5, general / medical): GenAcc 58.9 / 76.6, LLM judge 59.6 / 77.3, span match 57.1 / 74.3, EM 50.5 / 70.3. Removing document selection lowers accuracy on four of six datasets and multiplies input tokens by up to about 4; removing "begin with search" causes a significant drop (Figure 6). Training takes 114 minutes vs 3,780 for Search-R1 on the same hardware (Table 4), excluding the cost of precomputing naive-RAG accuracy to filter the training set. The authors list the dependence on a capable frozen generator and the cost of LLM-based rewards as limitations.
+
+## Connections
+
+- **Baseline recipe:** [Search-R1](/learning-stack/agents/rl-agents/search-r1/) trains search and answering together; s3 reuses its retriever, corpus and training questions.
+- **Prompted baselines:** [IRCoT](/learning-stack/agents/foundations/ircot/) and [Search-o1](/learning-stack/agents/foundations/search-o1/).
+- **Reward and evaluation:** [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/) and [noisy verifiers](/learning-stack/rl/reward-hacking/noisy-verifiers/) explain the trade-offs between EM, span match and judges; [retrieval vs reasoning](/learning-stack/evals/methods/retrieval-vs-reasoning/) discusses separating the searcher from the reader.
+- **All RL search agents side by side:** the [comparison hub](/learning-stack/agents/rl-agents/comparison/).

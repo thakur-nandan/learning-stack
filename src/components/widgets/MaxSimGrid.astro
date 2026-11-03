@@ -1,0 +1,145 @@
+---
+// Interactive ColBERT MaxSim heatmap with toy 3-d token embeddings and two preset documents.
+import './widget.css';
+interface Props {
+	query?: string;
+}
+const { query = 'water flows city capital' } = Astro.props;
+const uid = 'maxsim-' + Math.random().toString(36).slice(2, 9);
+const vocab = ['river', 'water', 'seine', 'flows', 'paris', 'france', 'city', 'capital', 'bank', 'money', 'funds', 'raises', 'through', 'in'];
+---
+
+<div class="lw lw-maxsim not-content" data-lw-maxsim role="group" aria-labelledby={`${uid}-t`}>
+	<p class="lw-title" id={`${uid}-t`}>MaxSim on toy token embeddings</p>
+	<p class="lw-hint">Each word has a made-up, unit-length 3-d vector with axes ≈ (water, place, finance). Cell = cosine qᵢ·dⱼ. The outlined cell in each row is that query token's max; the ColBERT score is the sum of the row maxima.</p>
+	<div class="lw-controls">
+		<div class="lw-field">
+			<label for={`${uid}-q`}>Query (1–4 words from the vocabulary)</label>
+			<input id={`${uid}-q`} data-in="q" type="text" value={query} autocomplete="off" spellcheck="false" aria-describedby={`${uid}-v`} />
+			<span class="lw-hint" id={`${uid}-v`} style="margin:0">Vocabulary: {vocab.join(', ')}</span>
+		</div>
+		<div class="lw-field">
+			<span class="lw-label">Document</span>
+			<div class="lw-row" style="margin:0">
+				<button type="button" data-doc="0" aria-pressed="true">Doc A</button>
+				<button type="button" data-doc="1" aria-pressed="false">Doc B</button>
+			</div>
+			<span class="lw-hint" style="margin:0" data-o="doctext"></span>
+		</div>
+	</div>
+	<div class="lw-row">
+		<span class="lw-label">Try:</span>
+		<button type="button" data-q="water flows city capital">water flows city capital</button>
+		<button type="button" data-q="bank capital money">bank capital money</button>
+		<button type="button" data-q="river bank paris">river bank paris</button>
+	</div>
+	<div class="lw-out">
+		<p class="lw-note warn" data-o="err" aria-live="polite"></p>
+		<div data-o="grid"></div>
+		<ul class="lw-stats" aria-live="polite">
+			<li>score(q, <span data-o="cur"></span>) = <b data-o="score"></b></li>
+			<li>Doc A = <b data-o="sa"></b></li>
+			<li>Doc B = <b data-o="sb"></b></li>
+			<li data-o="winner"></li>
+		</ul>
+	</div>
+</div>
+
+<style is:global>
+	.lw-maxsim input[type='text'] { width: 100%; }
+	.lw-maxsim td.lw-ms-cell { min-width: 3.1rem; background: color-mix(in srgb, var(--sl-color-accent) calc(var(--s) * 75%), transparent); }
+	.lw-maxsim td.lw-ms-max { outline: 2px solid var(--ls-warn); outline-offset: -2px; font-weight: 700; color: var(--sl-color-white); }
+	.lw-maxsim td.lw-ms-rowmax { font-weight: 700; }
+	.lw-maxsim tfoot td { font-weight: 700; }
+</style>
+
+<script>
+	const RAW: Record<string, number[]> = {
+		river: [1, 0.2, 0],
+		water: [1, 0, 0.05],
+		seine: [0.8, 0.6, 0],
+		flows: [0.9, 0.1, 0.35],
+		paris: [0.1, 1, 0.1],
+		france: [0, 1, 0.15],
+		city: [0.1, 0.95, 0],
+		capital: [0, 0.7, 0.7],
+		bank: [0.5, 0.1, 0.85],
+		money: [0, 0, 1],
+		funds: [0, 0.05, 1],
+		raises: [0.1, 0, 0.8],
+		through: [0.4, 0.4, 0.3],
+		in: [0.35, 0.35, 0.35],
+	};
+	const EMB: Record<string, number[]> = {};
+	for (const [w, v] of Object.entries(RAW)) {
+		const n = Math.hypot(...v);
+		EMB[w] = v.map((x) => x / n);
+	}
+	const DOCS = [
+		{ name: 'Doc A', text: '“The Seine river flows through Paris, capital of France” (stop words the/of dropped)', toks: ['seine', 'river', 'flows', 'through', 'paris', 'capital', 'france'] },
+		{ name: 'Doc B', text: '“A Paris bank raises capital funds and money in France” (stop words a/and dropped)', toks: ['paris', 'bank', 'raises', 'capital', 'funds', 'money', 'in', 'france'] },
+	];
+	const dot = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0);
+	const sim = (qt: string[], d: string[]) => qt.map((w) => d.map((t) => dot(EMB[w], EMB[t])));
+	const score = (qt: string[], d: string[]) => sim(qt, d).reduce((s, row) => s + Math.max(...row), 0);
+
+	function init(root: HTMLElement) {
+		const q = (s: string) => root.querySelector(s) as HTMLElement;
+		const inQ = q('[data-in="q"]') as HTMLInputElement;
+		const docBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-doc]'));
+		let doc = 0;
+
+		const render = () => {
+			const words = inQ.value.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+			const unknown = words.filter((w) => !EMB[w]);
+			let qt = words.filter((w) => EMB[w]);
+			const errs: string[] = [];
+			if (unknown.length) errs.push(`Ignored (not in vocabulary): ${unknown.join(', ')}.`);
+			if (qt.length > 4) {
+				errs.push('Only the first 4 known words are used.');
+				qt = qt.slice(0, 4);
+			}
+			if (!qt.length) errs.push('Type at least one vocabulary word.');
+			q('[data-o="err"]').textContent = errs.join(' ');
+			const D = DOCS[doc];
+			q('[data-o="doctext"]').textContent = D.text;
+			q('[data-o="cur"]').textContent = D.name;
+			docBtns.forEach((b, i) => b.setAttribute('aria-pressed', String(i === doc)));
+			if (!qt.length) {
+				q('[data-o="grid"]').innerHTML = '';
+				['score', 'sa', 'sb'].forEach((k) => (q(`[data-o="${k}"]`).textContent = '—'));
+				q('[data-o="winner"]').textContent = '';
+				return;
+			}
+			const S = sim(qt, D.toks);
+			const maxes = S.map((row) => Math.max(...row));
+			let html = `<table><caption class="lw-sr">Cosine similarity between query tokens (rows) and ${D.name} tokens (columns); row maximum outlined</caption><thead><tr><th scope="col">q \\ d</th>`;
+			html += D.toks.map((t) => `<th scope="col">${t}</th>`).join('') + '<th scope="col">max</th></tr></thead><tbody>';
+			S.forEach((row, i) => {
+				const j = row.indexOf(maxes[i]);
+				html += `<tr><th scope="row">${qt[i]}</th>`;
+				html += row
+					.map((v, k) => `<td class="lw-ms-cell${k === j ? ' lw-ms-max' : ''}" style="--s:${Math.max(0, v).toFixed(3)}"${k === j ? ' aria-label="' + v.toFixed(2) + ', row maximum"' : ''}>${v.toFixed(2)}</td>`)
+					.join('');
+				html += `<td class="lw-ms-rowmax">${maxes[i].toFixed(2)}</td></tr>`;
+			});
+			const tot = maxes.reduce((a, b) => a + b, 0);
+			html += `</tbody><tfoot><tr><th scope="row" colspan="${D.toks.length + 1}" style="text-align:right">sum of maxima = score</th><td>${tot.toFixed(2)}</td></tr></tfoot></table>`;
+			q('[data-o="grid"]').innerHTML = html;
+			const sa = score(qt, DOCS[0].toks), sb = score(qt, DOCS[1].toks);
+			q('[data-o="score"]').textContent = tot.toFixed(3);
+			q('[data-o="sa"]').textContent = sa.toFixed(3);
+			q('[data-o="sb"]').textContent = sb.toFixed(3);
+			q('[data-o="winner"]').textContent = Math.abs(sa - sb) < 5e-4 ? 'tie' : `→ ${sa > sb ? 'Doc A' : 'Doc B'} ranks first`;
+		};
+
+		inQ.addEventListener('input', render);
+		docBtns.forEach((b) => b.addEventListener('click', () => { doc = Number(b.dataset.doc); render(); }));
+		root.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((b) =>
+			b.addEventListener('click', () => { inQ.value = b.dataset.q as string; render(); }),
+		);
+		render();
+	}
+
+	document.querySelectorAll<HTMLElement>('[data-lw-maxsim]').forEach(init);
+</script>

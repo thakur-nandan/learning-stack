@@ -1,0 +1,117 @@
+---
+title: 'MIPROv2: optimizing instructions and demonstrations for multi-stage LM programs'
+description: Jointly search every module's instruction and few-shot demos with grounded instruction proposals and a Bayesian surrogate fitted on mini-batch evaluations, using only a final-output metric.
+sidebar:
+  order: 30
+paper:
+  kind: paper
+  authors: Krista Opsahl-Ong, Michael J. Ryan, Josh Purtell, David Broman, Christopher Potts, Matei Zaharia, Omar Khattab
+  year: 2024
+  venue: EMNLP 2024
+  arxiv: '2406.11695'
+  links:
+    paper: https://arxiv.org/abs/2406.11695
+    code: https://github.com/stanfordnlp/dspy
+    site: https://dspy.ai/api/optimizers/MIPROv2/
+  track: agents
+  tier: core
+  era: fundamental
+  prereqs: [agents/optimization/dspy]
+  tags: [prompt-optimization, bayesian-optimization, credit-assignment]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'You run MIPROv2 on a 2-module HotPotQA program (3 LM calls per run). There are v = 4 variables (an instruction and a demo set for each module), T = 300 minibatch trials with minibatch size B = 25, and every S = 10 trials the best mean candidate is fully evaluated on 200 examples. (a) What does the rule of thumb N < T / v allow for the number of candidates per variable, and why does such a rule exist? (b) How many program runs and LM calls does the search take, ignoring proposal and bootstrapping cost? (c) What fraction of that is full evaluation?'
+    covers:
+      - '(a) N < 300 / 4 = 75. Each trial picks one value for every variable, so each candidate value is observed about T / N times; the rule ensures every candidate is tried at least a few times. With N = 10 each value gets about 30 noisy observations.'
+      - '(b) Minibatch runs: 300 × 25 = 7,500. Full evaluations: 300 / 10 = 30, each of 200 runs, so 6,000. Total 13,500 runs and about 40,500 LM calls.'
+      - '(c) 6,000 / 13,500 ≈ 44% goes to full evaluation, even though it is only 30 of the 330 scoring events.'
+      - 'Sanity check: the paper states budgets in full-evaluation units, for example 50 full-evaluation trials for HotPotQA, which it says translates to about 300 minibatch trials.'
+      - 'Lever: larger B lowers noise per trial but cuts the number of configurations you can try; smaller S catches lucky minibatch winners sooner but costs more full evaluations.'
+  - type: mechanism
+    q: 'MIPROv2 scores each trial on a small random minibatch and fits a Bayesian surrogate (TPE) over each module''s categorical choice of instruction and demo set. Explain why this assigns credit across modules better than an OPRO-style proposer that only sees a history of whole-program prompts and scores, and what minibatch noise does to it.'
+    covers:
+      - 'The surrogate models score as a function of each module''s choice, so over many trials it pools evidence about each (module, candidate) value, much like estimating marginal effects.'
+      - 'An OPRO-style history has one scalar per full configuration; the proposer LM has to guess from text which module''s change mattered, with no statistical pooling.'
+      - 'Minibatch scores are noisy. TPE does not average per candidate; it splits past trials into a good and a bad group by score and favours choices that are denser in the good group, so one lucky minibatch shifts the densities only a little. Periodic full evaluation of the most promising configuration guards against picking a lucky one.'
+      - 'Limits: TPE treats candidates as unrelated categories (no notion that two instructions are similar) and works best when module effects are roughly additive; strong interactions between modules weaken attribution.'
+      - 'The surrogate also gives an importance readout: in the paper''s analysis, the demo-set choice and the proposal tip mattered most.'
+  - type: ablation
+    q: 'In the paper''s main table (which reports the MIPRO algorithm), compare 0-shot instructions, instruction-only optimization (0-Shot MIPRO), demo-only optimization (Bootstrap RS) and joint MIPRO on HotPotQA (36.1 / 36.8 / 45.8 / 46.4) and on HotPotQA-Cond (6 / 14.6 / 10.4 / 23.3). What explains the different patterns, and what do they predict for a new task?'
+    covers:
+      - 'HotPotQA: demos carry almost all the gain (+9.7); instructions add little alone (+0.7) or on top of demos (+0.6). The format is familiar and examples show how to search and answer.'
+      - 'HotPotQA-Cond adds conditional rules about the answer format. A few demos cannot reliably show a rule that only applies to some inputs, so instructions matter, and joint optimization more than doubles either one alone.'
+      - 'This matches the paper''s lessons: bootstrapped demos are key but vary a lot across demo sets, and instructions matter most for tasks with conditional rules.'
+      - 'Prediction: if the task hides rules that a few examples will not reveal, spend budget on instruction search; if it is pattern-following, bootstrap demos first.'
+      - 'Caveat: sub-point differences on HotPotQA should be checked against the paper''s significance tests over 5 runs before reading anything into them.'
+  - type: critique
+    q: 'Critique the paper''s case that joint instruction and demo optimization is the best default. Use the settings where it does not win (e.g., Heart Disease, 74.2 vs 79.2 for Bootstrap RS) and the experimental design, and propose one experiment that could falsify the claim.'
+    covers:
+      - 'MIPRO outperforms the baselines on five of seven tasks; against the runner-up it is not significantly better on HotPotQA, Heart Disease and Iris without a typo.'
+      - 'The paper''s own explanation for Heart Disease is a bare seed instruction with no classification criteria, which instruction proposers cannot infer. So the result depends on how good the seed prompt is.'
+      - 'One task LM (Llama-3-8B) and one proposer (GPT-3.5) were used; stronger instruction followers might shift the balance between instructions and demos.'
+      - 'Budgets were fixed per task (20–50 full-evaluation trials) and the paper says budget effects were not explored. A larger joint search space can need more trials to pay off.'
+      - 'Falsifier: sweep the trial budget (for example 0.25×, 1× and 4×) and the task LM. If Bootstrap RS matches MIPRO at small budgets or with strong models, the best-default claim depends on budget and model.'
+  - type: design
+    q: 'You must optimize a 4-module claim-verification program that runs on a frontier API model. Each program run costs about USD 0.05 and your total budget is USD 500. Choose among BootstrapFewShot, BootstrapFewShotWithRandomSearch, MIPROv2 and GEPA, and justify the choice with a rollout budget.'
+    covers:
+      - 'Budget: 500 / 0.05 = 10,000 program runs in total, including validation and the final test, which rules out large validation sets with many full evaluations.'
+      - 'Reference point: in the GEPA paper''s comparison, MIPROv2 used between 2,270 (PUPA) and 6,926 (HoVer) rollouts, so one run fits but leaves little room for repeats.'
+      - 'BootstrapFewShot costs only enough runs to collect a few successful traces; run it first as the baseline.'
+      - 'Strong models follow instructions well, so instruction search (MIPROv2 or GEPA) is more likely to pay off than for an 8B model. Instruction-only prompts are also shorter, which lowers the cost of every later call.'
+      - 'GEPA needs a feedback function. For claim verification, the gold evidence documents not yet retrieved is a natural one, as in its HoVer setup.'
+      - 'Plan: hold out a test set, reserve budget for at least 2–3 repeated runs to measure variance, and report cost per point of improvement.'
+  - type: connect
+    q: 'MIPROv2 and GEPA both search over instructions for multi-module programs but learn from different signals. Contrast what each uses to propose and to select candidates, and explain why GEPA reports larger gains with much shorter prompts.'
+    covers:
+      - 'MIPROv2 proposes from a dataset summary, a program summary, bootstrapped demos and a random tip, not from observed failures; it selects with a TPE surrogate over scalar minibatch scores.'
+      - 'GEPA proposes by reflecting on one module''s trajectory, score and textual feedback, then rewriting that module''s instruction; it selects from a Pareto front over validation instances.'
+      - 'GEPA''s signal says why a run failed, so each proposal targets a specific error. MIPROv2 needs many trials to learn statistically which candidates help.'
+      - 'Reported on GPT-4.1 Mini: aggregate gains of +12.19 (GEPA) and +13.33 (GEPA+Merge) against +5.64 for MIPROv2, with GEPA prompts up to 9.2× shorter because they contain no demos.'
+      - 'Trade-off: GEPA depends on a well-designed feedback function, while MIPROv2 needs only a metric.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**Paper vs. implementation.** The 2024 paper (Opsahl-Ong et al., EMNLP 2024) introduces **MIPRO**, an algorithm. **MIPROv2** is the later DSPy optimizer (`dspy.MIPROv2`) that this page teaches. The two share the core design below, but details of the current code are not claims of the paper, and paper results ("MIPRO" in its tables) were not produced by today's `MIPROv2.compile`.
+
+**TL;DR.** Given a [DSPy](/learning-stack/agents/optimization/dspy/) program and a metric on its final output, MIPROv2:
+1. bootstraps candidate **demo sets** for each module;
+2. asks an LM to **propose instructions** grounded in the program code, a data summary and the traces;
+3. runs **Bayesian optimization** over (instruction, demos) choices for every module, scoring each trial on a small **mini-batch**.
+
+**Why it matters now.** In our editorial view it is the usual first choice once BootstrapFewShot is not enough, and it is the baseline [GEPA](/learning-stack/agents/optimization/gepa/) compares against.
+
+**Data splits.** Demos are bootstrapped from training examples. Candidate configurations are scored on mini-batches and periodically on a full validation set, and the final program is chosen on that validation score; a separate test set is needed for any reported number.
+
+<Diagram name="lm-program-optimization" caption="MIPROv2 turns the instruction and demo knobs of every module together." />
+
+<KeyPoints>
+- **Factorise the problem:** per-module instructions × per-module demos, optimized jointly.
+- **Grounded proposals:** program-aware and data-aware proposer prompts.
+- **Surrogate model:** TPE (via Optuna in the DSPy implementation) on stochastic mini-batch scores, with periodic full evaluations.
+- **Meta-optimization (paper):** the paper also explores refining *how* the proposer writes proposals over time. Do not assume the current `MIPROv2.compile` runs this as an iterative proposer-training loop; check the [current API and source](https://dspy.ai/api/optimizers/MIPROv2/).
+- **Reported (paper, MIPRO):** beats baseline optimizers on 5 of 7 programs with Llama-3-8B, "by as high as 13% accuracy" (abstract). The abstract does not say whether that is absolute points or relative; read the gains off the main table before quoting a number.
+</KeyPoints>
+
+## How the TPE search works, on two modules
+
+**TPE** is the **Tree-structured Parzen Estimator**, a Bayesian-optimization method. Instead of modelling score as a function of the configuration, it models *which configurations tend to appear among good trials*. An illustrative two-module program (query writer Q, answerer A), each with 3 instruction candidates and 3 demo-set candidates, so 81 full configurations:
+
+1. **Warm-up.** Run a handful of random configurations, each scored on a small random **minibatch** of training examples (say 25). Scores are noisy: the same configuration can score 0.48 on one minibatch and 0.56 on another.
+2. **Split the history.** Sort past trials by score and call the top fraction **good**, the rest **bad**.
+3. **Compare densities per choice.** For each module's categorical choice, estimate how often each candidate appears in good trials versus bad ones. Say Q's instruction 2 appears in 4 of 5 good trials but 2 of 10 bad ones, while A's demo set 1 appears equally often in both. Instruction 2 is a promising value; demo set 1 carries no signal yet.
+4. **Propose.** Sample candidate configurations and pick the one with the highest good-to-bad density ratio, for example (Q: instruction 2, demo set 3; A: instruction 1, demo set 2). Score it on a fresh minibatch and add it to the history.
+5. **Full validation.** Every few trials, evaluate the current most promising configuration on the full **validation set**; the final program is the best validated configuration, and only then is it run on the untouched **test set**.
+
+Two cautions. The per-choice densities are a search heuristic, not a causal decomposition: if Q's instruction 2 only helps when paired with A's demo set 3, attributing credit to each choice separately can mislead, and TPE guarantees neither additivity nor that its "importance" readout reflects causal effects. And the minibatch noise in step 1 is why step 5 exists.
+
+## Limitations and open questions
+- Needs hundreds of program runs. Expensive with frontier LMs.
+- The scalar metric throws away *why* a run failed. GEPA's reflective feedback is the response.
+
+## Connections
+- **Before:** [DSPy](/learning-stack/agents/optimization/dspy/), APE, OPRO (LM-as-optimizer).
+- **After:** [BetterTogether](/learning-stack/agents/optimization/bettertogether/), [GEPA](/learning-stack/agents/optimization/gepa/).

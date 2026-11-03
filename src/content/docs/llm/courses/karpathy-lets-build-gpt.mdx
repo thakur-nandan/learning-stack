@@ -1,0 +1,130 @@
+---
+title: "Karpathy: Let's build GPT, from scratch, in code, spelled out"
+description: A two-hour coding lecture that builds a character-level GPT on Tiny Shakespeare, from a bigram baseline to masked multi-head self-attention, residual blocks and layer norm.
+sidebar:
+  label: "Karpathy: Let's build GPT"
+  order: 11
+paper:
+  kind: video
+  authors: Andrej Karpathy
+  year: 2023
+  links:
+    video: https://www.youtube.com/watch?v=kCc8FmEb1nY
+    code: https://github.com/karpathy/ng-video-lecture
+  track: llm
+  tier: core
+  era: fundamental
+  tags: [gpt, self-attention, transformer, pytorch, from-scratch, video, nanogpt]
+  minutes: 150
+  rubric: {F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2}
+questions:
+  - type: derive
+    q: 'The final model has vocabulary 65, context 256, width 384, 6 layers, 6 heads and a 4× feed-forward. Using the code (query, key and value without bias; other linear layers with bias; two layer norms per block and one at the end), count its parameters and check the total of 10,788,929.'
+    covers:
+      - 'Token and position embeddings: 65 × 384 + 256 × 384 = 24,960 + 98,304 = 123,264.'
+      - 'Per block: Q, K, V 3 × 384² = 442,368; output projection 384² + 384 = 147,840; feed-forward 384 × 1536 + 1536 + 1536 × 384 + 384 = 1,181,568; two layer norms 1,536. Total 1,773,312.'
+      - 'Six blocks: 10,639,872. Final layer norm 768 and output head 384 × 65 + 65 = 25,025.'
+      - 'Sum: 123,264 + 10,639,872 + 768 + 25,025 = 10,788,929. The feed-forward layers hold about two thirds of the weights.'
+  - type: mechanism
+    q: 'The lecture reaches self-attention in four versions: for loops, a matrix multiply, a masked softmax, and query-key scores. Explain what each step adds, why the upper triangle is filled with minus infinity rather than zero, and why position embeddings are then needed.'
+    covers:
+      - 'v1 averages each token with its past, a weak but correct causal aggregation.'
+      - 'v2 does the same as one batched matrix multiply with a lower-triangular matrix whose rows sum to one.'
+      - 'v3 fills future positions with minus infinity and applies softmax. exp(−∞) = 0 gives exactly zero weight, and rows still sum to one; zeros before the softmax would give e^0 = 1 and leak the future.'
+      - 'v4 replaces the uniform scores with q · k / √head_size, so weights depend on content.'
+      - 'Attention acts on a set and ignores order, so a learned position embedding is added to the token embedding.'
+  - type: critique
+    q: 'The video description lists two corrections: at 57:00 it should say tokens from the future cannot communicate, and at 1:20:05 the scores should be scaled by head_size, not C. Explain the impact of the second bug in the final model and what the repository README says is still missing.'
+    covers:
+      - 'With C = 384 and head_size = 64, scaling by 1/√384 instead of 1/√64 makes scores √6 ≈ 2.4 times too small.'
+      - 'Softmax is then flatter, especially at initialisation, so heads start closer to uniform averaging and may learn sharp patterns more slowly; it is a rescaling, so training can partly compensate through the weights.'
+      - 'The published gpt.py uses k.shape[-1] ** −0.5, the head size.'
+      - 'The README notes the lecture skipped weight initialisation, so the code converges more slowly than nanoGPT, which has a dedicated init function.'
+  - type: ablation
+    q: 'The block is built in steps: multi-head attention, feed-forward, residual connections, layer norm, then scale and dropout. Design an ablation that removes each piece from the final model, and predict what you would see and why.'
+    covers:
+      - 'Hold data, steps, learning rate and seed fixed; report validation loss and training curves for each variant, with several seeds.'
+      - 'Without residual connections the 6-layer model should be much harder to optimise, since gradients must pass through every sub-layer.'
+      - 'Without layer norm (applied before each sub-layer here) training should be less stable, especially at higher learning rates.'
+      - 'Removing the position embedding makes the model order-blind apart from the causal mask, which should hurt a character model.'
+      - 'Without dropout the 10.8M-parameter model should overfit 1M characters faster, widening the train-val gap.'
+  - type: design
+    q: 'Exercise 2 suggests training the GPT to add two numbers. Design the data, targets and evaluation, following the hints in the video description, and explain why reversing the answer digits should help.'
+    covers:
+      - 'Generate random problems such as 123+456= on the fly instead of a fixed text file, with separate held-out pairs and longer numbers for testing.'
+      - 'Mask the loss on the problem tokens (target −1 with ignore_index) so the model is trained only on the answer.'
+      - 'Write the answer digits in reverse, so the model emits the lowest digit first, as the carry algorithm does, and each digit depends only on digits already seen.'
+      - 'Measure exact-match accuracy by number length, including lengths longer than training, to test whether it learned an algorithm.'
+  - type: connect
+    q: 'Exercise 3 asks whether pre-training on a large corpus and then fine-tuning on Tiny Shakespeare lowers validation loss. Relate this to GPT-3 and to the ChatGPT discussion at the end of the video.'
+    covers:
+      - 'The lecture model is only the pre-training stage: a document completer trained on one small corpus.'
+      - 'Pre-training on a large corpus gives general statistics; fine-tuning with a lower learning rate adapts them, which should beat training from scratch on 1M characters.'
+      - 'GPT-3 is the same decoder-only design at far larger scale, with BPE tokens instead of characters.'
+      - 'ChatGPT adds further fine-tuning stages (supervised and RLHF) on top of a pre-trained model to make it an assistant.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** A coding lecture from January 2023 in the *Neural Networks: Zero to Hero* series. Karpathy builds a GPT in PyTorch on Tiny Shakespeare (about 1.1M characters, 65 distinct characters). He starts from a bigram model. Then he derives self-attention as a learned weighted average of past tokens and grows it into a full Transformer block. The final model has about 10.8M parameters. The code is in `ng-video-lecture`, and a cleaner version is [nanoGPT](https://github.com/karpathy/nanoGPT). [Watch the video](https://www.youtube.com/watch?v=kCc8FmEb1nY).
+
+**Why it matters now.** Every shape and mask in a modern LLM appears here in about 200 lines. It is the fastest way to turn the attention equation into working, debuggable code.
+
+## Key idea
+
+Self-attention is a data-dependent weighted average over the past. For head size $h_s$:
+
+$$
+\text{wei}=\operatorname{softmax}\!\left(\operatorname{mask}\!\left(\frac{QK^\top}{\sqrt{h_s}}\right)\right),\qquad \text{out}=\text{wei}\,V,
+$$
+
+where the mask sets future positions to $-\infty$. Each block then applies, with layer norm before each sub-layer:
+
+$$
+x \leftarrow x+\operatorname{MHA}(\operatorname{LN}(x)),\qquad x \leftarrow x+\operatorname{FFN}(\operatorname{LN}(x)).
+$$
+
+**Lecture map** (chapter times from the video description):
+
+| time | chapter | study page |
+|---|---|---|
+| 9:28 | character tokenisation, train/val split | [BPE](/learning-stack/pretraining/data/bpe/) for the subword version |
+| 22:11 | bigram baseline, loss, generation | — |
+| 42:13–1:11:38 | four versions of self-attention | [Attention Is All You Need](/learning-stack/llm/basics/attention-is-all-you-need/) |
+| 1:00:18 | positional encoding | [RoPE](/learning-stack/llm/basics/rope/) |
+| 1:16:56 | why divide by √head_size | [Attention Is All You Need](/learning-stack/llm/basics/attention-is-all-you-need/) |
+| 1:21:59 | multi-head attention | [GQA](/learning-stack/llm/efficiency/gqa/) for shared key and value heads |
+| 1:26:48–1:32:51 | residual connections, layer norm | [Illustrated Transformer](/learning-stack/llm/basics/illustrated-transformer/) |
+| 1:42:39 | encoder vs decoder vs both | [BERT](/learning-stack/llm/basics/bert/), [T5](/learning-stack/llm/basics/t5/) |
+| 1:48:53 | ChatGPT, GPT-3, pre-training vs fine-tuning, RLHF | [GPT-3](/learning-stack/llm/basics/gpt-3/), [PPO](/learning-stack/rl/fundamentals/ppo/), [Karpathy deep dive](/learning-stack/llm/courses/karpathy-deep-dive/) |
+
+<Diagram name="karpathy-lets-build-gpt" caption="Original sketch. Top: the lecture's four implementations of causal averaging, ending in learned query-key weights. Bottom: the order in which the Transformer block is assembled, with chapter times, and the final model's size." />
+
+<KeyPoints>
+- **Attention is communication:** a weighted sum of value vectors, with weights from query-key matches.
+- **The causal mask** is a lower-triangular matrix applied as −∞ before softmax.
+- **Attention works on sets,** so positions must be added explicitly.
+- **Scale by √head_size** to keep the softmax from becoming one-hot at initialisation.
+- **A block** is pre-norm multi-head attention plus feed-forward, each with a residual connection.
+- **This is pre-training only;** ChatGPT adds fine-tuning stages on top.
+</KeyPoints>
+
+## Key results
+
+The lecture's final `gpt.py` uses batch size 64, context 256, width 384, 6 heads, 6 layers, dropout 0.2, learning rate 3e-4 and 5,000 steps. My count of its parameters is 10,788,929. Samples look like Shakespeare in form but not in sense. nanoGPT ships a similar character-level config (256 context, 384 channels, 6 layers, 6 heads). Its README reports about 3 minutes on one A100 and a best validation loss of 1.4697.
+
+## Limitations & open questions
+
+- **Character level, tiny data.** No subword tokeniser and only 1M characters, so it overfits quickly and its results do not tell you much about scaling.
+- **Two corrections** are listed in the description. The most important is to scale by head size, not width.
+- **No weight initialisation.** The repo README says this was skipped, which slows convergence.
+- **Old block design.** Learned absolute positions, LayerNorm and a ReLU MLP, where current models use RoPE, RMSNorm and gated MLPs (see the [architecture comparison](/learning-stack/llm/courses/raschka-architecture-comparison/)).
+- **Unanswered by design.** The four exercises (batched heads, own dataset or addition, pre-train then fine-tune, add a feature from a paper) are left to you.
+
+## Connections
+
+- **Theory:** [Attention Is All You Need](/learning-stack/llm/basics/attention-is-all-you-need/), [Illustrated Transformer](/learning-stack/llm/basics/illustrated-transformer/), [3Blue1Brown on transformers](/learning-stack/llm/basics/3b1b-transformers/).
+- **Scale it up:** [GPT-3](/learning-stack/llm/basics/gpt-3/) and [Kaplan scaling laws](/learning-stack/pretraining/scaling/kaplan-scaling-laws/).
+- **Make it fast:** [FlashAttention](/learning-stack/llm/efficiency/flashattention/) replaces the explicit (T × T) `wei` matrix.
+- **Next lecture in this group:** [Karpathy's deep dive into LLMs](/learning-stack/llm/courses/karpathy-deep-dive/), and the full course [CS336](/learning-stack/llm/courses/cs336/).

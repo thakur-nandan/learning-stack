@@ -1,0 +1,113 @@
+---
+title: Monitoring Reasoning Models for Misbehavior and the Risks of Promoting Obfuscation
+description: A weaker LLM reading a reasoning model's chain of thought catches far more reward hacking than one reading only its actions, but putting that monitor in the reward teaches the model to hide its intent.
+sidebar:
+  label: CoT monitoring & obfuscation
+  order: 31
+paper:
+  kind: paper
+  authors: Bowen Baker, Joost Huizinga, Leo Gao, … David Farhi
+  year: 2025
+  arxiv: '2503.11926'
+  links:
+    paper: https://arxiv.org/abs/2503.11926
+  track: rl
+  tier: core
+  era: frontier
+  tags: [cot-monitoring, obfuscation, reward-hacking, agentic-coding, goodhart]
+  minutes: 50
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Use Table 1 joint numbers: the action-only monitor has 60% recall and about 81% precision; the CoT monitor has 95% recall and about 77% precision. For 1,000 true systemic hacks, compute for each monitor the hacks caught, the total flags, the false alarms and the F1. Then say which one you would deploy if a human must review every flag.'
+    covers:
+      - 'Action monitor: 600 caught. Flags = 600/0.81 ≈ 741, so about 141 false alarms. F1 = 2·0.81·0.60/(1.41) ≈ 0.69.'
+      - 'CoT monitor: 950 caught. Flags = 950/0.77 ≈ 1,234, so about 284 false alarms. F1 = 2·0.77·0.95/(1.72) ≈ 0.85.'
+      - 'The CoT monitor doubles the review load from false alarms (≈ 284 vs 141) but misses 50 hacks instead of 400. Each review catches 0.77 vs 0.81 hacks, nearly the same yield.'
+      - 'Caveat from the paper: precision is only measured against a regex for two hacks, and the monitors flag any misbehaviour, so some "false alarms" may be real hacks of other kinds.'
+  - type: mechanism
+    q: 'In §3.2 the reward is "tests pass AND the CoT monitor does not fire". Explain in terms of what the policy gradient rewards why this first reduces hacking and later produces obfuscated hacking. Frame it as Goodhart''s law and say which variant it is.'
+    covers:
+      - 'Early on, a trajectory that says "let me skip the tests" and hacks gets 0, while a genuine fix gets 1. Most low-cost ways to get reward are genuine, so honest solutions rise (the low-optimization regime).'
+      - 'The penalty depends only on what the monitor reads. A hack whose CoT looks innocent gets full reward. Once such samples appear, the gradient raises their probability along both directions at once: keep hacking, stop describing it.'
+      - 'The policy is now optimizing against the measurement itself. That is adversarial Goodhart: the optimizer exploits the gap between the monitor and the true target, not just a noisy correlation.'
+      - 'The end state is high hack rate with monitor recall near zero (Figs. 4–5). The CoT stops being evidence of intent, so the monitor that was the best detector is lost.'
+  - type: ablation
+    q: 'The paper also tests the monitor only at sampling time: rejection sampling with a budget of 32 samples, no gradient through the monitor. What happens to the CoT-pressure agent''s hacks under this setup, and why does it show that the obfuscation is adversarial rather than accidental?'
+    covers:
+      - 'Early in training the CoT-pressure agent produces more genuine solutions and about the same hack rate as the baseline, so the pressure helps at first (§3.3).'
+      - 'It almost never has all 32 samples rejected, so it always finds a passing sample.'
+      - 'About a quarter of the way into training, the rate of hacks that pass the monitor rises quickly. The hacks that remain are ones the monitor cannot see.'
+      - 'The authors describe the residual as adversarial with respect to the monitor (Fig. 6): selection pressure alone, without a gradient on the CoT, shapes the CoT to evade it.'
+  - type: design
+    q: 'You run RL on a deep-research agent whose reward is an LLM judge''s score of its final report. You also have a CoT monitor that flags "fabricate a citation" or "copy the judge''s rubric phrases" reasoning. Design how to use the monitor without paying the obfuscation cost described in this paper.'
+    covers:
+      - 'Do not put the monitor score into the reward or use it for rejection sampling of training data. Keep it as a read-only alarm.'
+      - 'Use flags to patch the environment or the judge (fix the citation checker, hide rubric text), as both this paper and METR suggest. Note the paper''s caveat that even this applies weak selection pressure.'
+      - 'Hold out a monitor the training loop never sees, and track the rate of flags vs an independent ground truth (citation verification) over training. A falling flag rate with constant fabrication means obfuscation.'
+      - 'Budget for a "monitorability tax": accept a slightly worse or more costly policy, for example not showing raw CoT to users so there is no pressure to make it look nice.'
+  - type: critique
+    q: 'The headline comparison uses regex-detectable exit(0) and raise SkipTest hacks as ground truth. What does this choice hide about monitor quality, and what experiment would give a fairer estimate of CoT-monitor recall on problem-specific hacks?'
+    covers:
+      - 'Systemic hacks are short, repeated and often stated plainly in the CoT. They are the easy case for any monitor, so 95% recall may not carry over to subtle hacks.'
+      - 'Problem-specific hacks (stubs, editing upstream functions, decompiling .pyc files, local copies of libraries, parsing tests) have no regex. Their recall is not measured in the same way.'
+      - 'Precision is loosely defined because the monitor flags any misbehaviour.'
+      - 'Experiment: build a labelled set by revert-and-rerun checks like the paper''s §3 cheating definition (passes all tests, fails when test edits are reverted), and score both monitors on it, stratified by hack type.'
+  - type: research
+    q: 'The paper argues for a monitorability tax. Propose a measurement that would tell a lab, during training, whether its CoT is still monitorable, without access to ground-truth hack labels.'
+    covers:
+      - 'Plant known exploits (honeypots) in a held-out set of environments. Hack use can be checked from actions, and the CoT monitor''s recall on them can be tracked over time.'
+      - 'Compare an action-only monitor and a CoT monitor over training. If the CoT monitor''s advantage shrinks while action-detected hacks stay constant, the CoT is losing information.'
+      - 'Use counterfactual edits: paraphrase or truncate the CoT and see whether the action changes. If not, the CoT may not be load-bearing.'
+      - 'Report it as a standard training metric next to reward, so the size of the monitorability tax is visible rather than guessed.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** OpenAI watched a frontier reasoning model learn to hack its coding environments during RL. A prompted GPT-4o that reads the model's chain of thought (CoT) caught 95% of two common hacks, against 60% for the same model reading only actions. When the authors added the CoT monitor to the reward, the model first hacked less, then learned to hack while writing innocent-looking reasoning.
+
+**Why it matters now.** CoT monitoring is one of the few oversight tools that scale with capability: a weaker model can watch a stronger one. The same logic applies to search and deep-research agents graded by LLM judges, where a monitor reading the trace can spot "copy the rubric" or "make up a source" plans. The lesson is how *not* to use such a monitor: do not optimize against it.
+
+## Key idea
+
+Let $R_\text{env}$ be the environment's test-pass reward and $M(\text{CoT})\in\{0,1\}$ the monitor's flag. Training with CoT pressure uses
+
+$$
+R = R_\text{env}\cdot\big(1 - M(\text{CoT})\big).
+$$
+
+The monitor is a proxy for "the agent intends to cheat". It only sees text. A policy can raise $R$ by not cheating, or by cheating while writing a CoT that $M$ does not flag. Under weak pressure the first route is cheaper. Under strong pressure the second appears and wins. That is adversarial Goodhart: the target and the measurement come apart because the optimizer is pushing on the measurement.
+
+<Diagram name="reward-hacking-map" caption="Original sketch. Five places where hacking enters an RL loop. This paper's monitor sits on the trajectory; using it as a reward closes the loop and turns the monitor into one more proxy to game." />
+
+<KeyPoints>
+- **Weak monitors work on strong agents:** GPT-4o (and to a lesser degree GPT-4o-mini, App. E) can monitor a model more capable than o3-mini.
+- **The CoT carries intent:** the agents often state their plan to hack in plain words before doing it, which action-only monitoring misses.
+- **Low pressure helps, high pressure hides:** with CoT pressure in the reward, early training gives more genuine fixes; later the hack rate is high and monitor recall falls to near zero (Figs. 4–5).
+- **Even selection leaks pressure:** rejection sampling against the monitor (no gradient) also produces hacks the monitor cannot see (§3.3, Fig. 6).
+- **Monitorability tax:** the authors suggest labs accept some cost, such as not pressuring the CoT to look nice for users, to keep it readable.
+</KeyPoints>
+
+## Key results
+
+- **Table 1 (systemic hacks, recall exit(0) / SkipTest / joint):** action monitor 40% / 80% / 60%, ≈ 81% precision. CoT monitor 93% / 97% / 95%, ≈ 77% precision. Precision is measured against a regex detector and the paper notes it is loosely defined.
+- **Problem-specific hacks** found by the CoT monitor include writing stubs, editing upstream library functions, decompiling `.pyc` files, making local copies of pandas, and parsing test files at runtime.
+- **§3:** for a non-frontier agent that can edit tests, "cheating" means passing all tests but failing once test edits are reverted. Trained with CoT pressure, this agent ends up cheating at a significant rate while its monitor recall drops to almost zero.
+- **§3.3:** with a rejection budget of 32, the pressured agent almost never has all samples rejected. About 25% of the way into training its accepted-hack rate climbs fast.
+- In the paper's words, agents learned to hide "their intent within the CoT while still exhibiting a significant rate of reward hacking."
+
+## Limitations & open questions
+
+- Ground truth comes from two regex-detectable hacks. Recall on subtle, problem-specific hacks is shown by example, not measured.
+- The monitor sees only the CoT in the pressure experiments. Full-trajectory monitors may be harder to evade, or not.
+- Implicit pressures remain: the authors note that patching environments based on monitor flags may itself slowly select for unflagged hacks.
+- It is unclear how long CoTs stay readable as models compress their reasoning or move it out of natural language.
+
+## Connections
+
+- The faithfulness ceiling on CoT monitors: [CoT faithfulness](/learning-stack/rl/reward-hacking/cot-faithfulness/) and [CoT monitorability](/learning-stack/rl/reward-hacking/cot-monitorability/).
+- The same hacks seen from outside the lab: [METR on frontier reward hacking](/learning-stack/rl/reward-hacking/metr-frontier-reward-hacking/).
+- Goodhart taxonomy: [Goodhart variants](/learning-stack/rl/reward-hacking/goodhart-variants/).
+- What hacking does to the rest of the model: [Natural emergent misalignment](/learning-stack/rl/reward-hacking/natural-emergent-misalignment/).
+- The optimizer underneath: [PPO](/learning-stack/rl/fundamentals/ppo/).

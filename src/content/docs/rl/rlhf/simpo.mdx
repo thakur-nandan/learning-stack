@@ -1,0 +1,71 @@
+---
+title: 'SimPO: Simple Preference Optimization with a Reference-Free Reward'
+description: Meng, Xia and Chen replace DPO's reference-model log-ratio with the length-normalised log-likelihood of the policy and add a target reward margin γ, giving a reference-free loss that matches the quantity used at generation time.
+sidebar:
+  label: SimPO
+  order: 63
+paper:
+  kind: paper
+  authors: Yu Meng, Mengzhou Xia, Danqi Chen
+  year: 2024
+  venue: NeurIPS 2024
+  arxiv: '2405.14734'
+  links:
+    paper: https://arxiv.org/abs/2405.14734
+    code: https://github.com/princeton-nlp/SimPO
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [simpo, dpo, reference-free, length-normalization, margin, preference-optimization]
+  minutes: 30
+  rubric: {F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1}
+questions:
+  - type: derive
+    q: 'A chosen response has 40 tokens with total log-probability −40; the rejected one has 100 tokens with total −80. With β = 2 and γ = 1, compute the SimPO rewards, the margin and the loss. Then explain what an unnormalised sum of log-probabilities would conclude about the same pair.'
+    covers:
+      - 'Rewards are β times the average log-probability: r_w = 2 × (−40/40) = −2.0 and r_l = 2 × (−80/100) = −1.6.'
+      - 'Margin r_w − r_l − γ = −2.0 + 1.6 − 1 = −1.4, so the loss is −log σ(−1.4) ≈ 1.62 and the gradient is large.'
+      - 'Per token the rejected response is more likely (−0.8 vs −1.0), so SimPO correctly flags the pair as mis-ranked.'
+      - 'Raw sums (−40 vs −80) already favour the chosen response by 40 nats only because the rejected one is longer. Without normalisation the reward is confounded with length; the paper''s ablation without it produces long, repetitive outputs.'
+  - type: mechanism
+    q: 'Explain the training–inference mismatch that motivates SimPO and how its two design choices, length normalisation and the target margin γ, address it.'
+    covers:
+      - 'DPO''s implied reward is β·log(π_θ/π_ref), but decoding ranks outputs roughly by the policy''s own average log-likelihood. On UltraFeedback, almost half of the pairs that DPO ranks correctly have the chosen response less likely under that average.'
+      - 'SimPO uses r = (β/|y|)·log π_θ(y|x), so the trained reward is exactly the generation metric and no reference model is needed.'
+      - 'γ is a Bradley–Terry margin: the chosen reward must beat the rejected one by at least γ. Setting γ = 0 degrades results; typical values are β 2.0–2.5 and γ 0.5–1.5.'
+      - 'There is no explicit KL anchor, yet the paper reports that the KL from the SFT model stays reasonably small on held-out winning responses (Fig. 5).'
+  - type: critique
+    q: 'SimPO reports 3.6–4.8 point gains in AlpacaEval 2 length-controlled win rate over the best baseline. Discuss which confounds remain, and what the downstream benchmark tables suggest about the cost.'
+    covers:
+      - 'Learning rate and β/γ were tuned separately for each method. Results are sensitive to the learning rate, so the size of the tuning budget matters.'
+      - 'The Instruct setups use on-policy-style data (responses sampled from the SFT model and ranked by a reward model), so gains partly reflect data rather than the loss alone.'
+      - 'LLM-judge benchmarks have length and style biases. LC reduces but does not remove this; the paper notes Arena-Hard has no length penalty and CPO, which sometimes wins there, writes about 50% longer responses.'
+      - 'GSM8K and other reasoning tasks drop for most reference-free and DPO-style losses; MMLU is roughly flat. There is no theoretical guarantee of staying close to the SFT model.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** [DPO](/learning-stack/rl/rlhf/dpo/) trains an implied reward $\beta\log(\pi_\theta/\pi_{\text{ref}})$, but generation uses the policy's own likelihood. **SimPO** uses the **average log-probability per token** as the reward, which needs no reference model. It also asks the chosen response to win by a **margin γ**. The method is simpler and cheaper, and it beat DPO and its variants on AlpacaEval 2 and Arena-Hard in the paper's setups.
+
+## Key idea
+
+$$
+r_{\text{SimPO}}(x,y)=\frac{\beta}{|y|}\log\pi_\theta(y\mid x),\qquad
+\mathcal L_{\text{SimPO}}=-\mathbb E\Big[\log\sigma\big(r_{\text{SimPO}}(x,y_w)-r_{\text{SimPO}}(x,y_l)-\gamma\big)\Big].
+$$
+
+Normalising by $|y|$ stops the reward from being a proxy for length. The margin $\gamma$ adds a Bradley–Terry target gap, similar to a hinge-style margin in ranking losses. A worked comparison of these numbers with DPO's is on the [DPO family hub](/learning-stack/rl/rlhf/dpo-family/).
+
+<KeyPoints>
+- **Reward = generation metric.** Training raises exactly the quantity that decoding ranks by. Under DPO, almost half of correctly ranked training pairs are mis-ordered by average likelihood.
+- **Reference-free.** There is no π_ref forward pass: about 20% less run time and 10% less GPU memory than a standard DPO implementation.
+- **Larger β than DPO.** Typical values are β 2.0–2.5 and γ 0.5–1.5, because the reward is a per-token average rather than a sum.
+- **Both pieces matter.** Removing length normalisation gives long, repetitive outputs, and γ = 0 also degrades results.
+</KeyPoints>
+
+**Results.** On Mistral-7B and Llama-3-8B, in both Base (SFT then preference data) and Instruct (on-policy-style data) setups, SimPO beats the best baseline by **3.6–4.8 points** of AlpacaEval 2 LC win rate. For Llama-3-8B (LC / WR / Arena-Hard), Base DPO scores 18.2 / 15.5 / 15.9 against SimPO's 22.0 / 20.3 / 23.4. Instruct DPO scores 40.3 / 37.9 / 32.6 against SimPO's 44.7 / 40.5 / 33.8. The released Gemma-2-9B-it-SimPO model reaches **72.4%** LC on AlpacaEval 2 and **59.1%** on Arena-Hard. Costs: GSM8K drops for most DPO-style methods including SimPO, while MMLU stays roughly flat. Learning rates were tuned per method, and results depend on them.
+
+## Connections
+- [DPO](/learning-stack/rl/rlhf/dpo/), [DPO family hub](/learning-stack/rl/rlhf/dpo-family/).
+- [ORPO](/learning-stack/rl/rlhf/orpo/) (also reference-free, but keeps an SFT term) and [KTO](/learning-stack/rl/rlhf/kto/).
+- [Length correlations in RLHF](/learning-stack/rl/reward-hacking/length-correlations/) (why length normalisation and LC metrics matter).

@@ -1,0 +1,101 @@
+---
+title: 'Reranker map: pointwise, pairwise, setwise, listwise and reasoning rerankers'
+description: One map of how rerankers differ in what a model call sees, what signal trains them, what they cost per query and how they fail, with a worked cost example for 100 candidates.
+sidebar:
+  label: Reranker map
+  order: 5
+questions:
+  - type: derive
+    q: 'Rerank N = 100 candidates for one query. Assume each passage is about 100 tokens and the query plus instructions take about 150 tokens per prompt. Estimate input tokens and the number of sequential (dependent) model calls for (a) pointwise scoring, (b) pairwise scoring of all unordered pairs, (c) a listwise sliding window with w = 20 and s = 10, and (d) a pointwise reasoning reranker that writes a 300-token trace per document. Check (c) against the cost RankGPT reports. Then give each pattern''s critical path (the sequence of dependent steps) and list the measurements you would need before ranking their latency on one GPU.'
+    covers:
+      - '(a) 100 prompts × about 250 tokens ≈ 25k input tokens, 1 output token each, no dependencies: one batched pass.'
+      - '(b) 100·99/2 = 4,950 pairs × about 350 tokens ≈ 1.7M input tokens, roughly 70× pointwise; this is why pairwise models are run only on a short top-k.'
+      - '(c) ⌈(100 − 20)/10⌉ + 1 = 9 windows (RankGPT counts 10 calls) × about 2,150 tokens ≈ 19–21k input tokens, close to the 19,960 tokens per query RankGPT reports for gpt-3.5. Each window depends on the previous one, so the calls are chained.'
+      - '(d) same input as (a) plus 100 × 300 = 30k generated tokens; the documents decode in parallel but each needs about 300 sequential decode steps.'
+      - 'Critical paths: (a) one batched prefill and one decode step; (b) no dependencies, but 1.7M tokens make it throughput-bound; (c) 9–10 chained prompts of about 2k tokens, each also decoding about 20 identifiers; (d) one batched prefill followed by about 300 sequential decode steps.'
+      - 'No unique latency ranking follows from these assumptions. You need model size, batch capacity and KV-cache memory, measured prefill and decode throughput, and how many tokens the identifiers take; (c) versus (d) in particular can go either way.'
+  - type: mechanism
+    q: 'RankGPT with gpt-3.5 drops from 65.8 to about 25 nDCG@10 on DL19 when its input list is randomly shuffled, while a pointwise reranker is unaffected by input order by construction. Explain the two mechanisms that make a sliding-window listwise reranker depend on the initial order, and explain why RankZephyr, trained with shuffled inputs, loses only about 0.004 on BM25 candidates under the same perturbation.'
+    covers:
+      - 'Window mechanics: back-to-first windows only carry each window''s top s documents forward. A relevant document that the model ranks below position s in its window is left behind for good, and with a random start, relevant documents are spread across windows and compete with less context.'
+      - 'Model prior: a prompted LLM partly copies the given order (position bias). With BM25 order the prior is helpful; with random order it is noise.'
+      - 'Pointwise scoring sees one document per call, so the score of d does not depend on its neighbours; there is no window and no order prior.'
+      - 'RankZephyr''s training data includes shuffled input orders, so the model cannot rely on copying; Table 7 of the RankZephyr paper reports 0.7420 → 0.7378 on BM25 candidates. The same table measures a smaller drop for RankGPT3.5 (0.6855 → 0.6158) than RankGPT''s own ablation, so the magnitude depends on setup but the direction holds.'
+  - type: design
+    q: 'Your RL-trained search agent issues about 20 searches per BrowseComp-Plus question and each search returns 50 candidates from a 100k-document corpus. You have one 80 GB GPU and a 2-second budget per search for reranking. Choose a reranker family and model size, explain the trade-off against a reasoning reranker, and describe how you would decide whether reranking helps the agent at all.'
+    covers:
+      - 'Throughput: 50 candidates × 20 searches = 1,000 scores per question. Start with a specified small pointwise model (for example monoT5-base or a MICE-style model) and keep it only if measured p95 latency for 50 passages at the deployment length and concurrency is below 2 s. A 7B reasoning reranker writing a trace per document needs the same measurement and is unlikely to pass without int4 quantisation and a smaller candidate list.'
+      - 'Middle option: cheap pointwise reranker on all 50, reasoning reranker only on the top 10 to 20.'
+      - 'Listwise models give good orderings but chain calls and return no per-document score at all. Pointwise scores exist but are not automatically calibrated probabilities; a stop-or-reformulate threshold needs held-out calibration first.'
+      - 'Decide by end-to-end accuracy and tokens or searches per question with and without reranking (paired per question), not by nDCG alone; the Context Focus results show the reranking stage can change how many tokens an agent spends.'
+  - type: critique
+    q: 'Almost every reranker on this map is trained on MS MARCO and evaluated on TREC DL pools that were built from older systems. Using Rank1''s DL19 re-judging (Judged@10 83.5 for Rank1-7B versus 96.1 for RankLLaMA-7B) and RankZephyr''s note that missing from the pool penalises new listwise runs, explain how the evaluation can mis-order rerankers, and design an evaluation that would expose it.'
+    covers:
+      - 'Unjudged documents count as non-relevant. A reranker that surfaces documents older systems did not retrieve is penalised; Rank1''s re-judging moved Rank1-7B from 66.1 to 78.6 nDCG@10 while RankLLaMA-7B moved only from 76.2 to 76.9, flipping their order.'
+      - 'Rerankers that copy the first-stage order stay inside the pool, so pool bias rewards conservative models.'
+      - 'MS MARCO training plus TREC DL test means in-domain queries; teacher LLMs may have seen the collections, so student-beats-teacher claims need out-of-domain checks.'
+      - 'Fix: report Judged@10 next to every nDCG, judge the union of top-10s of all compared systems (or use a calibrated LLM judge checked against humans on a sample), and add held-out collections such as BRIGHT or a fresh post-cutoff test set.'
+---
+import Diagram from '../../../../components/Diagram.astro';
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Rerankers differ along three axes. The first is **what one model call sees**: one document (pointwise), two documents (pairwise), a set from which it picks the best (setwise), or a window it must put in order (listwise). The second is **what trains it**: human labels, a teacher LLM's orderings, a teacher's reasoning traces, or a reward. The third is **cost**: whether calls run in parallel or must be chained, and how many tokens each call generates. Reasoning rerankers (Rank1, Rank-R1) are not a fourth family. They keep one of these call patterns and add a thinking trace before the answer.
+
+**Why it matters now.** In deep-research agents the reranker decides what enters a limited context window, and it is called on every search. Choosing between a 100-call parallel pointwise pass and a 10-call chained listwise pass changes per-search latency by an order of magnitude. Their failure modes also differ: calibration for pointwise, order and format failures for listwise, and overthinking for reasoning rerankers.
+
+<Diagram name="reranker-map" caption="Original sketch. What one model call sees in each family, how many calls 100 candidates need, and where the pages in this section sit." />
+
+## The map
+
+| Model (page) | Family | Training signal | Calls for 100 candidates | Main failure to watch |
+|---|---|---|---|---|
+| [monoT5](/learning-stack/ir/rerankers/monot5/) | Pointwise, 1 output token | Human binary labels (MS MARCO) | 100, parallel | Surface matching; weak on reasoning-heavy queries |
+| [MICE / MICE-P](/learning-stack/ir/rerankers/mice-p/) | Pointwise encoder with reduced query-document interaction | Distillation from a cross-encoder teacher | 100, parallel; document side can be precomputed | Some in-domain loss; index storage |
+| [Cohere Rerank 5](/learning-stack/ir/contextual/context-focus/) | Pointwise scores plus relevant spans (vendor) | Not disclosed | One API call | Vendor-reported numbers on a vendor metric |
+| [Rank1](/learning-stack/ir/rerankers/rank1/) | Pointwise with reasoning trace | SFT on a teacher LLM's (R1) reasoning traces | 100, parallel, each decodes a trace | Overthinking and stringency; slow |
+| duoT5-style (no page) | Pairwise | Human labels on document pairs | 4,950 pairs | Quadratic cost, so short lists only |
+| [Rank-R1](/learning-stack/ir/rerankers/rank-r1/) | Setwise (pick best of 20) with reasoning, heapsort | GRPO with a correct-label reward | About 25 for top-10 of 100, mostly chained (estimate below) | Sparse reward; one positive per training set |
+| [RankGPT](/learning-stack/ir/rerankers/rankgpt/) | Listwise permutation, sliding window | None (prompted); can serve as teacher | 9–10, chained | Order sensitivity, missing or repeated ids, API cost |
+| [RankZephyr](/learning-stack/ir/rerankers/rankzephyr/) | Listwise, open 7B | Distilled from RankGPT3.5 then RankGPT4 orderings | 9–10, chained (×3 for the progressive variant) | Teacher dependence; judgment-pool bias |
+
+Two related pages sit just outside the table. The [Qwen3 embedding and reranker](/learning-stack/ir/embeddings/qwen3/) series is a modern pointwise LLM reranker. [BRIGHT](/learning-stack/ir/eval/bright/) is the benchmark on which reasoning rerankers separate from the rest.
+
+## Worked example: 100 candidates, one query
+
+Assume passages of about 100 tokens and about 150 tokens of query plus instructions per prompt.
+
+- **Pointwise.** 100 prompts of about 250 tokens is about 25k input tokens, with one output token each. There are no dependencies, so the whole thing is one batched forward pass.
+- **Pairwise, all pairs.** $N(N-1)/2 = 4{,}950$ prompts of about 350 tokens is about 1.7M input tokens. That is why pairwise models are run only on the top few candidates of another reranker.
+- **Listwise sliding window.** With window $w$ and step $s$, a back-to-first pass visits $\lceil (N-w)/s \rceil + 1$ windows: 9 for $N=100, w=20, s=10$. RankGPT reports 10 calls and 19,960 tokens per query for gpt-3.5 (Table 11), consistent with about 2k tokens per window. Each window takes as input the top $s$ survivors of the previous one, so the calls are **chained**. Each document is read about twice.
+- **Setwise with heapsort** (my estimate; Rank-R1 does not report call counts). With sets of $c$ documents, building the heap costs roughly $(N-1)/(c-1)$ calls, about 5–6 for $c=20$. Each of the top $k$ extractions then costs about one call per heap level, about $\log_c N \approx 2$. For top-10 that is roughly 25 calls, mostly chained.
+- **Reasoning.** Multiply the output side of whichever pattern you use. A 300-token trace per call turns one decode step into 300 sequential ones.
+
+<KeyPoints>
+- **Parallel versus chained is the first cost question.** Pointwise models batch perfectly. Listwise and setwise models need calls that depend on earlier outputs.
+- **Listwise output is an order; pointwise output is an individual score.** A permutation tells you an order but not whether any document is relevant. A pointwise score, such as monoT5's probability of "true", is not automatically a calibrated relevance probability. Before using it for an agent's stop-or-reformulate rule, calibrate it on held-out labelled data and validate the threshold; treat vendor calibration claims as vendor-specific.
+- **Training signal moves up a ladder.** monoT5 uses human labels; RankGPT and RankZephyr distil teacher permutations; Rank1 distils teacher reasoning traces; Rank-R1 optimises a reward over labels with RL. Each rung needs less human annotation but inherits more of a teacher's or labeller's biases.
+- **Reasoning helps where matching does not.** On BRIGHT, Rank1 and 14B Rank-R1 beat the non-reasoning rerankers they were compared with by large margins. On TREC DL they are no better than strong non-reasoning rerankers.
+- **Efficiency work attacks the architecture, not the prompt.** MICE removes query-document interactions a cross-encoder does not need, so document representations can be precomputed.
+</KeyPoints>
+
+## Order sensitivity and evaluation traps
+
+Listwise rerankers can depend on the input order for two reasons. A back-to-first window only carries its top $s$ documents forward. A prompted LLM may also partly copy the order it was given. RankGPT's ablation (Table 5) shows gpt-3.5 falling from 65.80 to 25.17 nDCG@10 on DL19 when the BM25 order is replaced by a random one. RankZephyr's own shuffling test (its Table 7) finds a smaller drop for RankGPT3.5, 0.6855 → 0.6158, so the size of the effect depends on the setup, but the direction is the same. In that table RankZephyr, which was trained with shuffled inputs, loses only 0.7420 → 0.7378.
+
+Evaluation has its own trap. TREC DL pools were built from older systems, and unjudged documents count as non-relevant. Rank1's authors re-judged DL19. Rank1-7B's Judged@10 was 83.5 against 96.1 for RankLLaMA-7B, and after re-judging its nDCG@10 rose from 66.1 to 78.6 while RankLLaMA-7B moved from 76.2 to 76.9. RankZephyr's authors make the same point about new listwise runs.
+
+## Reading path
+1. [monoT5](/learning-stack/ir/rerankers/monot5/) (optional refresher): the pointwise baseline and the true/false read-out.
+2. [RankGPT](/learning-stack/ir/rerankers/rankgpt/): listwise prompting, sliding windows, and distilling a teacher's permutations.
+3. [RankZephyr](/learning-stack/ir/rerankers/rankzephyr/): an open 7B listwise model and what distillation inherits.
+4. [Rank1](/learning-stack/ir/rerankers/rank1/): distilling reasoning traces into a pointwise reranker.
+5. [Rank-R1](/learning-stack/ir/rerankers/rank-r1/): getting reasoning from RL with GRPO instead of a teacher (read [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) first if RL is new).
+6. [MICE and MICE-P](/learning-stack/ir/rerankers/mice-p/): making cross-encoders cheap enough to approach end-to-end retrieval.
+
+**Not covered yet:** the original Setwise prompting paper that Rank-R1 builds on, and later reasoning rerankers trained with SFT plus RL, such as ReasonRank.
+
+## Connections
+- [ColBERT](/learning-stack/ir/late-sparse/colbert/) and [PLAID](/learning-stack/ir/late-sparse/plaid/): the late-interaction alternative that MICE-P borrows its index from.
+- [Test-time compute](/learning-stack/llm/reasoning/test-time-compute/): the general idea behind reasoning rerankers.
+- [UMBRELA](/learning-stack/evals/methods/umbrela/) and [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/): the same relevance-judgement skill, used for evaluation rather than ranking.
+- [Deep research is a retrieval problem](/learning-stack/agents/deep-research/deep-research-is-a-retrieval-problem/) and [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/): where reranking quality and cost show up as agent accuracy.

@@ -1,0 +1,163 @@
+---
+title: 'Reinforcement Learning: An Introduction, Ch. 3–4 — Value Functions, Bellman Equations and Dynamic Programming'
+description: State values, action values and the Bellman equations, solved by hand on the search-or-answer MDP, then policy evaluation, policy improvement and value iteration.
+sidebar:
+  order: 20
+  label: Value functions & Bellman
+paper:
+  kind: book
+  authors: Richard S. Sutton, Andrew G. Barto
+  year: 2018
+  venue: MIT Press (2nd ed.), Ch. 3–4
+  links:
+    site: http://incompleteideas.net/book/the-book-2nd.html
+    paper: http://incompleteideas.net/book/RLbook2020.pdf
+  track: rl
+  tier: core
+  era: fundamental
+  prereqs: [rl/fundamentals/mdp-returns]
+  tags: [value-function, bellman, dynamic-programming, policy-iteration, running-example]
+  minutes: 75
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In the search-or-answer MDP (γ = 0.9), compute v_π(E), q_π(E, search), q_π(Q, answer), q_π(Q, search) and v_π(Q) for the starting policy π₀ (search with probability 0.5 in Q, always answer in E). Then change the policy in E to "search with probability 0.5" and solve for the new v(E).'
+    covers:
+      - 'v(E) = 0.8 because E always answers and the answer is right with probability 0.8. q(E, search) = −0.1 + 0.9·0.8 = 0.62.'
+      - 'q(Q, answer) = 0.3. q(Q, search) = −0.1 + 0.9·v(E) = 0.62. v(Q) = 0.5·0.3 + 0.5·0.62 = 0.46, matching the trajectory average on the returns page.'
+      - 'With search probability 0.5 in E, v(E) appears on both sides: v(E) = 0.5·0.8 + 0.5·(−0.1 + 0.9·v(E)). So 0.55·v(E) = 0.35 and v(E) ≈ 0.636.'
+      - 'The self-loop is why Bellman equations are a linear system, not a single formula: a state''s value depends on its own value through the loop.'
+  - type: mechanism
+    q: 'Explain why the Bellman expectation equation for v_π is linear and can be solved exactly, while the Bellman optimality equation is not linear. Then explain, using the policy improvement theorem, why acting greedily with respect to q_π can never make the policy worse.'
+    covers:
+      - 'For a fixed π, v_π(s) is an average over actions and next states of r + γ·v_π(s′). Each equation is linear in the unknown values, so |S| equations in |S| unknowns can be solved directly (or by repeated sweeps).'
+      - 'The optimality equation takes a max over actions, which is piecewise linear, so it is solved by iteration (value iteration) or by alternating evaluation and improvement (policy iteration).'
+      - 'Policy improvement: if q_π(s, π′(s)) ≥ v_π(s) in every state, then v_π′(s) ≥ v_π(s) in every state. Greedy π′ satisfies this by construction because the max is at least the average.'
+      - 'In the toy MDP, q(Q, search) = 0.62 > v(Q) = 0.46, so switching Q to always search raises v(Q) to 0.62, which is also v*.'
+  - type: connect
+    q: 'For an LLM with a terminal-only reward from a verifier and γ = 1, show that Q(s, a) = V(s·a), where s·a is the prefix with token a appended, and that V(s) = Σ over a of π(a|s)·V(s·a). What does V(prefix) mean in plain words, and how could you estimate it without training a value network?'
+    covers:
+      - 'Transitions are deterministic (append the token) and the reward before the end is 0, so the one-step Bellman backup q(s, a) = r + γ·v(s′) reduces to V(s·a).'
+      - 'Averaging Q over the policy''s next-token distribution gives the Bellman expectation equation for V.'
+      - 'V(prefix) is the probability that the policy, continuing from this prefix, ends with a correct answer (or the expected reward-model score).'
+      - 'Estimate it by Monte Carlo: sample several continuations from the prefix and average their final rewards. This is unbiased for the current policy but costs extra generation.'
+  - type: critique
+    q: 'A colleague proposes training a value model on prefixes from today''s policy and reusing it unchanged as a "partial-answer reward model" for all later checkpoints. What is the flaw, and when, if ever, would a policy-independent value be the right object?'
+    covers:
+      - 'v_π is defined with respect to a policy: it is the expected return if π keeps acting. As the policy improves, the same prefix gets a different value, so a frozen v_π becomes stale.'
+      - 'Using a stale value as a reward can push the new policy toward prefixes the old policy handled well, not prefixes that are actually good.'
+      - 'v* is policy-independent, but it is the value under the best policy and is not available in practice.'
+      - 'A fixed scorer for intermediate steps is a different object (a process reward of step quality) and should be validated as such, not assumed equal to a value function.'
+  - type: design
+    q: 'Design a "value of one more search" estimator for a search agent: an estimate of q(s, search) − q(s, answer) at a given transcript. Specify how you would collect training targets, what the model sees, and how you would check that it improves stopping decisions.'
+    covers:
+      - 'Targets: from the same transcript, roll out "answer now" and "search, then continue with the policy" several times; the difference in mean final reward (minus search cost) is a Monte Carlo estimate of the advantage of searching.'
+      - 'Inputs: question, transcript, and features of the candidate query or the retrieval results. In the toy MDP the answer is 0.62 − 0.3 = 0.32 in Q and −0.18 in E.'
+      - 'The estimate is policy- and retriever-dependent: a better retriever raises q(s, search), so retrain or recalibrate when either changes.'
+      - 'Check: compare accuracy and number of searches when stopping by the estimator against fixed search budgets on held-out questions, and report calibration of the predicted gains.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** A **value function** answers "how good is it to be here?". The state value $v_\pi(s)$ is the expected return from state $s$ if you follow policy $\pi$. The action value $q_\pi(s,a)$ is the expected return if you take action $a$ first and then follow $\pi$. Because the return is "next reward plus discounted later return", values satisfy a self-consistency rule called the **Bellman equation**. Solving it evaluates a policy, and acting greedily on the result improves the policy. Repeating the two steps finds the optimal policy.
+
+**Why it matters now.** The critic in PPO, the value head that VAPO argues for and GRPO removes, the "pass rate from this prefix" used to judge reasoning steps, and the Q-functions in DQN are all value functions. Knowing exactly what $v_\pi$ means (and that it depends on $\pi$) prevents a lot of confusion when reading LLM-RL papers.
+
+## Key idea
+
+**Definitions** (S&B Eqs. 3.12–3.13). For a policy $\pi$,
+
+$$
+v_\pi(s) = \mathbb{E}_\pi\left[G_t \mid S_t = s\right], \qquad
+q_\pi(s,a) = \mathbb{E}_\pi\left[G_t \mid S_t = s, A_t = a\right].
+$$
+
+They are linked in both directions: the state value is the policy-weighted average of action values, $v_\pi(s) = \sum_a \pi(a \mid s)\, q_\pi(s,a)$, and an action value is one step of reward plus the discounted value of where you land.
+
+**Deriving the Bellman equation in plain words.** Start from the return recursion $G_t = R_{t+1} + \gamma G_{t+1}$ and take the expectation given $S_t = s$. The first term is the expected next reward. For the second, once you know the next state $s'$, the expected value of $G_{t+1}$ is by definition $v_\pi(s')$. Averaging over the action the policy picks and the next state the environment picks gives S&B Eq. 3.14:
+
+$$
+v_\pi(s) = \sum_a \pi(a \mid s) \sum_{s', r} p(s', r \mid s, a)\left[r + \gamma\, v_\pi(s')\right].
+$$
+
+"The value here equals the average, over what I do and what happens, of the reward I get plus the discounted value of where I end up." This is a **backup**: information flows from successor states back to the current state.
+
+**Optimal values.** The best achievable values $v_*$ and $q_*$ satisfy the **Bellman optimality equations** (Eqs. 3.19–3.20), where the average over actions is replaced by a max:
+
+$$
+v_*(s) = \max_a \sum_{s', r} p(s', r \mid s, a)\left[r + \gamma\, v_*(s')\right], \qquad
+q_*(s,a) = \sum_{s', r} p(s', r \mid s, a)\left[r + \gamma \max_{a'} q_*(s', a')\right].
+$$
+
+Once you have $q_*$, acting greedily on it is optimal. The $q_*$ form is the one Q-learning and DQN use, because it needs no model of $p$ to pick the action.
+
+**Dynamic programming (Ch. 4)** assumes you know $p$:
+
+- **Policy evaluation** (Eq. 4.5): start from any guess $v_0$ and repeatedly apply the right-hand side of Eq. 3.14 to every state. The values converge to $v_\pi$.
+- **Policy improvement** (Eqs. 4.7–4.9): make the policy greedy with respect to $q_\pi$. The **policy improvement theorem** says that if $q_\pi(s, \pi'(s)) \ge v_\pi(s)$ in every state, then $v_{\pi'}(s) \ge v_\pi(s)$ in every state. The greedy policy meets that condition.
+- **Policy iteration** alternates the two. A finite MDP has finitely many deterministic policies, so this converges to an optimal policy in a finite number of iterations (§4.3). **Value iteration** (Eq. 4.10) folds a max into each evaluation sweep.
+- **Generalized policy iteration (GPI, §4.6)** is the umbrella idea: any interleaving of "make values match the policy" and "make the policy greedy on the values". Actor–critic methods, including PPO with a value head, are GPI with learned approximations.
+
+<Diagram name="value-functions-bellman" caption="Original sketch. One Bellman backup per node in the search-or-answer MDP under π₀ (γ = 0.9). Values flow right to left, from terminal rewards back to the start state." />
+
+## Running example, worked by hand
+
+Recall the search-or-answer MDP: from Q, `answer` pays 1 with probability 0.3 and `search` costs −0.1 and moves to E; from E, `answer` pays 1 with probability 0.8 and `search` costs −0.1 and stays in E. γ = 0.9, and π₀ searches with probability 0.5 in Q and always answers in E.
+
+| Quantity | Bellman backup | Value |
+|---|---|---:|
+| $q_\pi(E, \text{answer})$ | $0.8 \times 1$ | 0.80 |
+| $v_\pi(E)$ | π₀ always answers in E | 0.80 |
+| $q_\pi(E, \text{search})$ | $-0.1 + 0.9 \times 0.8$ | 0.62 |
+| $q_\pi(Q, \text{answer})$ | $0.3 \times 1$ | 0.30 |
+| $q_\pi(Q, \text{search})$ | $-0.1 + 0.9 \times v_\pi(E)$ | 0.62 |
+| $v_\pi(Q)$ | $0.5 \times 0.30 + 0.5 \times 0.62$ | 0.46 |
+
+The 0.46 matches the trajectory-by-trajectory average on the returns page, as it must.
+
+**Policy evaluation by sweeps.** Start at $v_0 = 0$ everywhere and update both states from the old values. Sweep 1: $v_1(E) = 0.8$, $v_1(Q) = 0.5 \times 0.3 + 0.5 \times (-0.1 + 0.9 \times 0) = 0.10$. Sweep 2: $v_2(Q) = 0.15 + 0.5 \times (-0.1 + 0.72) = 0.46$. It converges in two sweeps because π₀ never loops. If the policy in E instead searched half the time, $v(E)$ would appear on both sides, $v(E) = 0.5 \times 0.8 + 0.5\,(-0.1 + 0.9\, v(E))$, giving $v(E) = 0.35/0.55 \approx 0.636$. Sweeps would then converge geometrically rather than exactly.
+
+**Policy improvement.** In Q, $q(Q, \text{search}) = 0.62 > q(Q, \text{answer}) = 0.30$, so the greedy policy always searches first. In E, answering (0.80) beats searching (0.62). The improved policy "search once, then answer" has $v_*(Q) = 0.62$ and $v_*(E) = 0.8$. Evaluating it again gives the same greedy choice, so it is optimal: policy iteration finished in one improvement step.
+
+<KeyPoints>
+- **$v_\pi$ and $q_\pi$ are predictions of return under a specific policy.** Change the policy and the values change.
+- **Bellman equation = return recursion averaged.** Value here = expected (reward + γ × value next).
+- **Evaluation is linear, optimality has a max.** Self-loops make values depend on themselves; sweeps or a linear solve handle it.
+- **Greedy on $q_\pi$ never hurts** (policy improvement theorem), and alternating evaluation and improvement reaches $\pi_*$ in a finite MDP.
+- **Toy MDP:** $v_{\pi_0}(Q) = 0.46$, $q(Q,\text{search}) = 0.62$, $v_*(Q) = 0.62$.
+</KeyPoints>
+
+## Translating values
+
+**LLM token generation.** With a terminal-only reward and γ = 1, the Bellman backup becomes very simple because appending a token is deterministic:
+
+$$
+Q(s, a) = V(s \cdot a), \qquad V(s) = \sum_a \pi(a \mid s)\, V(s \cdot a).
+$$
+
+$V(\text{prefix})$ is "the probability this policy finishes the prefix with a correct answer" (or its expected reward-model score). You can estimate it by sampling continuations and averaging their rewards, or train a value head to predict it. The optimality equation would need a max over the whole vocabulary at every step and an exact model of future rewards, which is why LLM RL uses policy-gradient methods with a learned or sampled $V$ rather than value iteration.
+
+**A search agent.** $V(\text{transcript})$ is the expected final reward from here: roughly the chance of answering correctly minus the expected cost of future searches. $q(s, \text{search})$ depends on the retriever. A better retriever raises the value of searching, so improving retrieval changes the agent's optimal policy, not only its accuracy. In the toy MDP, $q(Q, \text{search}) = -0.1 + 0.9 \times 0.8$, so every point of retrieval quality (the 0.8) is worth 0.9 points of $q(Q, \text{search})$.
+
+## Key results (from the book)
+
+- **Bellman equation for $v_\pi$** (Eq. 3.14), and **optimality equations** for $v_*$ and $q_*$ (Eqs. 3.19–3.20). For finite MDPs, the optimality equation for $v_*$ has a unique solution (§3.6).
+- **Policy improvement theorem** (Eqs. 4.7–4.8): greedy improvement gives a policy at least as good in every state, and strictly better somewhere unless the old policy was already optimal (§4.2).
+- **Policy iteration terminates** in a finite number of iterations for a finite MDP (§4.3). The small gridworld of Figure 4.1 shows a greedy policy that is optimal after only a few evaluation sweeps.
+
+## What to read in the book
+
+§3.5 policies and value functions, §3.6 optimal policies and optimal value functions, then Chapter 4: §4.1–4.4 (evaluation, improvement, policy iteration, value iteration) and §4.6 (GPI). Skip §4.5 (asynchronous DP) on first read.
+
+## Limitations and open questions
+- **DP needs the model.** Knowing $p(s', r \mid s, a)$ is rare. For a search agent it would mean knowing in advance which documents every query returns. The next page removes this assumption by learning from samples.
+- **The state space is too large to tabulate.** Every distinct prefix is a state for an LLM. Values must be approximated by a network, which brings bias and, combined with bootstrapping and off-policy data, instability (the "deadly triad", S&B §11.3).
+- **Values are policy-relative.** A value model trained on one checkpoint drifts out of date as the policy improves; how fast it goes stale in LLM RL is not well measured.
+
+## Connections
+- **Previous:** [MDPs, returns and discounting](/learning-stack/rl/fundamentals/mdp-returns/). **Next:** [Monte Carlo, TD and Q-learning](/learning-stack/rl/fundamentals/mc-td-q-learning/) learns these values from samples.
+- **Values as critics:** [Actor–critic and the advantage](/learning-stack/rl/fundamentals/actor-critic-advantage/) · [VAPO](/learning-stack/rl/reasoning/vapo/) (keeps a value model for long reasoning) · [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) (drops it).
+- **Optimal Q with networks:** [DQN](/learning-stack/rl/fundamentals/dqn/).
+- **Course path:** [Sutton & Barto](/learning-stack/rl/courses/sutton-barto/) · [David Silver's course](/learning-stack/rl/courses/david-silver/).
+- **Values for intermediate steps:** [Outcome vs process rewards](/learning-stack/rl/rewards/outcome-vs-process/).

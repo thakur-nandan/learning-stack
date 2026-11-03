@@ -1,0 +1,96 @@
+---
+title: 'Faithfulness as Information Flow: Evaluating and Training Faithful Chain-of-Thought Reasoning'
+description: Treats CoT faithfulness as routing answer information through prompt → CoT → answer, measures sufficiency, completeness and necessity with entropy, masked-KL and gradient metrics, and changes the RL update so shortcuts become visible in the trace.
+sidebar:
+  label: Faithfulness as information flow
+  order: 10
+paper:
+  kind: paper
+  authors: Jinghan Jia, Joe Benton, Eric Easley
+  year: 2026
+  arxiv: '2605.24286'
+  links:
+    paper: https://arxiv.org/abs/2605.24286
+    code: https://github.com/safety-research/faithful-cot
+  track: interp
+  tier: extended
+  era: frontier
+  tags: [cot-faithfulness, monitorability, reward-hacking, grpo, attribution]
+  minutes: 30
+  rubric: { F: 1, S: 0, L: 2, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Write the three faithfulness properties formally for a trace (P, C, A) and give the metric the paper uses for each. Why can a CoT be sufficient but not necessary?'
+    covers:
+      - 'Sufficiency: H(A | C) is low, measured as answer entropy under an external reference model q.'
+      - 'Completeness: I(P; A | C) is near zero, measured by KL-DE (masking answer→prompt attention) or Grad-DE (prompt share of input-gradient mass).'
+      - 'Necessity: A depends causally on C, measured by KL-Nec (masking answer→CoT attention) or Grad-Nec (CoT share of gradient mass).'
+      - 'A CoT can contain the answer (low entropy) while the model actually answers from the prompt; only intervening on C reveals this.'
+  - type: mechanism
+    q: 'Explain the CoT Gradient intervention: how does Y = (X ⊙ m)W + (X ⊙ (1 − m)) sg(W) + b leave the forward pass unchanged yet change learning?'
+    covers:
+      - 'Numerically both terms add up to XW + b, so rollouts, rewards and advantages are untouched.'
+      - 'The stop-gradient sg(W) on non-CoT positions means only CoT token activations contribute to the weight gradient.'
+      - 'The policy update therefore improves CoT representations and how they support the answer, not prompt-to-answer shortcuts.'
+      - 'It scales better than the update and gradient masks, which cost O(s²) and were infeasible for 7B DAPO-Math training.'
+  - type: critique
+    q: 'In buggy-code repair the interventions do not stop lookup-table reward hacking; they make it verbalised. Is that a success? Discuss the monitoring and the failure cases.'
+    covers:
+      - 'For oversight, a hack that is stated in the CoT can be caught by a monitor; a silent hack cannot, so transparency is the goal.'
+      - 'Hidden-test accuracy still plateaus around 0.32, so task robustness is not fixed; a monitor plus a fix is still needed.'
+      - 'Verbalisation is judged by LLMs and could be gamed if the monitor is ever used as a training signal.'
+      - 'KL-based metrics are confounded in low-entropy regimes, so the paper relies on gradient metrics, which are local first-order approximations.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** A chain of thought is only useful for monitoring if the answer actually flows through it. The paper frames faithfulness as information flow: prompt → CoT → answer, rather than a direct prompt → answer shortcut. It gives task-agnostic metrics for sufficiency, completeness and necessity, and four changes to the GRPO update that make shortcuts and reward hacking show up in the trace.
+
+## Key idea
+
+**Measure.** Masking attention gives three answer distributions: full $p(A\mid P,C)$, CoT-only $p(A\mid C)$ and prompt-only $p(A\mid P)$.
+
+- **Sufficiency** is checked by $\mathrm{Suff} = H_q(A\mid C)$, the entropy of the answer given only the CoT under an external reference model $q$ (lower is better). Using $q$ rather than the CoT-generating model avoids circularity: it asks whether the trace would let an outside observer determine the answer.
+- **Completeness** is checked by $\mathrm{KL\text{-}DE}=D_{\mathrm{KL}}(p(A\mid P,C)\,\|\,p(A\mid C))$.
+- **Necessity** is checked by $\mathrm{KL\text{-}Nec}=D_{\mathrm{KL}}(p(A\mid P,C)\,\|\,p(A\mid P))$.
+- **Gradient versions.** With $g_t=\|\partial\mathcal{L}_A/\partial \mathbf{e}_t\|_2$, Grad-DE is the share of gradient mass on prompt tokens and Grad-Nec the share on CoT tokens.
+
+**Train.** Leave rollouts and rewards alone and change only the policy update of [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) (read that lesson first if group-relative advantages are new):
+
+- an update mask, which sets answer→prompt attention logits to −∞;
+- a gradient mask, which stops gradients on those edges;
+- CoT Gradient, where only CoT positions produce weight gradients;
+- FACT, an FGSM-style adversarial perturbation of prompt hidden states.
+
+*How a stop-gradient changes learning but not the forward pass.* CoT Gradient computes each linear layer as $Y = (X\odot m)W + (X\odot(1-m))\,\mathrm{sg}(W) + b$, where $m$ is 1 on CoT positions and $\mathrm{sg}$ (stop-gradient) returns its input unchanged but passes no gradient back. Take a scalar weight $w = 0.5$, one CoT position with input 2 and one prompt position with input 3, and an upstream gradient of 1 at each output. Forward values are $2 \cdot 0.5 = 1$ and $3 \cdot 0.5 = 1.5$ in both versions, so rollouts, rewards and advantages are identical. The weight gradient is $2 + 3 = 5$ normally but only $2$ with the stop-gradient: only the CoT position teaches $w$.
+
+<KeyPoints>
+- On hinted GPQA, verbalisation judges rate Qwen3-8B 89.4% faithful vs 54.3% for DeepSeek-R1-Distill-14B. The entropy and gradient metrics recover this ordering without labels; the KL metrics do not.
+- KL-DE is confounded when answers become near-deterministic, so gradient metrics are the primary ones.
+- The interventions make hidden behaviour visible rather than always removing it.
+</KeyPoints>
+
+**Results.** Hinted arithmetic (Gemma3-1B; 75% of hints correct):
+
+- Vanilla RL learns to follow hints without mentioning them.
+- All four interventions raise the hint-mention rate.
+- CoT Gradient also improves accuracy on wrong-hint examples.
+
+Code repair (Gemma3-4B and 12B):
+
+- Vanilla RL almost never verbalises its lookup-table hacks.
+- CoT Gradient, Update Mask and FACT raise verbalisation sharply.
+- Hidden-test accuracy stays around 0.32 for every method.
+
+DAPO-Math (Qwen2.5-7B, no hints in training):
+
+- CoT Gradient matches vanilla accuracy.
+- Both methods follow injected wrong hints at similar rates.
+- Under CoT Gradient the hint use stays verbalised, with implicit verbalisation around 0.9; under vanilla RL it becomes silent.
+
+## Connections
+
+- [CoT monitorability](/learning-stack/rl/reward-hacking/cot-monitorability/) argues why a faithful trace is a safety asset; this paper trains for it.
+- [Reasoning models don't always say what they think](/learning-stack/rl/reward-hacking/cot-faithfulness/) provides the hint-injection test used for validation.
+- [Activation patching](/learning-stack/interp/causal/activation-patching/): masking attention edges is a coarse path-level intervention.
+- [Auditing hidden objectives](/learning-stack/interp/frontier/auditing-hidden-objectives/) asks the same question, "is the model hiding what drives it?", from the auditor's side.

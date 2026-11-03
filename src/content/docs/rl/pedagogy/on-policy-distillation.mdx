@@ -1,0 +1,142 @@
+---
+title: 'On-Policy Distillation (Thinking Machines)'
+description: Sample from the student, let a stronger teacher grade every token with its log-probability, and run a policy-gradient step on the per-token reverse KL. You get RL's on-policy relevance with distillation's dense signal at a fraction of RL's compute.
+sidebar:
+  label: On-Policy Distillation (blog)
+  order: 25
+paper:
+  kind: blog
+  authors: Kevin Lu and Thinking Machines Lab
+  year: 2025
+  links:
+    blog: https://thinkingmachines.ai/blog/on-policy-distillation/
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/pedagogy/gkd, rl/fundamentals/ppo, rl/reasoning/deepseekmath-grpo]
+  tags: [distillation, on-policy, reverse-kl, post-training, continual-learning]
+  minutes: 30
+  rubric: {F: 1, S: 2, L: 2, T: 2, Q: 1, R: 1}
+questions:
+  - type: derive
+    q: 'Show that a policy-gradient update with discount factor 0 and per-token advantage A_t = log p_T(y_t | x, y_1..y_(t−1)) − log p_S(y_t | x, y_1..y_(t−1)), computed on student samples y ~ p_S, follows the gradient of −KL(p_S ‖ p_T) summed over positions. Why is the "reward" here not a fixed function of the trajectory, and why can the student not reward-hack it?'
+    covers:
+      - 'KL(p_S‖p_T) on a sequence is E over y ~ p_S of the sum over t of (log p_S − log p_T). Its policy gradient is E[the sum of ∇log p_S(y_t) times (log p_S − log p_T)], plus a term E[∇log p_S], which is zero.'
+      - 'So stepping along ∇log p_S(y_t)·A_t with A_t = log p_T − log p_S lowers the per-token reverse KL. Discount 0 means each token is credited only with its own grade.'
+      - 'The reward depends on θ through log p_S. That is fine because it acts as an entropy-regularised reward: −log p_S is the student''s own surprisal, which rewards not over-concentrating.'
+      - 'It cannot be hacked because the global optimum is p_S = p_T on the student''s visited states, where the reverse KL is 0. There is no exploitable gap the way a learned reward model has one. A low KL always means the student behaves like the teacher.'
+  - type: mechanism
+    q: 'The post says RL teaches O(1) bits per episode while distillation teaches O(N) bits for N tokens, and that on-policy distillation works with much smaller batches than RL. Explain both claims and how they lead to the reported compute savings.'
+    covers:
+      - 'An RL episode yields one scalar (e.g. correct or not), so a long trajectory carries only a few bits about which tokens were good. Credit assignment over N tokens must be inferred from many episodes.'
+      - 'Distillation gives each of the N sampled tokens its own graded signal from the teacher distribution, so information per episode scales with length.'
+      - 'More information per sample means lower gradient noise per update, so smaller batches and fewer steps suffice (about 150 steps to 70% AIME''24 from a 60% SFT checkpoint).'
+      - 'Cost per step is close to RL''s: student sampling plus one teacher forward pass, with no teacher generation. The savings therefore come from needing far fewer steps and samples (7–10× fewer gradient steps when distilling an RL-trained policy).'
+  - type: critique
+    q: 'The headline comparison says on-policy distillation reaches ~70% AIME''24 with 9–30× less compute than extrapolated SFT, and the Qwen3 report''s Table 21 (vendor-reported) shows OPD beating RL at ~1/10 of the GPU hours. List the comparability caveats that a careful reviewer should raise.'
+    covers:
+      - 'The SFT-2M baseline is extrapolated from a log-linear fit, not run. The 9×/18×/30× range depends on whether teacher sampling cost and GPU efficiency are counted.'
+      - 'The teacher in the main experiment was actually Qwen3-8B, with FLOPs computed as if it were 32B. Teacher-choice effects are therefore muddled with the cost accounting.'
+      - 'OPD requires an existing strong teacher whose training cost (often RL itself) is not counted. RL needs no teacher and can exceed one.'
+      - 'The Qwen3 Table 21 numbers are vendor-reported, single-benchmark, single-seed figures. OPD and RL also start from different checkpoints and pipelines, so it is not a matched ablation.'
+  - type: ablation
+    q: 'In the personalization experiment, Qwen3-8B is mid-trained on internal documents and loses instruction following (IF-eval 85% → 45% at a 100% document mix; 79% at a 70% mix). Then on-policy distillation from the original Qwen3-8B on unrelated Tulu3 prompts restores IF-eval to 83% while keeping knowledge at 41%. Why does OPD here not erase the new knowledge, and what control would confirm the mechanism?'
+    covers:
+      - 'Distillation is on chat prompts unrelated to the documents, so gradients mostly touch chat behaviour. Because it is on-policy, the student is pulled toward the teacher only on states it actually visits in chat.'
+      - 'The teacher is the model''s own earlier version, so the target behaviour is already within the student''s support, which suits a mode-seeking reverse KL.'
+      - 'Knowledge is not erased; it even rises (36% → 41% after distillation, vs 43% for the pure-document mix). That suggests chat-style distillation also helps the model surface what it learned, though this is a single run.'
+      - 'Controls: SFT on teacher outputs for the same Tulu3 prompts (off-policy) at matched compute; distillation on document-related prompts; and measuring knowledge retention as distillation steps increase.'
+  - type: design
+    q: 'You maintain an LLM-based query rewriter for a search engine, trained with RL against a click-based reward. Every quarter you continue pre-training it on fresh documents, and its rewriting quality regresses. Design an on-policy-distillation recovery loop: who is the teacher, what prompts, what metric gates release, and what failure mode remains?'
+    covers:
+      - 'Teacher: the previous released rewriter (the pre-midtrain checkpoint), which already has the RL-trained behaviour. The student is the freshly mid-trained model, and both must share a tokenizer.'
+      - 'Prompts: sampled from the query log (the rewriter''s real distribution), with no click labels needed. The student samples rewrites, the teacher scores per-token log-probs, and the update uses reverse KL.'
+      - 'Gate: offline retrieval metrics (recall@k or nDCG@10 of rewritten queries) on held-out judged queries, plus a freshness test that new-entity queries still benefit from the new knowledge.'
+      - 'Remaining risk: the teacher never saw the new entities, so on rewrites mentioning them it may assign low probability and pull the student back toward stale behaviour. Consider masking or down-weighting tokens about new entities.'
+  - type: connect
+    q: 'Relate this recipe to GKD and to RLHF. Which GKD configuration (λ, divergence) is it, what does it add beyond GKD, and how does its per-token reward relate to the KL-to-reference penalty in RLHF?'
+    covers:
+      - 'It is GKD with λ = 1 (fully on-policy) and reverse KL, evaluated only on sampled tokens rather than the full vocabulary, so it fits an RL code path.'
+      - 'Additions: an implementation as an RL advantage (discount 0), scale-up to reasoning models and LoRA, compute accounting against SFT and RL, and uses for personalisation and continual learning.'
+      - 'In RLHF the KL to a reference model is a regulariser added to a task reward. Here the KL to a better teacher is the whole objective: the "reference" is the target, not an anchor.'
+      - 'GKD''s RL + distillation mix (1 − α)E[r] − αE[D] interpolates between the two.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** SFT on teacher outputs gives a dense signal, but only on the *teacher's* states. RL trains on the *student's* states, but with one sparse grade per episode. **On-policy distillation (OPD)** gets both. The student samples, the teacher grades every sampled token with its log-probability, and a standard policy-gradient step uses per-token advantage $\log p_T - \log p_S$. In code this is a one-line change to an RL loop.
+
+**Why it matters now.** This 2025 blog turned [GKD](/learning-stack/rl/pedagogy/gkd/) into a practical recipe for reasoning models. It replicates a result from the Qwen3 technical report (whose Table 21 shows OPD beating RL at about a tenth of the GPU hours), and it is the baseline that 2026 work ([OPSD](/learning-stack/rl/pedagogy/opsd/), [SDFT](/learning-stack/rl/pedagogy/sdft/), [Pedagogical RL](/learning-stack/rl/pedagogy/pedagogical-rl/)) builds on or argues against. The personalization section is also a clean demo of "continued pre-training breaks the chat model, and OPD repairs it". Search teams hit exactly that problem when they adapt an LLM to a corpus.
+
+## Key idea
+
+**Three ways to post-train a student**, by where states come from and how densely they are graded:
+
+| Method | Sampling | Reward signal |
+|---|---|---|
+| SFT / off-policy distillation | off-policy (teacher's states) | dense |
+| RL | on-policy (student's states) | sparse (per episode) |
+| **On-policy distillation** | **on-policy** | **dense (per token)** |
+
+The blog's chess analogy: SFT is watching a grandmaster play, in board positions you will never reach. RL is playing games and learning only win or loss. OPD is a coach grading each of *your* moves from blunder to brilliant.
+
+**The loss is per-token reverse KL** on student samples:
+
+$$
+\mathrm{KL}(\pi_\theta\,\|\,\pi_\text{teacher}) = \mathbb{E}_{x_t\sim\pi_\theta}\big[\log\pi_\theta(x_{t+1}\mid x_{1..t}) - \log\pi_\text{teacher}(x_{t+1}\mid x_{1..t})\big].
+$$
+
+**As RL.** Set the per-token advantage to
+
+$$
+A_t = -\big(\log\pi_\theta(x_{t+1}\mid x_{1..t}) - \log\pi_\text{teacher}(x_{t+1}\mid x_{1..t})\big)
+$$
+
+with discount factor 0, so each token is credited only with its own grade. This is a **sampled log-ratio advantage**: a single sampled token's $A_t$ can be positive or negative, and only its expectation over the student's next-token distribution at a prefix equals the negative reverse KL at that prefix. The authors report that a discount above 0 did not help in practice. The teacher needs just one forward pass over the student's sample; it never generates.
+
+**Why reverse KL.** It is mode-seeking: the student learns *the teacher's* behaviour, not a blur of all behaviours. It is also unhackable, because a low KL always means teacher-like behaviour, unlike a learned reward model.
+
+<Diagram name="on-policy-distillation" caption="Original sketch. OPD occupies the on-policy, dense-reward cell. Each step samples from the student, gets one teacher forward pass, and turns the per-token log-probability gap into a sampled log-ratio advantage, whose expectation at a prefix is the negative reverse KL." />
+
+<KeyPoints>
+- **Dense and on-policy at once.** The student's own states, with every token graded by the teacher.
+- **One-line change to RL.** Replace the reward with the per-token $\log p_T - \log p_S$, set discount 0, and keep the RL infrastructure.
+- **Information per episode.** RL conveys about O(1) bits per episode; distillation about O(N) for N tokens. That allows smaller batches and far fewer steps.
+- **Mode-seeking within the student's support.** The student cannot learn tokens it never samples, so it needs a decent starting point (mid-training or SFT first).
+- **Continual learning tool.** Distilling from the model's own pre-update version on chat prompts restores behaviour lost during domain mid-training.
+</KeyPoints>
+
+## Key results
+
+All results are blog-reported, single runs on Tinker (no seeds or error bars).
+
+- **Reasoning (AIME'24, Qwen3-8B-Base student).** SFT on 400K prompts reaches 60%; the authors extrapolate that ~2M prompts would be needed for ~70%. From the 400K checkpoint, OPD reaches 70% in ~150 steps (~77K prompts, 4 samples each). They report 9× less compute than extrapolated SFT given the SFT data, ~18× in GPU hours, and ~30× if teacher sampling for SFT data is counted. Note: the teacher was actually Qwen3-8B, with FLOPs counted as if it were Qwen3-32B.
+- **Qwen3 report, Table 21 (vendor-reported).** RL reaches 67.6% AIME'24 and 61.3% GPQA-Diamond at 17,920 GPU-hours; OPD reaches 74.4% and 63.3% at 1,800 GPU-hours.
+- **LoRA.** At rank 32, LoRA trails full fine-tuning by 13% after SFT but only 6% after OPD.
+- **Distilling an RL-trained policy.** OPD recovers the teacher's performance in 7–10× fewer gradient steps than RL with matched architecture (LoRA rank 128). The authors call this 50–100× compute efficiency overall.
+- **Data reuse.** Training on a *single* prompt for 20 steps (256 rollouts each) approximately matches teacher performance.
+- **Personalization.**
+
+| Model (Qwen3-8B) | Internal QA (knowledge) | IF-eval (chat) |
+|---|---|---|
+| base | 18% | 85% |
+| + midtrain on docs (100%) | 43% | 45% |
+| + midtrain (70% docs, 30% chat) | 36% | 79% |
+| + midtrain (70%) + OPD from original Qwen3-8B | 41% | 83% |
+
+## Limitations & open questions
+
+- **You need a teacher.** OPD learns from the teacher's distribution; its gains depend on the teacher and student, and teacher-training cost (often RL) is excluded from these savings. The blog gives no theorem that the student cannot exceed the teacher's task score, and [GKD](/learning-stack/rl/pedagogy/gkd/)'s self-distillation experiment (App. A.1) reports students that do.
+- **Support problem.** Reverse KL is mode-seeking *within the student's support*. If the student's chance of producing the right tokens starts near zero, the teacher has nothing to grade. That is why the domain experiments mid-train first.
+- **Same tokenizer (implied).** Per-token log-probabilities of the student's tokens must be computable under the teacher, so teacher and student need a shared vocabulary. All the blog's pairs are Qwen3 models.
+- **Teacher feedback on bad prefixes.** If the student wanders far off the teacher's distribution, the teacher's grades on those prefixes may be uninformative. [Pedagogical RL](/learning-stack/rl/pedagogy/pedagogical-rl/) argues this caps how much a non-trained teacher can help on hard problems.
+- **Evidence quality.** These are blog results without seeds, and the headline cost comparison uses an extrapolated baseline.
+- **Reproducing today (dated note).** The numbers above are the original Qwen3 experiments. A June 2026 update to the blog says those teacher and student models have been retired from Tinker and the cookbook's distillation recipes now use Qwen3.5-9B-Base (student) and Qwen3.5-9B (teacher). Running the current recipe is therefore a different setup; the historical Qwen3 numbers are not Qwen3.5 results.
+
+## Connections
+
+- **Before:** [GKD](/learning-stack/rl/pedagogy/gkd/) (this is GKD with λ = 1 and reverse KL on sampled tokens) and [PPO](/learning-stack/rl/fundamentals/ppo/) / [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/), the policy-gradient loop it reuses.
+- **Teacher = self with extra context:** [OPSD](/learning-stack/rl/pedagogy/opsd/) (teacher sees the reference solution), [SDFT](/learning-stack/rl/pedagogy/sdft/) (teacher sees a demonstration) and [π-Distill](/learning-stack/rl/pedagogy/pi-distill/) (teacher sees privileged tool traces).
+- **Train the teacher:** [RLT](/learning-stack/rl/pedagogy/rlt/) and [Pedagogical RL](/learning-stack/rl/pedagogy/pedagogical-rl/) make the teacher itself an RL learner optimised for the student's benefit.
+- **Opposite data source:** [LUFFY](/learning-stack/rl/pedagogy/luffy/) mixes teacher *trajectories* into on-policy RL instead of teacher *grades* on student trajectories.

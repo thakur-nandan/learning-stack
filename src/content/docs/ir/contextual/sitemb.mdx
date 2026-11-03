@@ -1,0 +1,60 @@
+---
+title: 'SitEmb: situated embeddings for long-story comprehension'
+description: Embed short chunks conditioned on a wider context window, evaluated on book-plot retrieval.
+sidebar:
+  order: 45
+paper:
+  kind: paper
+  authors: Junjie Wu, Jiangnan Li, Yuqing Li, Lemao Liu, Liyan Xu, Jiwei Li, Dit-Yan Yeung, Jie Zhou, Mo Yu
+  year: 2025
+  venue: ACL 2025 (per arXiv comment)
+  arxiv: '2508.01959'
+  links:
+    paper: https://arxiv.org/abs/2508.01959
+    site: https://huggingface.co/SituatedEmbedding
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/contextual/late-chunking]
+  tags: [contextual-embeddings, long-documents, narrative]
+  minutes: 15
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'SitEmb-v1 embeds a query as q̃ = q_b + q_s and a chunk as c̃ = c_b + c_s, where Θ_b sees only the chunk and is pre-trained then frozen, and Θ_s sees the chunk in its context. Expand the dot product q̃·c̃ and say which terms carry the "residual". Then, with 200-token segments grouped 16 at a time as context, estimate the encoding cost per chunk relative to encoding the chunk alone and relative to late chunking over the same 16-segment group.'
+    covers:
+      - 'q̃·c̃ = q_b·c_b + q_b·c_s + q_s·c_b + q_s·c_s. With Θ_b frozen, q_b·c_b is the chunk-only score; the three terms involving Θ_s must supply whatever it gets wrong, so Θ_s is pushed to encode what context adds.'
+      - 'If similarity is cosine rather than a raw dot product, this decomposition holds only up to normalisation of the summed vectors.'
+      - 'Cost: each chunk is encoded inside about 3,200 tokens of context, so the situated pass is about 16× the tokens of the 200-token chunk alone (more in attention), plus the chunk-only pass.'
+      - 'Late chunking over the same group needs one 3,200-token pass for all 16 chunks, about 200 tokens per chunk. SitEmb pays roughly 16× more for a separate situated pass per chunk.'
+  - type: mechanism
+    q: 'The paper argues that longer chunks do not solve the problem and that prompting existing embedders with context does not either, then adds residual learning. Explain the capacity argument, why a jointly trained situated model can learn to ignore the context, and what the Res-M3 and "− Residual" ablations show.'
+    covers:
+      - 'Capacity: when the same total text is retrieved, recall falls as it is cut into longer chunks; one vector cannot hold all of a long span, and long chunks also give less localised evidence.'
+      - 'Shortcut: the chunk alone often gives partial clues about relevance, so a model trained end to end with context can reach low loss from the chunk and never learn to use the context.'
+      - 'Residual learning freezes a trained chunk-only scorer, so the situated encoder is graded on the errors that remain, which mainly need context.'
+      - 'Res-M3 (the same residual setup with two chunk-only encoders) gives no gain, so extra capacity is not the cause; removing the residual design degrades results.'
+      - 'v1.5 instead puts the chunk first in a causal decoder and reads two end-token embeddings, giving a chunk-only and a situated vector from one pass.'
+  - type: critique
+    q: 'SitEmb is trained on about 1.6M note–anchor pairs from Douban book notes and evaluated on plot retrieval in 7 books of more than 100,000 tokens. Critique what this setup can and cannot show about situated embeddings for enterprise or web retrieval, and design a transfer test.'
+    covers:
+      - 'Book notes are associative, so a note can relate to a passage through themes or characters far away. That suits narrative retrieval but differs from factual lookup with exact entities and numbers.'
+      - 'The authors themselves note that a model must control how far it diverges from the literal chunk, and that their LoRA fine-tuning has limited capacity for this; a model tuned for associative notes may be too loose for exact lookup.'
+      - 'Strengths: the evaluation books are long enough to need context, and results are reported stable across chunk lengths.'
+      - 'Transfer test: evaluate the released model on ConTEB and on evidence-labelled chunk data, against late chunking and InSeNT at matched cost, and split by query type (associative versus factual lookup).'
+---
+
+**TL;DR.** Longer chunks strain an embedding model's capacity, and many applications still need *localised* evidence. SitEmb keeps chunks short but conditions each chunk's embedding on a wider surrounding window, with a new training paradigm, because off-the-shelf embedders cannot use that context well. On a new **book-plot retrieval** dataset:
+- SitEmb-v1 (built on BGE-M3, about 1B parameters) beats embedders of up to 7–8B parameters;
+- the 8B SitEmb-v1.5 improves a further 10%+, across languages and downstream tasks.
+
+**Why it is here.** It is a long-narrative point in the design space that complements ConTEB's enterprise-style documents. It also states the "localised evidence" argument that Perplexity later builds on.
+
+## Mechanism: residual learning, and what it costs
+
+SitEmb-v1 gives each text two vectors that are added: a **base** vector from a chunk-only encoder $\Theta_b$ (trained, then frozen) and a **situated** vector from an encoder $\Theta_s$ that reads the chunk inside its surrounding window. Query and chunk scores are $\tilde q \cdot \tilde c$ with $\tilde q = q_b + q_s$ and $\tilde c = c_b + c_s$. Because $q_b \cdot c_b$ is fixed, $\Theta_s$ is trained only on the *residual* errors of the chunk-only score, which mostly need context. Without this, a jointly trained situated model can reach low loss from the chunk text alone and learn to ignore the context. The ablations support the design: the same residual setup with two chunk-only encoders (Res-M3) gives no gain, and removing the residual degrades results. SitEmb-v1.5 instead reads two end-token embeddings from one causal-decoder pass, one chunk-only and one situated.
+
+**It is not just another late-chunking implementation.** Late chunking pays one long pass for all chunks in a window. SitEmb-v1 runs a separate situated pass *per chunk*: with 200-token segments and a 16-segment context window, each chunk costs about 3,200 encoded tokens rather than about 200, so roughly 16× more index-time encoding (more in attention).
+
+## Connections
+- [Late Chunking](/learning-stack/ir/contextual/late-chunking/) (context inside the encoder), [ConTEB / InSeNT](/learning-stack/ir/contextual/conteb-insent/) (training to use context), long-context narrative QA benchmarks.

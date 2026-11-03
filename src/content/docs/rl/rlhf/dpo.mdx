@@ -1,0 +1,196 @@
+---
+title: 'Direct Preference Optimization: Your Language Model is Secretly a Reward Model'
+description: DPO solves the KL-regularized RLHF objective in closed form, substitutes the solution into Bradley–Terry, and gets a single classification loss on the policy, with no separate reward model and no online RL rollout loop.
+sidebar:
+  label: DPO
+  order: 50
+paper:
+  kind: paper
+  authors: Rafael Rafailov, Archit Sharma, Eric Mitchell, …, Chelsea Finn
+  year: 2023
+  arxiv: '2305.18290'
+  links:
+    paper: https://arxiv.org/abs/2305.18290
+    code: https://github.com/eric-mitchell/direct-preference-optimization
+  track: rl
+  tier: core
+  era: fundamental
+  tags: [dpo, rlhf, preference-optimization, bradley-terry, kl-regularization, implicit-reward, offline]
+  minutes: 60
+  rubric: {F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2}
+questions:
+  - type: derive
+    q: 'Starting only from the objective max over π of E[r(x,y)] − β·KL(π ‖ π_ref), derive the optimal policy, invert it to express r in terms of that policy, and show why the intractable partition function Z(x) does not appear in the final DPO loss. Name the one modelling assumption about human preferences that the last step needs.'
+    covers:
+      - 'Write the KL as an expectation and divide by −β: the problem becomes min over π of E_y∼π[log(π/π_ref) − r/β].'
+      - 'Define Z(x) = Σ_y π_ref(y|x)·exp(r(x,y)/β) and π* = π_ref·exp(r/β)/Z. The bracket equals log(π/π*) − log Z, so the objective is KL(π ‖ π*) − log Z(x).'
+      - 'Z does not depend on π and KL ≥ 0 with equality only at π = π* (Gibbs), so π* is the unique optimum.'
+      - 'Taking logs: r(x,y) = β·log(π*(y|x)/π_ref(y|x)) + β·log Z(x).'
+      - 'Under Bradley–Terry, P(y_w ≻ y_l | x) = σ(r(x,y_w) − r(x,y_l)). Both responses share the same x, so the β·log Z(x) terms subtract away; maximum likelihood over π_θ then gives the DPO loss.'
+  - type: derive
+    q: 'Take β = 0.1. For one pair, the summed log-ratios are log π_θ(y_w)/π_ref(y_w) = +2 and log π_θ(y_l)/π_ref(y_l) = −3 nats. Compute the DPO loss and the scalar weight in front of the gradient. Then compute both at initialisation (π_θ = π_ref), and for a pair where the two log-ratios are swapped. What does the trend tell you about which pairs DPO learns from?'
+    covers:
+      - 'Implicit rewards r̂ = β·log-ratio: r̂_w = 0.2, r̂_l = −0.3, margin 0.5. Loss = −log σ(0.5) = −log 0.622 ≈ 0.474. Weight σ(r̂_l − r̂_w) = σ(−0.5) ≈ 0.378.'
+      - 'At initialisation the margin is 0: loss = log 2 ≈ 0.693, weight 0.5.'
+      - 'Swapped log-ratios give margin −0.5: loss = −log σ(−0.5) ≈ 0.974, weight σ(0.5) ≈ 0.622.'
+      - 'The weight is large when the implicit reward model ranks the pair wrongly and decays towards 0 as the margin grows, so well-separated pairs stop contributing.'
+      - 'Because the log-ratios are summed over tokens, long responses can produce large margins quickly. This is one reason SimPO later normalises by length.'
+  - type: mechanism
+    q: 'The DPO gradient raises log π_θ(y_w) and lowers log π_θ(y_l), but scaled by σ(r̂_l − r̂_w). Explain what the paper says happens if you drop this weight and run plain unlikelihood training, and why the weight acts as a guard against degeneration.'
+    covers:
+      - 'Without the weight every pair pushes with the same force for ever, even when the policy already prefers y_w by a wide margin.'
+      - 'Lowering log π(y_l) without limit is easy for a language model: it can move mass to strange text. The paper reports that the naive unweighted version degenerates (Appendix Table 3).'
+      - 'With the weight, a pair stops contributing once the implicit reward margin is large, so the policy stays near π_ref where it has not been told otherwise.'
+      - 'β sets the scale: the weight depends on β times the log-ratio gap, so larger β means each nat of drift counts more and the weight saturates sooner.'
+  - type: critique
+    q: 'A colleague says "DPO is just supervised learning, so it has nothing to do with RL or KL control." Give a precise rebuttal, then give the strongest version of their point: what part of the RLHF objective does DPO not enforce on its own outputs, and what experiment would expose it?'
+    covers:
+      - 'Rebuttal: DPO is derived from the same KL-regularised reward-maximisation objective as RLHF, and under Bradley–Terry with full coverage its optimum is the same policy.'
+      - 'What it drops is the online loop. It never samples from π_θ during training, never scores those samples, and never measures KL on them. The KL is implicit in the parameterisation.'
+      - 'With finite offline data, responses that never appear in a pair are unconstrained. Their implicit reward can move freely, which is how DPO can overoptimise.'
+      - 'Experiment: train DPO with several β values, then measure true KL to π_ref on fresh samples and a held-out gold reward or human score against that KL. Compare with PPO and with online or iterative DPO.'
+  - type: ablation
+    q: 'On IMDb sentiment the paper sweeps β for DPO and the target KL for PPO, then plots reward against KL to the reference policy. Why is this frontier the right comparison instead of final reward alone? What does "DPO dominates even PPO with the ground-truth reward" show, and what does it not show?'
+    covers:
+      - 'Each method trades reward for drift. A method can always buy more reward by moving further from π_ref, so you have to compare at matched KL.'
+      - 'DPO''s points lie above PPO''s at every KL, including PPO that is given the true sentiment classifier as reward. So the gap is in optimisation, not in reward-model error.'
+      - 'It does not show that DPO wins on open-ended tasks with learned rewards and noisy labels, at larger scale, or out of distribution. The authors list these as open questions.'
+      - 'The setting is small (GPT-2-large) with a clean, cheap ground-truth reward, which is rarely available in practice.'
+  - type: design
+    q: 'You have 50k (query, passage-grounded answer A, answer B) pairs labelled by an LLM judge for a RAG answer generator, all sampled from last year''s model. Argue whether to use DPO directly, PPO with a reward model trained on the same pairs, or iterative DPO with fresh samples, and say what you would monitor during training.'
+    covers:
+      - 'DPO is cheapest: two models in memory (policy and frozen reference), no sampling during training, and stable optimisation.'
+      - 'The pairs are off-policy (old model) and judge-labelled. DPO cannot see its own new failure modes, while an RM plus online RL, or iterative DPO with new samples labelled by the judge, can.'
+      - 'Judge biases such as length or verbosity become implicit-reward biases. Track response length, citation precision and grounding, not only judge win-rate.'
+      - 'Monitor: implicit reward margins and accuracy on held-out pairs, log-probabilities of chosen and rejected answers, KL to the reference on fresh samples, and a small human or gold-label check.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** RLHF maximises a learned reward minus a KL penalty to a reference policy. DPO notices that this objective has a closed-form optimum, so the reward can be rewritten in terms of the policy itself. Substituting that into the Bradley–Terry preference model gives one logistic loss on (chosen, rejected) pairs. DPO is **offline preference optimisation without an online RL rollout loop or a separate reward model, derived from a KL-regularised RLHF objective**. It is not "RL-free" in its objective, only in its training loop.
+
+**Why it matters now.** DPO and its variants are widely used for preference tuning in open post-training recipes, because they need only a frozen reference model and a dataset of pairs. For IR this matters in two ways. You can align a reranker or RAG generator from judged pairs (human, UMBRELA-style, or an LLM judge) with a few lines of code. And the "implicit reward" view tells you that every DPO model is also a scorer. Its limits (off-policy data, unconstrained unseen responses, length effects) are exactly the ones you meet when judge labels drive training.
+
+## Key idea
+
+### Step 0: the RLHF objective (paper Eq. 3)
+
+For prompts $x$ from a dataset and responses $y$ from the policy:
+
+$$
+\max_{\pi}\; \mathbb{E}_{x}\,\mathbb{E}_{y\sim\pi(\cdot\mid x)}\big[r(x,y)\big] \;-\; \beta\, \mathbb{D}_{\mathrm{KL}}\big[\pi(\cdot\mid x)\,\|\,\pi_{\mathrm{ref}}(\cdot\mid x)\big]
+$$
+
+$\pi_{\mathrm{ref}}$ is usually the SFT model and $\beta$ sets how far the policy may drift.
+
+### Step 1: write the KL as an expectation and flip the sign
+
+The KL is $\mathbb{E}_{y\sim\pi}[\log \pi(y\mid x) - \log\pi_{\mathrm{ref}}(y\mid x)]$, so the objective is one expectation. Dividing by $-\beta$ turns the max into a min:
+
+$$
+\min_{\pi}\; \mathbb{E}_{x}\,\mathbb{E}_{y\sim\pi}\Big[\log\frac{\pi(y\mid x)}{\pi_{\mathrm{ref}}(y\mid x)} - \frac{1}{\beta}r(x,y)\Big]
+$$
+
+### Step 2: introduce the partition function
+
+Define
+
+$$
+Z(x)=\sum_{y}\pi_{\mathrm{ref}}(y\mid x)\exp\!\Big(\tfrac{1}{\beta}r(x,y)\Big),\qquad
+\pi^{*}(y\mid x)=\frac{1}{Z(x)}\,\pi_{\mathrm{ref}}(y\mid x)\exp\!\Big(\tfrac{1}{\beta}r(x,y)\Big).
+$$
+
+$\pi^{*}$ is a valid distribution, because $Z(x)$ normalises it. Now rewrite the bracket from Step 1:
+
+$$
+\log\frac{\pi}{\pi_{\mathrm{ref}}}-\frac{r}{\beta}
+=\log\frac{\pi}{\pi_{\mathrm{ref}}\exp(r/\beta)}
+=\log\frac{\pi}{Z(x)\,\pi^{*}}
+=\log\frac{\pi}{\pi^{*}}-\log Z(x).
+$$
+
+### Step 3: recognise a KL divergence (Appendix A.1)
+
+Taking the expectation over $y\sim\pi$:
+
+$$
+\min_{\pi}\;\mathbb{E}_{x}\Big[\mathbb{D}_{\mathrm{KL}}\big(\pi(\cdot\mid x)\,\|\,\pi^{*}(\cdot\mid x)\big)-\log Z(x)\Big]
+$$
+
+$Z(x)$ does not depend on $\pi$. A KL divergence is zero only when the two distributions are equal (Gibbs' inequality), so the unique optimum is $\pi=\pi^{*}$ (paper Eq. 4). This is the classical result. On its own it is useless for training, because $Z(x)$ sums over every possible response.
+
+### Step 4: invert, so the reward is written with the policy (Eq. 5)
+
+Take logs of $\pi^{*}$ and solve for $r$:
+
+$$
+r(x,y)=\beta\log\frac{\pi^{*}(y\mid x)}{\pi_{\mathrm{ref}}(y\mid x)}+\beta\log Z(x).
+$$
+
+Any reward corresponds to *some* optimal policy, and vice versa, up to the $\beta\log Z(x)$ term, which depends only on $x$.
+
+### Step 5: plug into Bradley–Terry; Z cancels (Eq. 6)
+
+Bradley–Terry models a human preference between two responses to the *same* prompt as $p^{*}(y_1\succ y_2\mid x)=\sigma\big(r(x,y_1)-r(x,y_2)\big)$. Only a reward *difference* for one $x$ enters, so $\beta\log Z(x)$ subtracts away:
+
+$$
+p^{*}(y_1\succ y_2\mid x)=\sigma\Big(\beta\log\frac{\pi^{*}(y_1\mid x)}{\pi_{\mathrm{ref}}(y_1\mid x)}-\beta\log\frac{\pi^{*}(y_2\mid x)}{\pi_{\mathrm{ref}}(y_2\mid x)}\Big).
+$$
+
+### Step 6: maximum likelihood over a parameterised policy (Eq. 7)
+
+Replace $\pi^{*}$ with $\pi_\theta$ and fit to the dataset $\mathcal{D}$ of (prompt, winner, loser) triples:
+
+$$
+\mathcal{L}_{\mathrm{DPO}}(\pi_\theta;\pi_{\mathrm{ref}})=-\mathbb{E}_{(x,y_w,y_l)\sim\mathcal{D}}\Big[\log\sigma\Big(\beta\log\frac{\pi_\theta(y_w\mid x)}{\pi_{\mathrm{ref}}(y_w\mid x)}-\beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\mathrm{ref}}(y_l\mid x)}\Big)\Big]
+$$
+
+This is the same logistic loss you would use to train a reward model, but the "reward model" is $\hat r_\theta(x,y)=\beta\log\frac{\pi_\theta(y\mid x)}{\pi_{\mathrm{ref}}(y\mid x)}$, the **implicit reward**. Hence the title.
+
+### Step 7: what the gradient does (§4)
+
+$$
+\nabla_\theta\mathcal{L}_{\mathrm{DPO}}=-\beta\,\mathbb{E}\Big[\sigma\big(\hat r_\theta(x,y_l)-\hat r_\theta(x,y_w)\big)\big(\nabla_\theta\log\pi_\theta(y_w\mid x)-\nabla_\theta\log\pi_\theta(y_l\mid x)\big)\Big]
+$$
+
+The direction raises the winner and lowers the loser. The weight $\sigma(\hat r_l-\hat r_w)$ is large when the implicit reward ranks the pair *wrongly* and fades once the pair is well separated. The paper reports that dropping this weight (plain unlikelihood) makes the model degenerate (Appendix Table 3).
+
+**Worked numbers (mine, not the paper's).** Take $\beta=0.1$ and a pair with summed log-ratios $+2$ nats for $y_w$ and $-3$ nats for $y_l$. Then $\hat r_w=0.2$, $\hat r_l=-0.3$, margin $0.5$. Loss $=-\log\sigma(0.5)\approx 0.474$ and weight $\sigma(-0.5)\approx 0.378$. At initialisation ($\pi_\theta=\pi_{\mathrm{ref}}$) the margin is 0, the loss is $\log 2\approx 0.693$ and the weight is 0.5. Note that $\pi_\theta(y\mid x)$ is a whole-sequence probability, a sum over tokens, so long responses can build large log-ratios quickly.
+
+<Diagram name="dpo" caption="Original sketch. Top: classical RLHF fits a reward model, then runs an online RL loop that samples from the policy. Bottom: DPO uses the closed-form optimum to fold the reward into the policy, leaving one offline loss over preference pairs with a frozen reference." />
+
+### Assumptions and limits of the derivation
+- **Bradley–Terry (or Plackett–Luce, Appendix A.3) is the preference model.** If preferences are deterministic in the data (one response always wins), the optimal margin is infinite, and the KL term no longer holds the policy back. This is IPO's critique.
+- **The optimum is about the population objective.** With finite, offline pairs, responses that never appear in a comparison are not constrained by the loss.
+- **The KL is implicit.** DPO never measures KL on samples from $\pi_\theta$. The constraint lives in the parameterisation and in $\beta$.
+- **Support.** $\pi^{*}$ can only put mass where $\pi_{\mathrm{ref}}$ does. The paper fine-tunes $\pi_{\mathrm{ref}}$ on preferred completions ("Preferred-FT") when no SFT model exists, to reduce the mismatch between the reference model and the data.
+
+<KeyPoints>
+- **One equivalence, one cancellation.** Step 3 shows the optimum is $\pi_{\mathrm{ref}}e^{r/\beta}/Z$. Step 5 shows $Z$ cancels in a pairwise comparison. Everything else is bookkeeping.
+- **Rewards come in equivalence classes (§5.1).** Two rewards that differ by a function of $x$ give the same preferences and the same optimal policy (Lemmas 1–2), so the reparameterisation loses no generality (Theorem 1).
+- **Why PPO is touchier (§5.2).** In actor-critic RLHF the $\beta\log Z(x)$ term acts like a soft value function that must be estimated. DPO never has to estimate it.
+- **What you keep in memory:** the policy and a frozen reference. There is no reward model, no critic and no sampling during training.
+- **What you give up:** online exploration. All training signal comes from fixed pairs, which is why iterative or online DPO later re-samples.
+</KeyPoints>
+
+## Key results
+- **Reward vs KL frontier (§6.1, IMDb sentiment, GPT-2-large).** Sweeping $\beta$ for DPO and the target KL for PPO (22 runs), DPO's frontier is above PPO's everywhere, including PPO given the ground-truth sentiment reward (Fig. 2, left).
+- **TL;DR summarisation (§6.2).** With GPT-4 as judge against reference summaries, DPO wins about 61% at temperature 0 vs about 57% for PPO at its best temperature, and DPO degrades less as temperature rises (Fig. 2, right). The authors note they did not meaningfully tune $\beta$.
+- **Anthropic HH single-turn dialogue (Pythia-2.8B).** DPO is the only computationally efficient method that improves on the dataset's preferred completions, and is similar to or better than Best-of-128 sampling (Fig. 3). The authors could not get a public PPO setup to beat the base model here, so Best-of-128 stands in as a rough proxy for PPO.
+- **Distribution shift (Table 1).** Policies trained on Reddit TL;DR, evaluated on CNN/DailyMail news: DPO win rates of 0.36 and 0.31 vs PPO's 0.26 and 0.23 at temperatures 0 and 0.25.
+- **Is GPT-4 a fair judge? (§6.4, Table 2).** In a human study, GPT-4 agrees with humans about as often as humans agree with each other. However, the simple prompt made GPT-4 prefer longer, more repetitive summaries than humans did, so the authors added a "concise" prompt. This is a length bias in the judge, which is worth remembering for any IR evaluation that uses LLM judges.
+
+## Limitations & open questions
+- **Authors' list (§7).** Out-of-distribution generalisation compared with an explicit reward model, how reward overoptimisation shows up in DPO, scaling beyond the 6B models tested, and sensitivity of GPT-4 win rates to the judging prompt.
+- **Overoptimisation does happen.** Later work shows DPO, IPO and SLiC follow the same hump-shaped gold-reward curve as RLHF as KL grows ([DAA overoptimization](/learning-stack/rl/reward-hacking/daa-overoptimization/)).
+- **Deterministic or sparse preferences.** Because the target margin is unbounded, DPO can drive a never-winning response's probability towards zero regardless of $\beta$ ([IPO](/learning-stack/rl/rlhf/ipo/)).
+- **Length and judge biases** pass straight into the implicit reward ([length correlations](/learning-stack/rl/reward-hacking/length-correlations/)).
+- **Offline data goes stale** as the policy moves. Online and iterative variants re-sample and re-label, which brings back part of the RL loop ([async RLHF](/learning-stack/rl/frontier/async-rlhf/)).
+
+## Connections
+- **Before:** [InstructGPT](/learning-stack/rl/rlhf/instructgpt/) (the RM + PPO pipeline DPO replaces), [reward modelling with Bradley–Terry](/learning-stack/rl/rlhf/reward-modeling/), [PPO](/learning-stack/rl/fundamentals/ppo/).
+- **Family:** [DPO-family comparison](/learning-stack/rl/rlhf/dpo-family/), [IPO](/learning-stack/rl/rlhf/ipo/), [KTO](/learning-stack/rl/rlhf/kto/), [ORPO](/learning-stack/rl/rlhf/orpo/), [SimPO](/learning-stack/rl/rlhf/simpo/).
+- **Contrast:** [RLOO](/learning-stack/rl/rlhf/rloo/) keeps online sampling but drops the critic. It beats DPO in that paper's comparisons.
+- **Reward hacking:** [DAA overoptimization](/learning-stack/rl/reward-hacking/daa-overoptimization/), [length correlations](/learning-stack/rl/reward-hacking/length-correlations/).
+- **Learn more:** RLHF Book, Ch. 8 on direct alignment ([rlhf-book page](/learning-stack/rl/courses/rlhf-book/)). [Umar Jamil's DPO video](https://www.youtube.com/watch?v=hvGa5Mba4c8) covers Bradley–Terry at 13:07 and derives the loss at 29:52.

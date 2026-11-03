@@ -1,0 +1,67 @@
+---
+title: 'Cohere Embed 5: Pro and Fast embedding models in one shared space'
+description: Cohere's 2026 embedding family. Two tiers (Pro and Fast) share one vector space, take text, images or fused text + image up to 128K tokens, and output Matryoshka-truncatable float, int8 or binary vectors.
+sidebar:
+  order: 90
+  label: Cohere Embed 5
+paper:
+  kind: blog
+  authors: Cohere
+  year: 2026
+  venue: Cohere blog (Sep 30, 2026)
+  links:
+    blog: https://cohere.com/blog/embed-5
+    site: https://docs.cohere.com/v1/changelog/embed-v5
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/eval/rcp-ndcg]
+  tags: [dense-retrieval, embeddings, multimodal, visual-documents, matryoshka, quantization, enterprise-search, bookmark, pinned]
+  minutes: 15
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Cohere says a 2,048-dim float32 vector takes 8 KB, a 1,024-dim int8 vector 1 KB and a 256-dim binary vector 32 bytes, so 100M chunks shrink from about 819 GB to 3.2 GB. (a) Reproduce these numbers. (b) Assume chunks average 500 tokens. Compute the cost of embedding 100M text chunks with Pro (USD 0.12 per 1M tokens) and Fast (USD 0.08). (c) Using the recommended "index with Pro, query with Fast" pattern, which costs dominate at 1M queries per day of 20 tokens each?'
+    covers:
+      - '(a) 2,048 × 4 B = 8,192 B ≈ 8 KB; 1,024 × 1 B = 1 KB; 256 bits / 8 = 32 B. 8,192 / 32 = 256× smaller. 100M × 8,192 B ≈ 819 GB and 100M × 32 B = 3.2 GB.'
+      - 'The recommended 1,024-dim int8 setting needs 100M × 1 KB ≈ 102 GB, 8× less than full float.'
+      - '(b) 100M × 500 = 50B tokens = 50,000 × 1M tokens: about USD 6,000 with Pro and USD 4,000 with Fast. Indexing is a one-off cost, repeated whenever you re-embed.'
+      - '(c) Queries: 1M × 20 = 20M tokens per day, about USD 1.60 per day with Fast. Query embedding is negligible; the index (memory, replicas, ANN search) and re-indexing dominate, which is why the blog stresses vector compression.'
+  - type: mechanism
+    q: 'Embed 5 Pro and Fast share one embedding space, so you can index with Pro and query with Fast without re-indexing. Across 40 development sets, cross-model pairs lose on average 1.6% (Fast queries) and 2.7% (Pro queries) relative to all-Pro. Explain how two different models can be trained into one space, why the pattern requires both sides to use the same output dimension, and why it still works with Matryoshka truncation and int8.'
+    covers:
+      - 'A common way to get a shared space is to train or distil the smaller model to produce vectors aligned with the larger one, for example by matching embeddings or by contrastive losses across the two encoders. Cohere does not describe its method, so this is an inference.'
+      - 'A dot product only makes sense between vectors of the same length in the same coordinates. A 1,024-dim query cannot be scored against a 2,048-dim document unless both are truncated to the same prefix.'
+      - 'Matryoshka training makes every prefix a valid embedding in its own right, so if both models share the full space, their prefixes also align. int8 quantisation is close to the float vector coordinate by coordinate, so alignment survives it.'
+      - 'Why the loss is asymmetric is not explained. One guess: when queries are short, a weaker query encoder costs little, so Fast queries against a Pro index lose less.'
+  - type: critique
+    q: 'The headline numbers (ViDoRe V3 85.8 for Pro vs 83.7 for Voyage 4 Large and 83.2 for Gemini Embedding 2) are reported in RCP-nDCG@10. A footnote says this setup uses each model''s similarity scores to reorder a fixed candidate set. What does that change about what is being measured, and what other aspects of the evaluation would you check before believing the ranking?'
+    covers:
+      - 'Reordering a fixed candidate set measures reranking quality: how well the model orders documents someone else retrieved. It does not test first-stage recall over the whole corpus, which is the main job of an embedding model in a vector index. The blog says first-stage results are evaluated elsewhere with nDCG and recall.'
+      - 'RCP-nDCG is Cohere''s own LLM-judge metric. Competitors publish classic nDCG, so numbers across vendors are not comparable, and the judge may share biases with the models being judged.'
+      - 'Everything is vendor-run on vendor-chosen suites. Some suites are internal (for example a Cohere-annotated finance set), and parsed-document results depend on the parser (Gemini 1.5 Flash).'
+      - 'Gaps of about 1–2 points between the top three on ViDoRe V3 need confidence intervals. The 82.3 vs 61.3 fused text-image gap is large enough to matter, but Gemini Embedding 2 may not be designed for that input type.'
+      - 'Check: run full-corpus first-stage retrieval with classic nDCG and recall@100 on your own data, at the dimension and precision you will actually deploy.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Embed 5 (Sep 30, 2026) comes in two tiers, **Pro** for quality and **Fast** for throughput (2.4× higher document throughput, a third cheaper). Both map text, images and fused text + image inputs of up to 128K tokens in 100+ languages into **one shared space**, so you can index with Pro and query with Fast. Outputs can be truncated (Matryoshka: 2,048 down to 256 dims) and quantised (float, int8, binary). Cohere recommends 1,024-dim int8 vectors as the default trade-off.
+
+## Key idea
+
+There are no architecture or training details. What matters is the deployment design: **decouple the index model from the query model** and **make the vector cheap to store**. The index usually costs more to run than the model that fills it, so Cohere puts the emphasis on Matryoshka plus quantisation. A 256-dim binary vector is 256× smaller than a 2,048-dim float vector, and Cohere positions it for a fast first pass before higher-precision reranking.
+
+<KeyPoints>
+- **Visually rich documents.** On ViDoRe V3 (eight enterprise domains), Pro averages 85.8, +8.8 over Embed 4, and Fast scores 84.5. Voyage 4 Large scores 83.7, Gemini Embedding 2 83.2 and OpenAI text-embedding-3-large 75.5 (RCP-nDCG@10).
+- **Fused text + image.** One vector can combine a page image with its metadata. Here Pro averages 82.3 over five datasets against 61.3 for Gemini Embedding 2. On financial page-image retrieval Pro averages 77.0.
+- **Finance and parsed PDFs.** FinanceBench 80.1 (Pro) and 80.0 (Fast); FinQA 90.0 and 88.8. On parsed documents Pro scores 84.8, Voyage 4 Large 83.6, Fast 83.4, Gemini Embedding 2 80.8 and Embed 4 78.6.
+- **Multilingual.** On German, French, Spanish, Italian and Russian, Pro averages 77 against 76 for Voyage 4 Large and 73 for Gemini Embedding 2, about +7 over Embed 4.
+</KeyPoints>
+
+**How to read the numbers.** All results are vendor-reported. The ViDoRe V3, finance and parsed-document results use [RCP-nDCG@10](/learning-stack/ir/eval/rcp-ndcg/), Cohere's rubric-calibrated LLM-judge metric. A footnote says these scores come from reordering a fixed candidate set, so they reflect **reranking quality, not first-stage retrieval**. Cohere says it evaluates first-stage nDCG and recall elsewhere, but those are not in the post. Pricing is USD 0.12 per 1M text tokens for Pro, USD 0.08 for Fast, and USD 0.40 per 1M image tokens for both.
+
+## Connections
+- **Metric:** [RCP-nDCG](/learning-stack/ir/eval/rcp-ndcg/), and the same caveat on the sibling [Rerank 5 Context Focus](/learning-stack/ir/contextual/context-focus/) page.
+- **Visual documents:** [ColPali](/learning-stack/ir/late-sparse/colpali/) is the open multi-vector baseline for page images. [EmbeddingGemma 2](/learning-stack/ir/embeddings/embeddinggemma-2/) is an open single-vector multimodal model distilled from Gemini Embedding 2, one of the competitors here.
+- **Compression:** [static and ultra-compact embedders](/learning-stack/ir/embeddings/static-embeddings/) attack cost from the model side rather than the vector side.

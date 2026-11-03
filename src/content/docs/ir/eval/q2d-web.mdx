@@ -1,0 +1,121 @@
+---
+title: 'Q2D-Web: evaluating first-stage retrievers at web scale'
+description: 190M web documents, about 70K agent-reformulated queries in ten languages, and three relevance-judgment sets. A benchmark for retrieval inside agentic RAG.
+sidebar:
+  order: 40
+  badge:
+    text: frontier
+    variant: tip
+paper:
+  kind: benchmark
+  authors: Maximilian Schall, Sedigheh Eslami, Markus Krimmel, Antoine Chaffin, Louis Milliken, Bo Wang, Denis Bykov
+  year: 2026
+  venue: arXiv (Perplexity), Sep 8, 2026; blog Sep 9, 2026
+  arxiv: '2609.08887'
+  links:
+    paper: https://arxiv.org/abs/2609.08887
+    blog: https://www.perplexity.ai/hub/blog/q2d-web
+    site: https://huggingface.co/spaces/perplexity-ai/q2d-web-leaderboard
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: []
+  tags: [benchmark, web-search, agentic-rag, incomplete-judgments, pooling, llm-judge]
+  minutes: 30
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Work through Q2D-Web''s evaluation economics and ceilings. (a) A full-corpus pass of pplx-embed-v1-4b costs 4,608 H200 GPU-hours and EmbeddingGemma-300M about 200. Estimate both costs on the RRF subcorpus (31.7% of documents) and check the claim that subcorpus evaluation runs in "about eight hours on a single 8×H200 node". (b) Documents average about 3.3k tokens and every system sees only the first 512. What fraction of a mean document is visible? (c) The Combined set averages 88.5 positives per query. What is the maximum Recall@100 for a query with 400 positives, and why does that motivate Recall@1000 as the primary metric?'
+    covers:
+      - '(a) 4,608 × 0.317 ≈ 1,461 GPU-hours (the paper says roughly 1,500), and 200 × 0.317 ≈ 63 (the paper says under 70). One 8×H200 node for 8 hours is 64 GPU-hours.'
+      - 'So "eight hours" fits only the smallest model. The 4B model needs ≈ 1,460 / 8 ≈ 183 hours, about a week, on the same node. Encoding cost is roughly linear in documents because everything is truncated to 512 tokens.'
+      - '(b) 512 / 3,300 ≈ 15% of a mean document. Spot checks at 1,024 (dense) and 2,048 (late interaction) did not reorder models, but truncation is still 18.2% of the sampled hard positives that no system retrieves.'
+      - '(c) R@100 ≤ 100 / 400 = 0.25 for that query. With dozens of positives per query, shallow cutoffs measure the cap, not the retriever. Recall@1000 matches the first-stage job: get positives into the reranker''s pool.'
+      - 'Corollary: averaged Recall@k mixes queries with very different ceilings. Report the distribution of positives per query, or a ceiling-normalised recall (R@k / min(1, k/|P|)), when comparing slices.'
+  - type: mechanism
+    q: 'At 31.7% of the corpus, both RRF-based distractor sampling and uniform random sampling preserve the full-corpus ranking of the pool models (Kendall τ_b = 1.0), yet random sampling inflates Recall@1000 by 12.8 points against 5.1 for RRF. Explain the mechanism behind both the inflation and the difference, derive what random sampling''s Recall@1000 approximately equals on the full corpus, and identify which systems the RRF subcorpus could still mis-measure.'
+    covers:
+      - 'All positives are kept, and only distractors are removed. Any removed distractor that a system ranked above a positive moves that positive up, so recall can only rise.'
+      - 'Uniform sampling keeps each distractor with probability 0.317. A system''s top-1000 on the subcorpus is roughly its top 1000 / 0.317 ≈ 3,150 on the full corpus, so subcorpus R@1000 ≈ full-corpus R@3,150. Ranking is preserved because all systems are inflated similarly.'
+      - 'RRF keeps exactly the documents the pool retrievers rank highly: the challenging distractors that outrank positives. Fewer of the documents that matter are removed, so the bias is smaller (5.1 points; 4.5 for depth-k pooling at 43.4%; 0.8 for RRF k = 2000 at 52.9%).'
+      - 'Residual risk: a system whose confusions differ from the 9 pre-2025 pool models (e.g. reasoning-heavy, learned sparse, or LLM-based retrievers) has its specific distractors removed and gets extra inflation. The temporal holdout covers new dense and late-interaction models, but not unseen architecture families.'
+      - 'Check for a new system: run it on full-corpus samples for a subset of queries and compare its inflation with the pool models'' inflation.'
+  - type: critique
+    q: 'Q2D-Web''s labels come from three sources: agent citations, up to 50 production-ranked results per query (43.1 on average), and DeepSeek-V4-Flash judgments of the top 500 previously unjudged documents from an RRF pool of 9 pre-2025 retrievers. The same model later classifies hard negatives (16.8% found to be relevant) and hard positives. Critique the label pipeline as an IR evaluation researcher, and design the audit that would convince you.'
+    covers:
+      - 'Web Ranking labels are the output of the benchmark creator''s production stack (BM25 + dense + cross-encoder). Their own pplx-embed models may share its notion of relevance. "Stable across label sets" does not rule out a shared bias, because the agent presumably cites from candidates that the same stack retrieved.'
+      - 'The paper reports no human agreement study for the LLM judge, and the same model audits its own labels in the error analysis, so systematic judge preferences (fluent or long text) would go undetected.'
+      - '16.8% of sampled "hard negatives" being relevant implies notable false negatives among top-ranked unjudged documents. That depresses recall most for systems that find documents outside the pool.'
+      - 'Binary labels and a strict prompt make "relevant" depend on prompt wording; graded or nugget-based labels would test whether rankings are robust.'
+      - 'Audit: stratified human judging (pooled vs non-pooled, per language and query type) with κ against the judge, a second judge from a different model family, and per-system recall recomputed under each label variant with bootstrap CIs.'
+  - type: ablation
+    q: 'The paper evaluates every retriever under each label set (Citation, Web Ranking, Combined + LLM-judged) and on both the full corpus and the subcorpus. pplx-embed-v1-4b wins Recall@1000 everywhere, but Nemotron-3-Embed-8B is best on Recall@100 and nDCG@10 under Combined. Treat label set, corpus and metric as ablation axes: what does each axis tell you about the systems, and what would a leave-one-label-source-out analysis add?'
+    covers:
+      - 'Label axis: if the winner is unchanged across sources, the headline finding is not an artefact of any single source. But stability is weak evidence if the sources are correlated (see the label critique). Absolute recall still differs by source because the label sets differ in size.'
+      - 'Corpus axis: subsampling raises every Recall@1000 by 2–7 points but keeps the winner per label set. Absolute numbers from the subcorpus are not comparable with full-corpus numbers; only orderings are.'
+      - 'Metric axis: Nemotron puts more positives near the top while recovering fewer overall; pplx recovers more but ranks them lower. Which matters depends on whether a reranker follows.'
+      - 'Leave-one-source-out: drop each source from Combined and measure per-system recall change and τ. A system whose recall falls disproportionately when Web Ranking is removed is benefiting from production-stack overlap.'
+      - 'Also stratify by language, domain and primary vs support query, since the page notes rankings differ much more across these than across label sets.'
+  - type: design
+    q: 'You want to use Q2D-Web to claim that late interaction is the right first stage for agentic web search. Current results: both late-interaction models trail the best same-size dense encoder by 3–5 Recall@1000 points but are within 1 point on nDCG@10; mLateOn beats mDenseOn (65% English and 52–66% elsewhere, against 64% and 49–57%); all inputs are truncated to 512 tokens with 32-token queries for late interaction. Design the study, including the confounds you must control and the ensemble question.'
+    covers:
+      - 'Compare matched pairs (same backbone and training data: mDenseOn vs mLateOn, pplx dense vs late 0.6B), not architectures across vendors. Report the paired differences with per-query bootstrap CIs.'
+      - 'Truncation and query budget: 512 document tokens and 32 query tokens may hurt late interaction more, since its advantage is token-level matching. Run the 2,048-token setting on the full judged set, and lengthen query budgets for long agent reformulations.'
+      - 'Slices where theory predicts gains: non-English languages (mLateOn''s 3–9 point lead), support queries, and lexical-mismatch hard positives. Pre-register these to avoid post-hoc slicing.'
+      - 'Ensemble: BM25 has the lowest recall (45.25) but the most unique positives (36,073, ≈ 1.3× pplx-4b''s 27,979). Test dense + BM25 vs late + BM25 fusion, because the deployable question is the best pool, not the best single model.'
+      - 'Cost: report index bytes and p95 latency alongside recall. A 3–5 point recall gap may be acceptable if late interaction wins precision at the top, or unacceptable if storage is 10× larger.'
+  - type: research
+    q: 'All neural retrievers score substantially lower Recall@1000 on agent-written support queries than on primary queries, while BM25 improves slightly (≈ 2.3 points). The authors hypothesise that embedding models are trained mostly on human-written queries. Propose a research programme to test this hypothesis and close the gap, with concrete experiments and the result that would refute it.'
+    covers:
+      - 'Characterise support queries first: length, entity density, lexical specificity, language mixing, and dependence on conversation context (Figure 2 shows support queries drawing on prior turns). BM25''s gain suggests they are more keyword-specific.'
+      - 'Hypothesis test: fine-tune the same model on agent-generated reformulations vs equally many human-style queries, then evaluate on held-out support queries. If the gap persists with matched training data, the hypothesis is refuted and query properties (not distribution shift) explain it.'
+      - 'Modelling options: condition the support-query encoder on the primary query or thread context; train instruction-aware embeddings with a "support" role; hybrid fusion weighted by query type.'
+      - 'Labels caveat: support queries have their own positive sets, which may differ in size from primary ones. Check whether the gap persists under ceiling-normalised recall and across the three label sets.'
+      - 'Success metric: support-query recall rises without hurting primary queries, and end-to-end answer quality improves in an agent loop, not just Recall@1000.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Q2D-Web (Query2Doc-Web) is Perplexity's benchmark and public leaderboard for **first-stage retrieval in agentic RAG**:
+- **corpus:** about 190M web documents, built as the deduplicated union of the top 5,000 production results for every query, so it is dense with hard distractors;
+- **queries:** 69,721 agent-reformulated queries in ten languages, drawn from about 23,000 PII-free production searches over nine months;
+- **judgments:** three sets:
+  - **Citation:** the agent cited the document;
+  - **Web Ranking:** up to 50 production-ranked documents per query;
+  - **Combined + LLM-judged:** the union of both, plus pooled LLM judgments, averaging 88.5 positives per query.
+
+The main metric is **Recall@1000**, because a first-stage retriever only has to get relevant documents into the candidate pool. It measures the retriever, not a browsing agent's end-to-end success; whether better Recall@1000 turns into better answers is a separate question (see [Retrieval vs reasoning](/learning-stack/evals/methods/retrieval-vs-reasoning/)).
+
+**Why it matters for you.** This is the **"Perplexity Q2D-web" item** from the evals plan, now confirmed. It is also BEIR/TREC methodology at web scale: incomplete judgments, pooling, LLM assessors, and checking ranking stability across label sources. These are the questions UMBRELA and TREC RAG work on. And it uses agent queries, which is the BrowseComp-Plus setting.
+
+<Diagram name="q2d-web" caption="Original sketch. Q2D-Web derives queries, a distractor-dense corpus and three judgment sets from the same production traffic, and scores first-stage recall." />
+
+<KeyPoints>
+- **Scale on three axes at once:** documents, judged queries, and judgments per query. For comparison, MS MARCO Web Search has 100.9M documents, 9,374 test queries and one click label per query. The blog notes that in MS MARCO, 70% of inspected top-ranked *unlabeled* passages were actually relevant.
+- **Primary and support queries:** a production search contains a primary query plus support queries. Each is judged and evaluated independently.
+- **Ranking stability:** relative model order is largely insensitive to the judgment set, but differs a lot across domains, languages and query types.
+- **Subsampling for cheap evaluation:**
+  - a full-corpus run of pplx-embed-v1-4b costs 4,608 H200 GPU-hours;
+  - RRF-based distractor sampling keeps 31.7% of documents and preserves the full-corpus ranking;
+  - it inflates Recall@1000 by about 5 points (the paper says 4–7), against 12.8 for random sampling.
+- **Leaderboard rules:**
+  - inputs are truncated to 512 tokens, so a longer context window gives no advantage;
+  - submissions are split into ≤1B and >1B parameters;
+  - the top 10 of each group get a full-corpus evaluation.
+- **Results** (13 retrievers, Combined set):
+  - pplx-embed-v1-4b has the best Recall@1000 (70.00);
+  - Nemotron-3-Embed-8B has the best nDCG@10 (45.65);
+  - BM25 gets 45.25 Recall@1000;
+  - larger models in a family consistently score higher.
+</KeyPoints>
+
+## Caveats
+- **In-distribution advantage:** the queries come from Perplexity traffic, so Perplexity's own models may benefit. The authors say so explicitly, and say the evaluation queries and corpus were excluded from training.
+- **A private benchmark:** you submit a public Hugging Face model; you cannot run it yourself.
+- **Citation labels are high precision and low recall by construction.** An agent stops citing once it has enough support.
+
+## Connections
+- **Chunk-level sibling:** Q2D-Chunk, in [Contextual Embeddings Beyond the Gold Chunk](/learning-stack/ir/contextual/beyond-gold-chunk/).
+- **Methodology ancestors:** TREC pooling, BEIR, UMBRELA-style LLM relevance assessors, MS MARCO Web Search.
+- **Agent benchmarks:** BrowseComp-Plus (fixed corpus, agent queries) — see the [Benchmarks & Evaluation](/learning-stack/evals/) section.

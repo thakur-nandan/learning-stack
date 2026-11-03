@@ -1,0 +1,158 @@
+---
+title: 'RL-trained search agents compared'
+description: One set of tables comparing every RL-trained search agent in this section (base model, cold start, training and evaluation environment, actions, reward, observation masking, optimiser, rollout and tool budget, evaluation tasks and released artifacts), with a worked example that scores one answer under each paper's reward.
+sidebar:
+  label: Comparison (start here)
+  order: 1
+questions:
+  - type: derive
+    q: 'Using the budget column, compute trajectories per training step and an upper bound on tool calls per step for Search-R1 PPO (512 prompts, one response each, at most 4 actions), DeepResearcher (256 prompts × 16 rollouts, at most 10 tool calls), ORBIT (batch 512 × 8 rollouts, at most 5 turns) and WebSailor (batch 128 × 8 rollouts, at most 30 tool calls). Multiply by the reported number of steps where it is given (Search-R1 500, ORBIT 160, WebSailor 50) and explain what the numbers say about where each environment can live.'
+    covers:
+      - 'Search-R1 PPO: 512 trajectories per step and at most 2,048 searches; over 500 steps that is 256,000 trajectories and at most about 1.02M searches, a worst-case request count that is feasible because the index is a local E5 index over 2018 Wikipedia: no per-query commercial API fee, though retrieval still costs local compute.'
+      - 'DeepResearcher: 256 × 16 = 4,096 trajectories per step and at most 40,960 live-web tool calls per step; the paper describes a 50-node CPU cluster built just to serve tool requests. The step count is not used here.'
+      - 'ORBIT: if the batch counts prompts (the usual verl convention), 4,096 trajectories per step and at most 20,480 searches; × 160 steps gives 655,360 trajectories and at most about 3.3M calls, a worst-case request count; DDGS is a metasearch library with no per-query commercial API fee, but rate limits, hosting and the LM rollouts still cost something.'
+      - 'WebSailor: 1,024 trajectories per step and at most 30,720 calls per step; 50 steps give 51,200 trajectories. Few steps but long trajectories, and each visit also calls a 72B summariser, so the worst-case tool and LM calls per trajectory are the largest of the four. Ranking dollars per trajectory would need measured usage and matched pricing for search, LM and hosting costs, which the papers do not report.'
+      - 'These are upper bounds, not measured calls. ZeroSearch''s own cost estimate (64 × 5 × 200 = 64,000 rollouts, quoted as about 64,000 search requests) implicitly assumes about one search per rollout; real counts depend on how many turns the policy learns to use.'
+  - type: critique
+    q: 'A reader builds a single leaderboard from the papers on this page: Search-R1 7B at 0.431 average EM, Search-R1++ at 0.442, Search-R2 at 40.4, ORBIT-4B, InfoSeeker-3B, R1-Searcher and ReSearch with LLM-judge accuracy, and DeepResearcher with F1. List at least four reasons from the tables why these numbers are not comparable, and the minimum controls a fair comparison would need.'
+    covers:
+      - 'Different retrieval environments: E5 over 2018 Wikipedia with top-3 (Search-R1, Search-R1++, Search-R2) or top-5 (ReSearch), BGE-large over KILT 2019 Wikipedia (R1-Searcher), BGE-M3 over newer Wikipedia dumps (ORBIT, InfoSeeker), Google through SerpAPI (ZeroSearch evaluation) and the live web (DeepResearcher, WebSailor).'
+      - 'Different metrics and samples: EM, F1, cover EM, GenAcc and several LLM judges; DeepResearcher scores 512 sampled questions per set; Bamboogle has only 125 questions (ZeroSearch reports a 72-question variant).'
+      - 'Baseline drift inside the same name: Search-R1 7B is 0.431 in its own paper (PPO), 0.403 in the Search-R1++ paper and 35.0 in Search-R2 (which matches Search-R1''s GRPO base-model row).'
+      - 'Different backbones and starting points: Qwen2.5-3B to 72B, Qwen3-4B, Llama, QwQ-32B; some start from base or instruct models with no SFT, others from SFT or RFT on teacher trajectories.'
+      - 'Minimum controls: same backbone and cold start, same frozen corpus and retriever (for example BrowseComp-Plus or one Wikipedia snapshot), same metric and judge, same tool budget, several seeds, and the number of tool calls per question reported next to accuracy.'
+  - type: design
+    q: 'You want to train a 4B search agent for the fixed 100K-document BrowseComp-Plus corpus on a few GPUs, with no paid search API. Choose one option per column of the comparison tables (cold start, training environment, reward, masking, optimiser, rollout and tool budget, training data), and for each choice name the systems whose evidence supports it and what that evidence does not show.'
+    covers:
+      - 'Environment: train on a local index over the same kind of fixed corpus you will be scored on; live web (DeepResearcher, ORBIT''s DDGS) or a simulator (ZeroSearch) adds a train–test mismatch, while a local index makes calls repeatable and free of per-query API fees.'
+      - 'Cold start: Search-R1, R1-Searcher, ReSearch and ORBIT show no-SFT RL works for short-answer Wikipedia QA, while the systems in these tables aimed at BrowseComp-style tasks (WebSailor, WebDancer, WebShaper, InfoSeeker) use SFT or RFT first. That is not universal: the Kimi-Researcher account describes end-to-end RL with no trajectory-SFT stage. Run both arms, since nobody has isolated this at 4B.'
+      - 'Reward: BrowseComp answers vary in surface form, so EM undercounts; use an LLM-judge correctness reward with a format gate (WebSailor, WebDancer), and audit for judge exploitation; avoid process judges that see the gold answer (Search-R2) unless you ablate them.'
+      - 'Masking: mask all tool output from the loss; Search-R1 reports 0.431 with the mask vs 0.343 without, and every paper that states a policy masks.'
+      - 'Optimiser and budget: GRPO or DAPO-style with 5–8 rollouts is the common choice, and the Search-R1++ study finds optimisers within about 0.3 points of each other. The turn limit matters more: InfoSeeker averages 8.24 calls per BrowseComp-Plus question, far above Search-R1''s budget of 4.'
+      - 'Data: hard multi-constraint synthetic questions (InfoSeek, ORBIT, SailorFog-QA, WebShaper) mixed with some easy QA; see the training-data synthesis hub for how each is built and verified.'
+  - type: mechanism
+    q: 'Every paper here that states a masking policy removes tool-returned tokens from the policy loss, while Search-R1++ and Search-R2 do not mention it. Explain what goes wrong without the mask, why it is worse with long web pages or a simulator that has seen the gold answer than with three Wikipedia passages, and how you would check an implementation whose paper is silent.'
+    covers:
+      - 'Without the mask, the policy gradient also raises (or lowers) the log-probability of tokens the environment wrote, so the model is trained to generate documents itself rather than to call search; those tokens were never actions, so the credit assignment is wrong.'
+      - 'Search-R1''s ablation shows the cost on a small local setup: 0.431 with masking vs 0.343 without (7B base, PPO).'
+      - 'Web pages and browsing summaries (DeepResearcher, WebSailor) are long, so unmasked observation tokens would dominate the token count and the gradient; ZeroSearch''s simulator sees the gold answer, so unmasked training would teach the policy to write leaked answer text into its own context.'
+      - 'To check a silent implementation: read the loss-mask code in the training framework (for example verl or verl-tool), count loss tokens against response tokens in one batch, or run a short ablation with and without the mask.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Every system in this section trains search behaviour that supports question answering, using reinforcement learning with a checkable reward; most train the same model to answer, while some (s3) freeze the answer generator and train only the searcher. They differ on ten design choices: base model, cold start, where search happens during training, the action set, the reward, whether tool output is masked from the loss, the optimiser, the rollout and tool budget, the test sets, and what was released. The tables below put all fourteen systems side by side, with facts checked against each paper. Cells that say "not stated" mean the paper does not say.
+
+**Why it matters now.** Most of these papers report gains over Search-R1, but each changes several columns at once: a new corpus, a new metric, a new reward and a new base model. For an IR reader the useful questions are which column caused the gain, and whether the training environment (a local Wikipedia index, the live web, an LLM pretending to be a search engine) matches the one you care about. Read this page first, then the individual pages.
+
+## Comparison table
+
+Each table has one row per system. Search-R1++ and Search-R2 are covered on the [Search-R1 follow-ups](/learning-stack/agents/frontier/search-r1-followups/) page. WebDancer and WebShaper share a page, as do InForage and InfoSeeker.
+
+### 1. Model, cold start, environment and actions
+
+| System (arXiv) | Base model(s) | Cold start | Training environment | Evaluation environment | Actions |
+|---|---|---|---|---|---|
+| [Search-R1](/learning-stack/agents/rl-agents/search-r1/) (2503.09516) | Qwen2.5-3B and 7B, base and instruct | none | local E5 over 2018 Wikipedia, top-3 | same | `<search>`, `<answer>`, with `<think>` for reasoning |
+| [R1-Searcher](/learning-stack/agents/rl-agents/r1-searcher/) (2503.05592) | Qwen-2.5-7B-Base, Llama-3.1-8B-Instruct | none | local BGE-large over KILT 2019 Wikipedia | same; plus an online run (Google + GPT-4o-mini summaries) on Bamboogle | query inside begin_of_query and end_of_query tags, answer |
+| [ReSearch](/learning-stack/agents/rl-agents/research/) (2503.19470) | Qwen2.5-7B and 32B, base and instruct | none | local E5 over Dec 2018 Wikipedia, top-5 | same | `<search>`, `<answer>`; results return in `<result>` |
+| [DeepResearcher](/learning-stack/agents/rl-agents/deepresearcher/) (2504.03160) | Qwen2.5-7B-Instruct | none | live web: search API (top-10) plus a separate browsing agent | live web | `web_search`, `web_browse`, answer |
+| [ZeroSearch](/learning-stack/agents/rl-agents/zerosearch/) (2505.04588) | Qwen-2.5-3B and 7B, LLaMA-3.2-3B, base and instruct | none | fine-tuned simulator LLM (its prompt includes the gold answer), with a noise curriculum | Google via SerpAPI, top-5 | `<search>`, `<answer>` |
+| [s3](/learning-stack/agents/rl-agents/s3/) (2505.14146) | searcher Qwen2.5-7B-Instruct; frozen generator Qwen2.5-14B-Instruct (GPTQ-Int4) | none | local E5 over 2018 Wikipedia, 8 documents per turn | same; Wikipedia + PubMed + textbooks for medical sets | `<query>`, keep at most 3 in `<important_info>`, stop with `<search_complete>` |
+| [WebSailor](/learning-stack/agents/rl-agents/websailor/) (2507.02592) | Qwen-2.5-3B, 7B, 32B and 72B | RFT on just over 2k expert trajectories (QwQ actions, rewritten short thoughts) | live web: Google top-10, page visits via Jina with a Qwen-2.5-72B goal summary | live web | search, visit, answer |
+| [ORBIT](/learning-stack/agents/rl-agents/orbit/) (2604.01195) | Qwen3-4B base | none | DDGS free metasearch, top-5 titles and snippets | local BGE-M3 over June 2024 Wikipedia, top-5 | `<search>`, `<answer>` (Search-R1 template) |
+| [WebDancer](/learning-stack/agents/rl-agents/webdancer-webshaper/) (2505.22648) | Qwen2.5-7B and 32B, QwQ-32B | SFT on rejection-sampled trajectories (7,678 short-CoT from GPT-4o, 6,550 long-CoT from QwQ) | live web: search top-10 titles and snippets; visit returns a summariser's evidence | live web | search (query, filter_year), visit (goal, url), answer |
+| [WebShaper](/learning-stack/agents/rl-agents/webdancer-webshaper/) (2507.15061) | Qwen2.5-32B and 72B, QwQ-32B | SFT on 5k trajectories | live web: Google search plus Visit | live web | search, visit |
+| [InForage](/learning-stack/agents/rl-agents/inforage-infoseek/) (2505.09316) | Qwen2.5-3B and 7B Instruct | SFT on Qwen2.5-72B trajectories for 4,000 sampled QA pairs | Wikipedia for NQ and HotpotQA; cached web pages for its own data | E5 over the FlashRAG Wikipedia dump; cached Google pages with BGE-M3 for web tasks; top-3 | search, answer |
+| [InfoSeeker](/learning-stack/agents/rl-agents/inforage-infoseek/) (2509.00375) | Qwen2.5-3B-Instruct | SFT on 24K rejection-sampled trajectories | multi-query search with a Qwen2.5-7B-Instruct refiner that summarises results; training corpus not stated | BGE-M3 over Wikipedia-25, top-5; BM25 over the BrowseComp-Plus corpus | multi-query search, answer |
+| Search-R1++ (2602.19526) | Qwen2.5-3B and 7B | none | Search-R1's E5 index, top-3 | same | Search-R1 tags, "Fast Thinking" template with no `<think>` instruction |
+| Search-R2 (2602.03647) | Qwen2.5-7B base, Qwen3-8B, Qwen2.5-32B-Instruct | none | Search-R1's E5 index, top-3 | same | Search-R1 tags; a weight-shared refiner can cut and regenerate the trajectory |
+
+### 2. Reward, masking, optimiser, budget and training data
+
+| System | Reward | Observation masking | Optimiser | Rollouts and tool budget | Training data |
+|---|---|---|---|---|---|
+| Search-R1 | EM on the final answer | yes (ablated: 0.431 vs 0.343) | PPO; GRPO also tested | PPO 512 prompts × 1 response, GRPO group 5; at most 4 actions; 500 steps | NQ + HotpotQA |
+| R1-Searcher | stage 1: retrieval + format; stage 2: F1 with a −2 format penalty | yes | Reinforce++ | 16 rollouts; at most 8 retrievals | 8,148 HotpotQA + 2Wiki questions |
+| ReSearch | F1, or 0.1 if the format is right but F1 is 0 | yes | GRPO | batch 256 × 5 rollouts; 2 epochs | MuSiQue train (19,938) |
+| DeepResearcher | −1 if the format is wrong, else word-level F1 | yes | GRPO (verl) | 256 prompts × 16 rollouts; at most 10 tool calls | NQ, TriviaQA, HotpotQA, 2Wiki, contamination-filtered |
+| ZeroSearch | F1 (EM was tried and hacked with long answers) | yes | REINFORCE (PPO and GRPO also work) | batch 64 × 5 rollouts; 200 steps | NQ + HotpotQA |
+| s3 | Gain Beyond RAG: generator accuracy with s3's documents minus with naive RAG | yes | PPO | 3 turns, keep at most 3 of 8 documents per turn | 2.4k NQ + HotpotQA questions |
+| WebSailor | 0.1 format + 0.9 LLM-judge answer | yes, in SFT and RL | DUPO (DAPO loss with duplicate-fill sampling) | batch 128 × 8 rollouts; at most 30 tool calls; 50 RL steps | SailorFog-QA (synthetic) |
+| ORBIT | EM | yes (Table 7 hyperparameters) | GRPO (verl-tool) | batch 512 × 8 rollouts; at most 5 turns; 160 steps on 4 H100s | ORBIT + NQ + HotpotQA, 1:1:1 |
+| WebDancer | 0.1 format + 0.9 LLM-judge answer | yes | DAPO | not stated | crawlQA + e2hQA pairs not used in SFT |
+| WebShaper | not described in the paper | SFT: yes; RL: not stated | GRPO with DAPO-style token averaging | not stated | WebShaper synthetic data |
+| InForage | 0.95^max(0, T−2) × (outcome + 0.2 × evidence coverage), on its own data only; outcome alone elsewhere | yes | PPO | at most 6 reasoning steps (web tasks); 300 steps | own web data + NQ + HotpotQA |
+| InfoSeeker | 1 if format and extracted answer are both correct, else 0 | yes | GRPO, then a second SFT + GRPO round without KL | 5 rollouts, at most 10 turns; 200 + 100 steps | InfoSeek synthetic data |
+| Search-R1++ | F1 − 0.1 if no search − 0.1 if no answer | not stated | REINFORCE | batch 512 × 5 samples; 600 steps | NQ + HotpotQA |
+| Search-R2 | EM × (1 + share of retrieved collections a judge finds useful) | not stated | GRPO, actor and refiner trained jointly | 512 prompts × 5 rollouts; at most 4 turns; at most 1 revision; 300 steps | NQ + HotpotQA |
+
+### 3. Evaluation and released artifacts
+
+| System | Evaluation tasks (metric) | Released artifacts |
+|---|---|---|
+| Search-R1 | NQ, TriviaQA, PopQA, HotpotQA, 2Wiki, MuSiQue, Bamboogle (EM) | code (PeterGriffinJin/Search-R1) |
+| R1-Searcher | HotpotQA, 2Wiki, Bamboogle, MuSiQue (cover EM, LLM judge) | code (RUCAIBox/R1-Searcher) |
+| ReSearch | HotpotQA, 2Wiki, MuSiQue, Bamboogle (EM, gpt-4o-mini judge) | code (Agent-RL/ReSearch, now redirects to ReCall) |
+| DeepResearcher | the four training sets plus MuSiQue, Bamboogle, PopQA; 512 sampled questions per set (F1, GPT-4o-mini judge) | code (GAIR-NLP/DeepResearcher) |
+| ZeroSearch | the seven Search-R1 sets (EM) | code (Alibaba-NLP/ZeroSearch) |
+| s3 | six general QA sets plus five MIRAGE medical sets (GenAcc, EM in brackets) | code (pat-jj/s3) |
+| WebSailor | BrowseComp-en and zh, Xbench-DeepSearch, GAIA text-only (103 questions) (LLM judge) | Alibaba-NLP/WebAgent repository |
+| ORBIT | seven Wikipedia QA sets plus FRAMES (EM) | code (castorini/orbit), dataset and models on Hugging Face |
+| WebDancer | GAIA, WebWalkerQA, also BrowseComp (LLM judge) | Alibaba-NLP/WebAgent repository |
+| WebShaper | GAIA, WebWalkerQA (LLM judge) | WebAgent repository; 500 QA pairs on Hugging Face |
+| InForage | seven QA sets plus its own web test set | code in the supplementary material; data not released |
+| InfoSeeker | seven QA sets (EM) and BrowseComp-Plus (LLM judge) | code and data (VectorSpaceLab/InfoSeek; 52,138 QA pairs) |
+| Search-R1++ | the seven Search-R1 sets (EM) | none |
+| Search-R2 | the seven Search-R1 sets (EM) | none |
+
+## Four families
+
+- **Local Wikipedia, no cold start.** Search-R1, R1-Searcher, ReSearch, s3, Search-R1++ and Search-R2 start RL directly from a base or instruct model, search a local Wikipedia index and use a string-match reward. They change the reward (F1, retrieval bonus, gain over RAG, action penalties, a judged process term), the optimiser or the rollout procedure.
+- **Change the environment.** DeepResearcher trains on the live web, ZeroSearch replaces the engine with a simulator, and ORBIT trains against a free metasearch library but evaluates on a local Wikipedia index. Here the training environment differs from the evaluation one in at least one way.
+- **Long-horizon web agents with a cold start.** WebDancer, WebSailor and WebShaper (Tongyi Lab) and InfoSeeker first fine-tune on teacher trajectories, then run GRPO-family RL. WebDancer and WebSailor reward answers with an LLM judge. They target GAIA, BrowseComp and similar tasks with dozens of tool calls.
+- **Data as the main lever.** ORBIT, WebSailor, WebShaper, InfoSeek and InForage are as much about the training questions as the RL. The [training-data synthesis](/learning-stack/agents/rl-agents/training-data-synthesis/) hub compares how those datasets are built.
+
+## Worked example: one answer, fourteen rewards
+
+Take a question whose gold answer is "Barack Obama". A trajectory searches twice and answers `<answer>`President Barack Obama`</answer>` in a valid format. A judge would call the first search's results useful and the second's not useful.
+
+Standard QA normalisation lowercases and drops punctuation and articles, so the prediction is the tokens president, barack, obama and the gold is barack, obama. EM = 0. F1: precision 2/3, recall 2/2, so F1 = 2 × (2/3) × 1 / (2/3 + 1) = 0.8.
+
+| System | Reward formula | Score for this trajectory |
+|---|---|---|
+| Search-R1, ORBIT | EM | 0 |
+| Search-R2 | EM × (1 + 1/2) | 0 (an exact "Barack Obama" would score 1.5) |
+| ReSearch, DeepResearcher, ZeroSearch | F1 (with format floors or penalties) | 0.8 |
+| R1-Searcher | stage 1: 0.5 for retrieving + 0.5 for format; stage 2: F1 + 0 | 1.0 in stage 1 (the answer is ignored), 0.8 in stage 2 |
+| Search-R1++ | F1 − 0 − 0 | 0.8 |
+| InForage (own data, T = 3, coverage 0.5) | 0.95 × (outcome + 0.2 × 0.5) | 0.095 with EM as the outcome, 0.855 with F1 |
+| WebSailor, WebDancer | 0.1 × 1 + 0.9 × judge | 1.0 if the judge accepts the answer, which it very likely would |
+| InfoSeeker | 1 if format and answer correct | 1 under a lenient match, 0 under strict EM; the paper does not say which |
+| s3 | generator accuracy with s3's documents minus with naive RAG | the searcher does not answer; if the frozen generator's answer contains "Barack Obama" (a span match), GBR = 1 minus naive RAG's accuracy |
+
+The same behaviour gets 0 under three rewards and 0.8 to 1.0 under most others. So the reward column alone changes what "correct" means during training, before any difference in algorithm. EM-trained agents are pushed toward copying the exact answer string, F1-trained agents get partial credit for longer answers, and judge-trained agents are free to phrase answers naturally. The [Search-R1 follow-ups](/learning-stack/agents/frontier/search-r1-followups/) page also shows an F1 reward that collapses when not answering costs nothing, which is why Search-R1++ adds the −0.1 penalties.
+
+<KeyPoints>
+- **Masking is universal where stated.** Every paper that describes its loss removes tool output from it; Search-R1's ablation (0.431 vs 0.343) is the clearest evidence. Search-R1++ and Search-R2 do not say; ORBIT states it only in its hyperparameter table.
+- **RL without a cold start works for short-answer Wikipedia QA.** Every Wikipedia-QA system here except InForage and InfoSeeker starts RL from a base or instruct model. Every BrowseComp- or GAIA-targeted system fine-tunes on teacher trajectories first.
+- **Rewards split into string match and judges.** EM and F1 dominate the Wikipedia work; LLM judges dominate the web-agent work. Shaping terms (retrieval bonus, coverage, gain over RAG, judged usefulness, action penalties) appear in five systems.
+- **Budgets differ by an order of magnitude.** Tool limits range from 3–4 (s3, Search-R1, Search-R2) to 30 (WebSailor), and rollouts per step from 320 (ZeroSearch) to 4,096 (DeepResearcher, ORBIT).
+- **Training and evaluation environments often differ.** ZeroSearch trains on a simulator and tests on Google; ORBIT trains on metasearch and tests on Wikipedia; InForage switches retrievers between tasks.
+</KeyPoints>
+
+## How to read cross-paper numbers
+
+- **Compare deltas within a paper, not absolute numbers across papers.** The same Search-R1 7B model is reported at 0.431, 0.403 and 35.0 depending on the optimiser and who ran it.
+- **Check the corpus and retriever before the model.** A top-3 E5 run over 2018 Wikipedia and a top-5 BGE-M3 run over a 2024 or 2025 dump are different tasks, especially for time-sensitive questions.
+- **Check the metric.** EM, F1, cover EM, GenAcc and LLM-judge accuracy can differ by tens of points on the same outputs, as in the worked example.
+- **Check the sample.** Several papers subsample test sets or use 125-question Bamboogle, so differences of one or two points are within noise; almost every paper reports one run per configuration.
+- **Ask for tool calls next to accuracy.** Only some papers report searches per question (Search-R1++, InfoSeeker on BrowseComp-Plus). Without it, a gain may just be a bigger budget.
+
+## Connections
+
+- System pages in this section: [Search-R1](/learning-stack/agents/rl-agents/search-r1/), [R1-Searcher](/learning-stack/agents/rl-agents/r1-searcher/), [ReSearch](/learning-stack/agents/rl-agents/research/), [DeepResearcher](/learning-stack/agents/rl-agents/deepresearcher/), [ZeroSearch](/learning-stack/agents/rl-agents/zerosearch/), [s3](/learning-stack/agents/rl-agents/s3/), [WebSailor](/learning-stack/agents/rl-agents/websailor/), [ORBIT](/learning-stack/agents/rl-agents/orbit/), [WebDancer and WebShaper](/learning-stack/agents/rl-agents/webdancer-webshaper/), [InForage and InfoSeek](/learning-stack/agents/rl-agents/inforage-infoseek/).
+- Data: [training-data synthesis](/learning-stack/agents/rl-agents/training-data-synthesis/) is the companion hub for how the training questions are built.
+- Later work: [Search-R1 follow-ups](/learning-stack/agents/frontier/search-r1-followups/) (Search-R1++ and Search-R2), [ASearcher](/learning-stack/agents/agentic-rl/asearcher/) for long-horizon asynchronous RL, and [Tongyi DeepResearch](/learning-stack/agents/deep-research/tongyi-deepresearch/) as the larger system behind WebDancer, WebSailor and WebShaper.
+- Before this section: [ReAct](/learning-stack/agents/fundamentals/react/), [RAG](/learning-stack/agents/foundations/rag/), [IRCoT](/learning-stack/agents/foundations/ircot/) and [Search-o1](/learning-stack/agents/foundations/search-o1/) are the prompted ancestors; [PPO](/learning-stack/rl/fundamentals/ppo/), [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) and [DAPO](/learning-stack/rl/reasoning/dapo/) are the optimisers; [agentic RL landscape](/learning-stack/agents/agentic-rl/landscape/) places all of these in a wider survey.
+- Evaluation: [classic multi-hop QA](/learning-stack/evals/benchmarks/classic-multihop-qa/), [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/), [GAIA](/learning-stack/evals/benchmarks/gaia/), [fixed vs live search](/learning-stack/evals/benchmarks/fixed-and-live-search/), [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/) and [outcome vs process rewards](/learning-stack/rl/rewards/outcome-vs-process/).

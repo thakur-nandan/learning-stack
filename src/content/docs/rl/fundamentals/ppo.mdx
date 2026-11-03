@@ -1,0 +1,125 @@
+---
+title: Proximal Policy Optimization (PPO)
+description: The clipped-surrogate policy-gradient method that became the default optimizer for RLHF.
+sidebar:
+  order: 50
+paper:
+  kind: paper
+  authors: John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, Oleg Klimov
+  year: 2017
+  venue: arXiv (OpenAI)
+  arxiv: '1707.06347'
+  links:
+    blog: https://openai.com/index/openai-baselines-ppo/
+    site: https://spinningup.openai.com/en/latest/algorithms/ppo.html
+  track: rl
+  tier: core
+  era: fundamental
+  prereqs: [rl/fundamentals/reinforce-policy-gradient, rl/fundamentals/actor-critic-advantage, rl/fundamentals/gae, rl/fundamentals/trpo]
+  tags: [policy-gradient, trust-region, rlhf]
+  minutes: 45
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'Take ε = 0.2. For three tokens compute the per-token PPO-clip objective and say whether its gradient with respect to θ is zero: (a) r = 1.3, Â = +2; (b) r = 0.7, Â = −2; (c) r = 1.3, Â = −2.'
+    covers:
+      - '(a) min(1.3·2, 1.2·2) = min(2.6, 2.4) = 2.4. The clipped branch is active and constant in θ, so the gradient is zero.'
+      - '(b) min(0.7·(−2), 0.8·(−2)) = min(−1.4, −1.6) = −1.6. Clipped again, so the gradient is zero: the bad action is already pushed down enough.'
+      - '(c) min(−2.6, −2.4) = −2.6. The unclipped branch wins, so the gradient is non-zero and still pushes r down.'
+      - 'General rule: the clip only removes the incentive to move further in the direction the advantage favours. Moves in the wrong direction stay fully penalised.'
+  - type: mechanism
+    q: 'Why does PPO need the probability ratio π_θ/π_θold at all, instead of the plain policy-gradient term log π_θ · Â? What breaks if you run 10 epochs of SGD on one batch with the plain term?'
+    covers:
+      - 'The rollouts come from π_θold. After the first update the data is off-policy, so the ratio is an importance weight that corrects the action distribution inside a local surrogate. That surrogate still uses π_θold''s states and advantages, so it matches the true change in expected return only to first order near θold. It is not an unbiased estimate of a far-away policy''s return.'
+      - 'The gradients of r·Â and log π·Â agree at θ = θold, but only the ratio form stays meaningful as θ moves away.'
+      - 'With the plain term, repeated epochs keep pushing the same actions with stale advantages, which overfits the batch and can collapse the policy.'
+      - 'The ratio also makes the step size measurable, which is what lets the clip act as a crude trust region.'
+  - type: ablation
+    q: 'The PPO paper compares no clipping, clipping at several values of ε, and fixed or adaptive KL penalties. What would you expect from each, and why did clipping become the default even though a KL penalty is the more principled trust region?'
+    covers:
+      - 'Without clipping or a penalty, multi-epoch updates are unstable; in the paper''s comparison table this is the worst variant.'
+      - 'ε trades speed against stability: a small ε gives slow progress, a large ε lets destructive updates through.'
+      - 'A KL penalty needs a tuned or adaptive coefficient β, and its scale depends on the task.'
+      - 'Clipping is first-order, needs one hyperparameter, and in practice one ε works across many tasks.'
+      - 'Caveat: clipping does not strictly bound the KL. Ratios can still exceed 1 ± ε after several minibatch steps, so it is a heuristic trust region.'
+  - type: design
+    q: 'You are fine-tuning a 70B policy with RLHF on a fixed GPU budget. Argue for or against keeping PPO''s learned critic, compared with a critic-free method such as GRPO or RLOO. State what you would measure to decide.'
+    covers:
+      - 'Memory and compute: PPO keeps the policy, reference, reward model and critic. Dropping the critic saves roughly one model''s worth of memory and its training cost.'
+      - 'Variance: a good critic gives per-token baselines and lower-variance advantages. Group baselines need several samples per prompt, which costs generation time.'
+      - 'With sparse sequence-level rewards (for example a verifier), a token-level critic is hard to learn, so its benefit shrinks.'
+      - 'Measure reward against wall-clock time and against samples, KL to the reference, the variance of the advantage estimates, and stability across seeds.'
+  - type: connect
+    q: 'Return to this question after the GRPO page. Write GRPO as a diff against PPO. Which parts of the PPO objective stay, which change, and when do the two give the same advantage for a token?'
+    covers:
+      - 'Kept: the clipped-ratio surrogate with ε.'
+      - 'Changed: Â comes from group-normalised sequence reward, (R_i − mean)/std over G samples of one prompt, instead of GAE with a critic. Every token of a sequence gets the same advantage.'
+      - 'The KL to the reference is a loss term rather than being folded into the reward.'
+      - 'One sufficient, illustrative construction: γ = λ = 1, terminal reward only, and a critic that predicts the group mean at every token, with std normalisation set aside. This shows when they can coincide; it does not prove that this is the only case.'
+  - type: critique
+    q: 'In LLM RLHF, PPO clips a per-token ratio, but the reward arrives once at the end of the sequence. What credit-assignment problem does this create, and what experiment would show whether it matters for long reasoning traces?'
+    covers:
+      - 'With a terminal reward, every token''s advantage must come from the critic''s value differences (via GAE). Token advantages are not identical, but they are only as informative as a critic learned from a sparse end signal; a poor critic gives useful and filler tokens nearly the same credit.'
+      - 'Separate two length effects. How per-token losses are normalised (per sequence or per batch of tokens) changes how much each token of a long or short output weighs; this is the bias Dr. GRPO and DAPO''s token-level loss target. Clipping is a different mechanism: it decides which tokens'' ratios stop contributing gradient.'
+      - 'Experiment: compare token-level and sequence-level ratio clipping, or process rewards against outcome rewards, at matched compute. Measure accuracy and length drift as the trace length grows.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+import BookRef from '../../../../components/BookRef.astro';
+import PpoClip from '../../../../components/widgets/PpoClip.astro';
+
+**TL;DR.** PPO makes a policy-gradient step *more conservative*, not guaranteed safe. It optimises a surrogate objective in which the incentive to push a token's probability ratio further is removed once the ratio leaves `[1−ε, 1+ε]` **in the direction the advantage favours** (above 1+ε for a positive advantage, below 1−ε for a negative one). Moves in the unfavoured direction are never clipped. This lets you run several epochs of SGD on one batch of rollouts, but it does not bound the KL or guarantee monotonic improvement. Simple, robust and cheap, it became the workhorse of RLHF (InstructGPT) and the baseline that GRPO, RLOO and DAPO modify.
+
+**Why it matters now.** Almost every "RL for LLMs" paper defines itself relative to PPO. GRPO removes the critic, Dr. GRPO and DAPO change the normalisation and clipping, and REINFORCE-style methods drop the clip. If you understand the PPO objective, most 2025–26 papers read as diffs against it.
+
+## Key idea
+
+With probability ratio $r_t(\theta) = \pi_\theta(a_t\mid s_t)/\pi_{\theta_\text{old}}(a_t\mid s_t)$ and advantage estimate $\hat A_t$:
+
+$$
+L^{\text{CLIP}}(\theta) = \mathbb{E}_t\Big[\min\big(r_t(\theta)\hat A_t,\ \operatorname{clip}(r_t(\theta), 1-\epsilon, 1+\epsilon)\,\hat A_t\big)\Big]
+$$
+
+<Diagram name="ppo-clip" caption="Original sketch. The clip removes the incentive to move the ratio outside the trust region. Because of the min, the bound is pessimistic: the clip can never reward a bad move." />
+
+<KeyPoints>
+- **Trust region without second-order maths.** TRPO enforces a KL constraint with conjugate gradients. PPO gets most of the benefit with a first-order clipped loss.
+- **Advantage from GAE.** $\hat A_t$ usually comes from Generalized Advantage Estimation with a learned value function (critic). This critic is what GRPO later removes.
+- **Full loss** = clipped policy term − c₁·value loss + c₂·entropy bonus.
+- **For LLMs:** the "action" is a token, the episode is one completion, and the reward (from a reward model or verifier) arrives at the end. A per-token KL penalty to a reference model keeps the policy close to the SFT model. Keep the two "old" policies apart: π_θold is the **rollout policy** from the start of this update round, used in the ratio and refreshed every round; the **reference policy** is the frozen SFT model, used only in the KL penalty. They are not interchangeable anchors.
+</KeyPoints>
+
+## Try it
+
+Set a positive advantage and push r past 1+ε: the objective goes flat and the gradient vanishes. Then make A negative and push r above 1+ε: the min keeps the unclipped term, so the bad action is still penalised.
+
+<PpoClip />
+
+## The training loop and key results
+
+**One PPO iteration (Algorithm 1, actor–critic style).**
+1. **Collect** with the old policy: each of N actors runs $\pi_{\theta_\text{old}}$ for T timesteps, and the log-probabilities $\log \pi_{\theta_\text{old}}(a_t \mid s_t)$ are stored.
+2. **Compute** GAE advantages $\hat A_t$ and value targets from the critic, once, on this batch.
+3. **Optimize** the clipped surrogate (plus value loss and entropy bonus) with minibatch SGD or Adam for K epochs over the NT samples. The old log-probabilities and advantages stay fixed throughout; only $\pi_\theta$ moves, so the ratio drifts away from 1 as epochs proceed.
+4. **Refresh**: set $\theta_\text{old} \leftarrow \theta$ and go back to step 1.
+
+**Key results (§6.1, Table 1).** The surrogate comparison uses 7 MuJoCo environments × 3 seeds, one million timesteps each, with scores normalized so a random policy is 0 and the best result is 1, averaged over the 21 runs. No clipping or penalty scores −0.39 (worse than random on average, driven by one environment). Clipping with ε = 0.2 scores 0.82, the best setting; the best adaptive-KL setting scores 0.74. Later sections compare clipped PPO with other algorithms on continuous control and Atari.
+
+## What to look at in the paper
+- Section 3: the clipped surrogate objective. Compare it with the adaptive-KL penalty variant in Section 4. The clip variant won.
+- Section 5: the algorithm box (N actors × T steps, K epochs, minibatch M). This is the template that later LLM RL frameworks follow.
+
+<BookRef book="OpenAI Spinning Up" where="Algorithms → PPO" href="https://spinningup.openai.com/en/latest/algorithms/ppo.html">
+A clean derivation of why the clipped objective simplifies to `min(r·A, g(ε, A))`, with PyTorch reference code. Read it right after the paper.
+</BookRef>
+
+## Limitations and open questions
+- Very sensitive to implementation details (advantage normalisation, value clipping, learning-rate annealing). See "The 37 Implementation Details of PPO" (ICLR blog track 2022).
+- Running four models at once is memory-hungry for LLMs. This motivated critic-free methods (GRPO, RLOO, REINFORCE++).
+- The clip is not a hard constraint. Spinning Up notes PPO-Clip can still move the policy too far and its implementation stops epochs early when the approximate KL exceeds a target.
+- The clip is asymmetric in its effect on low-probability tokens. This connects to entropy collapse, which DAPO's "clip-higher" addresses.
+
+## Connections
+- **Before:** [REINFORCE & the policy-gradient theorem](/learning-stack/rl/fundamentals/reinforce-policy-gradient/), [actor–critic & advantage](/learning-stack/rl/fundamentals/actor-critic-advantage/), [TRPO](/learning-stack/rl/fundamentals/trpo/), [GAE](/learning-stack/rl/fundamentals/gae/).
+- **After:** [InstructGPT](/learning-stack/rl/rlhf/instructgpt/) (PPO for RLHF), [DPO](/learning-stack/rl/rlhf/dpo/) (offline preference optimization without an online rollout loop or a separate reward model, derived from the same KL-regularised RLHF objective), GRPO (critic-free, group baseline), DAPO / Dr. GRPO (fixes to GRPO).

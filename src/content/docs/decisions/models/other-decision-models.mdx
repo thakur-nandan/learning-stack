@@ -1,0 +1,100 @@
+---
+title: Other decision models and APIs
+description: Liquid's d1 family, Cloudflare's Clef, OpenAI's Decisions API, Amazon's Strands Decider, Nace.AI's Drex, training-free readouts such as AnyJev, and the independent benchmarks and papers that test them.
+sidebar:
+  label: Other decision models
+  order: 40
+questions:
+  - type: derive
+    q: 'In the Hamel Husain and Antaripa Saha study (98 traces, 61 failures), Cloudflare Clef Flash at the default 0.5 threshold flags 13 traces, all of them true failures. At a threshold of 0.055 it flags 84: 58 failures and 26 passes. Compute precision, recall and F1 at both thresholds, and explain how the same model can look useless at 0.5 yet reach F1 near 0.8, using the reliability-bin observation reported for Clef Flash.'
+    covers:
+      - 'At 0.5: precision = 13/13 = 1.0, recall = 13/61 ≈ 0.213, F1 = 2·1.0·0.213/1.213 ≈ 0.351.'
+      - 'At 0.055: precision = 58/84 ≈ 0.69, recall = 58/61 ≈ 0.951, F1 ≈ 0.80 in-sample; the cross-validated held-out F1 was 0.776 at a mean threshold of about 0.053.'
+      - 'The model ranks failures above passes reasonably well, but its probabilities for this task are compressed far below 0.5. One reliability bin had a mean predicted failure probability of about 8% while 60% of those traces failed.'
+      - 'Threshold tuning or Platt scaling fixes the scale, not the ranking. Precision 0.69 still misses a 0.80 floor, which is why Clef Flash was not among the models that met both floors.'
+  - type: mechanism
+    q: 'AnyJev makes any instruct LLM a more reliable Choice model without training: it divides out a label prior estimated from unlabelled inputs and averages log-probabilities over the K cyclic rotations of the option list. Explain what bias each step removes, why rotations rather than all K! permutations, and why its stopping rule can stop early.'
+    covers:
+      - 'Label prior: the model prefers some option strings (or positions) regardless of input. Estimating the average output on unlabelled inputs and dividing it out is a contextual-calibration step, close in spirit to Calibrate Before Use.'
+      - 'Rotations: each option appears once in every position across the K cyclic rotations, so averaging cancels position bias at K prompts instead of K! permutations.'
+      - 'Reported effect: on two 20-option tasks the order-flip rate falls from 0.33 to 0.14 and to 0.18, and accuracy rises on all 11 models tested.'
+      - 'Early stopping: once the averaged winner is stable across the rotations read so far, further rotations rarely change the argmax. The paper reads about 7.3 of 18 rotations on average and serves 2.2× more decisions per second.'
+  - type: critique
+    q: 'Nace.AI reports that "Drex for Search", a decision model that pre-filters documents before an LLM reads them, reaches 92.05% on BrowseComp-Plus with GPT-5 at 12.6 searches per question. Separately, an independent study found that using Jev 1.13 as a stop/continue controller for a coding agent raised cost by 19% with no change in pass rate. Critique the Drex claim and design the experiment you would want before adopting a decision-model filter in a search agent.'
+    covers:
+      - 'The Drex number is vendor-reported, with no paper and no weights; the baseline agent, retriever, prompt, and budget must be matched to know what the filter adds.'
+      - 'BrowseComp-Plus fixes the corpus, so it is the right place for a controlled ablation: same agent and retriever, with and without the filter, reporting accuracy, searches per question, tokens read, and cost.'
+      - 'The controller study shows the failure mode: good ranking (AUROC 0.78) but probabilities that do not match the domain (mean P(complete) 0.50 when 87% passed) can make a cheap gate add cost. Thresholds must be tuned on labelled agent traces, as Hamel and Saha do.'
+      - 'Measure the filter itself: recall of gold evidence documents at the chosen threshold, since a filter that drops a needed document caps end-task accuracy no matter how good the LLM is.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** After Jev (Sep 15 2026), at least five other organisations shipped decision models or decision APIs within about a month, and the community produced many open "Jev-style" readouts. This page collects the ones not covered on their own pages: **Liquid d1**, **Cloudflare Clef**, the **OpenAI Decisions API**, **Amazon Strands Decider**, **Nace.AI Drex**, training-free readouts (**AnyJev**, SemIf, Cygnet, jqv), and the benchmarks and papers that test them. Unless marked otherwise, the numbers are vendor-reported. The independent comparison that matters most for practice is [Hamel Husain and Antaripa Saha's study](/learning-stack/decisions/evaluation/hamel-decision-model-evals/), which includes Liquid d1, d1-ultra, Clef Flash and OpenAI Decisions.
+
+<KeyPoints>
+- **Same interface, different machinery.** Almost all of them accept the TypeSafe-style request (state plus Noul / Choice / Score questions), but use different readouts: a trained head on a frozen backbone (Clef), fine-tuned small models (Liquid, Strands), a hosted frontier model (OpenAI), or no training at all (AnyJev, SemIf, Cygnet, jqv).
+- **Vendor benchmarks disagree with each other.** Each vendor beats Jev on its own suite. Independent results (Hamel's traces, Benchmark Heaven, the sealed JevBench split) are much closer together.
+- **Thresholds are model-specific.** In Hamel's study the mean tuned threshold ranged from about 0.05 (Clef Flash) to about 0.73 (OpenAI). A shared 0.5 cut-off is meaningless across models.
+- **"JevBench" means two things.** Benchmark Heaven's accuracy-and-calibration leaderboard and Chen Feng's coherence benchmark share a name and measure different properties.
+</KeyPoints>
+
+## Liquid AI: d1 family
+
+| Model | Released | Access | Notes |
+|---|---|---|---|
+| d1 | Oct 5 2026 | hosted API, OpenRouter, Vercel | text and images; 200–300 ms per text decision; 0.02 USD per million input tokens |
+| d1-3B, d1-omni-600M | Oct 7 | open weights (LFM Open License) | d1-3B from LFM2.5-VL-3B; omni-600M from a bidirectional LFM2.5 encoder plus audio and vision |
+| d1-ultra | Oct 15 | hosted, 0.042 USD per million | a "larger open-weight model" with heavy Liquid customisation |
+| d1-2B, d1-omni-2B | Oct 24 (HF) | open weights | on LFM3-VL-2B and LFM3-Omni-2B; adds typed span, number, date, range and box answers |
+
+The API (`api.liquid.ai/decisions/v1/systemone`) follows the TypeSafe schema, and **each question is billed as its own prompt**. Vendor claims: d1 matches or beats GPT-6.1 Sol on 4 of 6 demo applications at 19× to 200× lower cost; d1-3B runs in about 8 ms on an RTX 4090; d1-ultra "outperforms Jev 1.14" across 112 evaluations with better calibration. Liquid's training lesson for the open models is useful in its own right: long inputs, option shuffling and removing data shortcuts mattered more than advanced techniques.
+
+**Independent (Hamel):** d1 had the lowest cost in the study (about 0.7 US cents per 100 traces) but F1 0.577 at 0.5; tuned (mean threshold about 0.09) it reached 0.794 held-out, with precision 0.697. Hamel and Saha found d1-ultra, like Jev, already well calibrated (F1 0.803 at the default, mean tuned threshold about 0.40, Brier 0.173 → 0.172 after Platt scaling). It met both 0.80 floors on the training folds in 71 of 100 splits.
+
+## Cloudflare: Clef
+
+Released Oct 1 2026 under Apache-2.0 (HF: `Cloudflare/clef`, `clef-flash`, later `clef-omni`), hosted on Workers AI, and Jev-API compatible.
+
+- **Architecture.** A frozen backbone (Qwen3.8-27B for Clef, Qwen3.5-9B for Clef-flash) runs a prefill-only pass. A "two-stage attention routing" head then lets every option pull evidence from the prompt and cross-attend to the other fields before scoring. The head is trained jointly with rank-256 LoRA adapters.
+- **Training.** Label-smoothed cross-entropy plus a Brier loss for calibration, on synthetic data that permutes field order, prompts and schemas. Cloudflare also uses an objective it calls RLCD (the same name as TypeSafe's), which gives partial credit for adjacent ordinal choices and penalises drift from a reference.
+- **Vendor results vs Jev.** BANKING77 macro-F1 94.20 vs 79.74; BFCL 98.47 vs 95.75; PhishNChips 79.60 vs 62.55; but BRIGHT nDCG@10 45.91 vs 47.52. Median latency: Clef 209 ms, Clef-flash 39 ms, Jev 524 ms.
+- **Independent (Hamel).** Clef Flash had the worst default-threshold behaviour: precision 1.0 but recall 0.213 at 0.5 (F1 0.351). With a threshold around 0.05 it reached a held-out F1 of 0.776. One reliability bin predicted about 8% failure where 60% of traces failed.
+
+## OpenAI: Decisions API
+
+`POST /v1/decisions` with the model `gpt-6-luna` (generally available; the date of general availability is not verified here). Question types are `predicate` (a probability, OpenAI's name for a Noul), `choice` and `score`, and an answer can also be a `refusal`. A request carries 1–400 questions and can include images, JSON and a conversation history with tool calls. Price is 0.10 USD per million uncached input tokens with output free, and prompt caching applies to a shared prefix of at least 1,024 tokens. OpenAI's guide says to set thresholds from labelled examples "based on the cost of false positives and false negatives". Randal Olson's comparison reports that GPT-6 Luna used as a decision model scores about the same as GPT-6 Luna as an LLM with reasoning off, and answers several times faster.
+
+**Independent (Hamel):** the best quality in the study (held-out F1 0.865, precision 0.869, recall 0.862; a feasible threshold in every training split, mean threshold about 0.73) at the highest cost, about 3.7 US cents per 100 traces, roughly 4.5× Perplexity's.
+
+## Other vendors
+
+- **Amazon Strands Decider** (HF, Oct 9 2026). LoRA adapters for Gemma-4 (E2B, E4B, 12B, 26B-A4B) and Qwen3.5-2B, trained on about 25 public datasets, Apache-2.0. The 12B card self-reports 86.58% on public JevBench.
+- **Nace.AI Drex.** DReX-Max is one of the two strongest decision-model judges in the independent "To Jev or Not to Jev" study (below). "Drex for Search" (Oct 26 2026) pre-filters documents before an LLM reads them and claims 92.05% on [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) with GPT-5 at 12.6 searches per question. No paper or weights as of Nov 3 2026.
+- **Bespoke Labs Nimble.** Open Nimble-9B decision model (Sep 18) and a data-conversion toolkit; Perplexity built its Decider v1 training data with Nimble's converters.
+
+## Training-free and community readouts
+
+- **AnyJev** (arXiv 2610.00831). One prefill on any instruct LM, a label prior estimated from unlabelled inputs divided out (contextual calibration, in the spirit of Calibrate Before Use), and log-probabilities averaged over the K cyclic rotations of the options. On two 20-option tasks the order-flip rate fell from 0.33 to 0.14 and 0.18, and accuracy improved on 11 of 11 models. A stopping rule reads about 7.3 of 18 rotations and serves 2.2× more decisions per second.
+- **SemIf, Cygnet, jqv.** Frozen models read through letter logits, with a temperature for calibration (Cygnet on Gemma-4-12B; jqv from Octalab on Qwen3-32B). On the sealed JevBench split they score 26.3, 33.8 and 28.2 (Table 15 of [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/)), near the 29.3 chance level, like every other model including Jev.
+
+## Benchmarks (and a name collision)
+
+- **Benchmark Heaven "JevBench"** (independent of TypeSafe): 1,500 decisions per system, scoring accuracy ("Intelligence"), calibration, latency and cost, with "Jev-class" meaning at most 2× Jev's cost and latency. As of Oct 31 2026, 235 ranked open-weight systems; Jev 1.14 is a reference at Capability 75.0.
+- **Chen Feng's "JevBench"** (a different project): metamorphic coherence tests with no gold labels, 50 laws in five families (representation, batch independence, probability measure, logical order, choice-set conditioning). A model that always answers uniformly beats every real model on coherence at chance accuracy. Coherence is necessary, not sufficient.
+- **Decision Index** (TypeSafe-originated; versions 0.2.1, 0.3, 0.4.1) with Knowledge, Language, Retrieval, Tools and Arts categories, plus a vision split. The **Artificial Analysis Decision Index** (11 decision models and 15 LLM configurations on four tasks) is known here only through secondary sources.
+- See [decision benchmarks](/learning-stack/decisions/evaluation/decision-benchmarks/) for what each measures and its caveats.
+
+## Independent papers worth reading
+
+- **"To Jev or Not to Jev"** (arXiv 2611.00505): 14 decision models vs LLM judges on 11 judge benchmarks. Five are statistically indistinguishable from GPT-5.6 without reasoning on the five pairwise and best-of-4 benchmarks. With a reference answer, eleven reach 90.3–93.4 on JudgeBench. Injected instructions flip 0–5% of correct verdicts for five models but 17–49% for the other nine.
+- **"System One models Are Not Better Rerankers"** (arXiv 2610.32318): a reranker fine-tune beats a decision fine-tune by 5–29 nDCG@10 points up to 9B parameters; they tie at 27B.
+- **"Good Judgment, Bad Advice"** (arXiv 2610.24649): Jev 1.13 as a coding-agent controller raises cost by 19% at the same 73.0% pass rate.
+- **"Typed Decision Models: An Early Evidence Audit"** (arXiv 2609.32160): 28 papers from one week, a 14-item evaluation checklist, and no independent accuracy advantage for typed readouts over label-probability readouts; the gains are in latency and cost.
+
+## Connections
+
+- **Evaluation anchor:** [Hamel Husain and Antaripa Saha's decision-model evals](/learning-stack/decisions/evaluation/hamel-decision-model-evals/) and [thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/).
+- **Comparison table:** [the decision-model landscape](/learning-stack/decisions/models/landscape/).
+- **Core pages:** [Jev](/learning-stack/decisions/models/jev/), [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/), [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/).
+- **Uses:** [decision models as judges](/learning-stack/decisions/uses/decision-models-as-judges/) and [routing and agents](/learning-stack/decisions/uses/routing-and-agents/).

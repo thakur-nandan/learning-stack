@@ -1,0 +1,78 @@
+---
+title: 'Baleen: robust multi-hop retrieval via condensed retrieval'
+description: Multi-hop retrieval that condenses evidence after every hop, uses a focused late-interaction retriever (FLIPR), and lets the retriever infer hop order from weak labels.
+sidebar:
+  order: 10
+paper:
+  kind: paper
+  authors: Omar Khattab, Christopher Potts, Matei Zaharia
+  year: 2021
+  venue: NeurIPS 2021 (Spotlight)
+  arxiv: '2101.00436'
+  links:
+    paper: https://arxiv.org/abs/2101.00436
+    code: https://github.com/stanford-futuredata/Baleen
+  track: ir
+  tier: extended
+  era: fundamental
+  prereqs: [ir/late-sparse/colbert]
+  tags: [multi-hop, late-interaction, iterative-retrieval]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A hop-2 query has four token embeddings: two about entity X and two about entity Y. Per-query-token MaxSim scores for three passages: A (about X) = [0.95, 0.90, 0.20, 0.20]; B (about Y) = [0.20, 0.25, 0.90, 0.85]; C (a generic passage mentioning both weakly) = [0.60, 0.60, 0.60, 0.60]. Rank the passages under ColBERT''s full sum and under FLIPR''s focused sum with N̂ = 2. Then explain why this matters specifically for multi-hop retrieval.'
+    covers:
+      - 'ColBERT sum: A = 2.25, B = 2.20, C = 2.40, so the ranking is C > A > B. The generic passage wins by being mediocre everywhere.'
+      - 'FLIPR top-2: A = 0.95 + 0.90 = 1.85, B = 0.90 + 0.85 = 1.75, C = 1.20, so the ranking is A > B > C. Each relevant passage only needs to match a subset of the query.'
+      - 'Multi-hop queries (question plus condensed facts) carry several information needs, and each gold passage satisfies a different one. A full sum penalises every passage for the needs it does not address.'
+      - 'Baleen applies the top-k separately to query and fact embeddings (N̂/L̂ = 32/8 of N/L), so facts cannot crowd out the original question''s tokens.'
+      - 'Evidence: Table 5 model D (ColBERT instead of FLIPR) drops HoVer R@100 from 92.2 to 87.4, and 4-hop from 85.1 to 73.4. The gap grows with hop count, as the mechanism predicts.'
+  - type: ablation
+    q: 'HoVer Retrieval@100 (all / 2-hop / 3-hop / 4-hop): Baleen with condenser 92.2 / 97.7 / 93.1 / 85.1; re-rank pipeline 91.2 / 98.7 / 93.0 / 80.0; hybrid 94.5 / 99.2 / 94.4 / 90.0; without FLIPR 87.4 / 97.3 / 89.5 / 73.4; without latent hop ordering 84.8 / 97.1 / 88.3 / 65.6; ColBERT-Hop 74.8 / 95.8 / 77.9 / 47.6. Which component matters most, why do differences grow with hop count, and what does the condenser vs re-ranker crossover tell you?'
+    covers:
+      - 'At 2 hops every variant is within ≈ 2 points (95.8–99.2), so the benefit is concentrated in many-hop claims. At 4 hops ColBERT-Hop reaches 47.6 against 85.1 for Baleen.'
+      - 'Removing latent hop ordering hurts most (4-hop 85.1 → 65.6), even though its replacement heuristic deliberately exploits a title-overlap construction bias in HoVer. Learning the hop order from the retriever''s own beliefs beats a hand-coded order.'
+      - 'Errors compound: if hop t''s retrieval or condensation misses, hop t + 1''s query lacks the bridging fact. Small per-hop losses multiply, so deeper chains amplify every component''s value.'
+      - 'Re-ranking wins at 2 hops (98.7 vs 97.7) because it keeps full passage context. Condensing wins at 4 hops (85.1 vs 80.0) because short fact contexts scale with hops. The hybrid (union of top-100) beats both, so the two make different errors.'
+      - 'Caveat: single runs on a single dataset, and the hybrid merges two pipelines'' outputs, so part of its gain is extra candidates rather than better modelling.'
+  - type: critique
+    q: 'Latent hop ordering and the two-stage condenser are presented as weak-supervision answers to multi-hop retrieval. State the supervision each actually still requires, identify where the procedure can silently fail, and propose an experiment on a dataset not built from Wikipedia hyperlinks that would test whether Baleen''s gains transfer.'
+    covers:
+      - 'LHO needs the unordered set of gold passages per question. It infers order, not relevance. Hop-1 positives are gold passages found in the first-hop retriever''s top k̂ = 10 of its top 1,000.'
+      - 'Silent failure: if no gold passage reaches the hop-1 top-10, that question gives no hop-1 positive, and the bootstrap may bias training toward easy-first chains. The retriever''s own blind spots become the training signal.'
+      - 'The condenser needs sentence-level evidence labels (HotPotQA and HoVer provide them; most corpora do not). It uses two ELECTRA-large models (335M each), and stage one reads every top-K passage. On two-hop HotPotQA that means tens of large-model calls per query (top-10 at hop 1, top-40 at hop 2), a cost that grows with hops and that recall metrics hide.'
+      - 'HoVer and HotPotQA chains follow Wikipedia hyperlinks, where titles and entities anchor each hop. That is why the title heuristic is competitive and FLIPR''s entity focus helps.'
+      - 'Test: a multi-hop set over a non-hyperlinked corpus (e.g. scientific or enterprise documents) with only passage-level labels. Compare LHO vs heuristic ordering, and condenser with LLM-generated sentence labels vs re-ranking, reporting per-hop recall.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Multi-hop questions need evidence from several documents, found in sequence. Baleen makes this robust with three ideas:
+1. **Condensed retrieval:** after each hop, summarise the evidence so far into a short context.
+2. **FLIPR:** a *focused* late-interaction retriever in which different parts of the query representation can match different passages.
+3. **Latent hop ordering:** the retriever infers the order of hops from unordered gold passages.
+
+Evaluated on HotPotQA (two hops) and HoVer (many-hop claim verification).
+
+**Why it matters now.** Each idea has a descendant in modern search agents:
+- multi-hop retrieval with an LM in the loop became [DSP](/learning-stack/agents/foundations/dsp/) and then [DSPy](/learning-stack/agents/optimization/dspy/) programs;
+- condensing evidence between hops is today's *context compaction*;
+- inferring supervision from the model's own choices recurs in RL-trained search agents.
+
+<KeyPoints>
+- **Search-space growth:** naive multi-hop retrieval grows with each hop. Condensing keeps the context small.
+- **Complex queries:** a single query vector can still retrieve several passages (that is just top-$k$). The real limit is that one fixed vector and score geometry cannot express *arbitrary* relevance sets, and a multi-hop query carries conflicting sub-needs. Focused late interaction lets each passage be scored on the subset of query tokens it actually addresses. For the formal version of the single-vector limit, see [Embedding limits (LIMIT)](/learning-stack/ir/reasoning/embedding-limits/).
+- **Weak labels:** the retriever's own scores choose the hop order during training.
+</KeyPoints>
+
+## How FLIPR's focused scoring works
+
+ColBERT scores a passage $d$ by summing, over all $N$ query-token embeddings $q_i$, the best match among passage tokens: $s(q,d)=\sum_{i=1}^{N} m_i$ with $m_i=\max_j q_i^\top d_j$. FLIPR keeps the per-token maxima $m_i$ but sums only the **top $\hat N$** of them. Baleen applies this separately to the original-question tokens and to the condensed-fact tokens ($\hat N/\hat L = 32/8$ of $N/L$), so facts cannot crowd out the question.
+
+**Worked example.** Four query tokens, two about entity X and two about entity Y. Per-token maxima: passage A (about X) = 0.95, 0.90, 0.20, 0.20; passage B (about Y) = 0.20, 0.25, 0.90, 0.85; generic passage C = 0.60 on every token. Full sum: C = 2.40 > A = 2.25 > B = 2.20, so the mediocre-everywhere passage wins. Top-2 sum: A = 1.85 > B = 1.75 > C = 1.20, so each gold passage wins on the sub-need it serves. Removing FLIPR (paper Table 5) drops HoVer 4-hop Retrieval@100 from 85.1 to 73.4.
+
+## Connections
+- **Before:** [ColBERT](/learning-stack/ir/late-sparse/colbert/), multi-hop dense retrieval (MDR).
+- **Later, related:** [IRCoT](/learning-stack/agents/foundations/ircot/) (2022) interleaves retrieval with chain-of-thought rather than condensing facts.
+- **After:** [DSP](/learning-stack/agents/foundations/dsp/), [DSPy](/learning-stack/agents/optimization/dspy/) multi-hop programs, Search-R1-style RL search agents.

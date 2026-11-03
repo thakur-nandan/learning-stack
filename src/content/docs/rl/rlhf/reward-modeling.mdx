@@ -1,0 +1,144 @@
+---
+title: 'Reward modeling: Bradley–Terry, label disagreement and a worked example'
+description: How a scalar reward model is trained from pairwise human preferences with the Bradley–Terry model, worked through with numbers, plus what label disagreement, ties and noise do to it, and how to check one before you optimise against it.
+sidebar:
+  label: Reward modeling (hub)
+  order: 15
+questions:
+  - type: derive
+    q: 'A reward model scores r_A = 0.3 and r_B = 1.1, and the human label says A wins. Compute the Bradley–Terry probability of the label, the loss, and the gradient of the loss with respect to r_A and r_B. Then recompute the loss under the 10% random-response noise model, and do the same when the gap is 4 instead of 0.8. What does the noise model change?'
+    covers:
+      - 'Δ = r_A − r_B = −0.8, so P(A ≻ B) = σ(−0.8) ≈ 0.310 and the loss = −log 0.310 ≈ 1.171.'
+      - 'Gradient with respect to r_A is p − 1 ≈ −0.690 (gradient descent pushes r_A up). With respect to r_B it is +0.690 (pushes r_B down). They are equal and opposite, so only the gap moves.'
+      - 'Noise model P = 0.9·σ(Δ) + 0.05 gives 0.329 and loss ≈ 1.112. Barely different when the gap is small.'
+      - 'With a gap of 4 against the label: plain loss ≈ 4.02, noisy-model loss ≈ 2.72. Probabilities are bounded in [0.05, 0.95], so one confidently contradicted label can cost at most −log 0.05 ≈ 3.0.'
+      - 'The noise model caps how much a single possibly mislabelled pair can pull the RM, which is the point when labellers disagree.'
+  - type: mechanism
+    q: 'The Bradley–Terry likelihood depends only on reward differences for the same prompt. Explain what this leaves undetermined in a trained reward model, why Christiano, Stiennon and InstructGPT all normalise their RM, and what goes wrong if you compare raw RM scores across different prompts.'
+    covers:
+      - 'Adding any constant, or any function of the prompt x, to all rewards leaves every pairwise probability unchanged. The offset per prompt is not identified by the data.'
+      - 'The papers fix the offset by convention: zero mean (Christiano), reference summaries at mean 0 (Stiennon), or demonstrations at mean 0 (InstructGPT). This keeps the RL reward scale stable and the KL coefficient meaningful.'
+      - 'Across prompts the offset is arbitrary, so a score of 2.0 on one query and 1.0 on another does not mean the first answer is better. Only within-prompt rankings are supported by the training signal.'
+      - 'For RL this offset mostly cancels in a baseline or advantage, but filtering or thresholding by raw RM score across prompts is unreliable.'
+  - type: critique
+    q: 'InstructGPT reports about 72–73% agreement between training labellers and an RM accuracy of 72.4% on held-out comparisons from the same labeller group, versus 69.6% on a held-out group. A team claims their new RM reaches 80% on the same kind of data. What would you check before believing it means a better RM?'
+    covers:
+      - 'With noisy single labels, agreement between humans is a rough reference point for how predictable the labels are. A large jump past it suggests the RM is fitting something besides shared preferences.'
+      - 'Check leakage: duplicate prompts, near-duplicate responses or the same labeller in train and test. Use the paper''s split by labeller group.'
+      - 'Check shortcuts: length, formatting or a model-identity signal that correlates with labels. Stiennon''s RM preferred shortening edits much less often than humans did.'
+      - 'Evaluate on a set with several labels per pair, report accuracy separately on high-agreement and low-agreement pairs, and test downstream with best-of-N or RL against a gold judge.'
+  - type: design
+    q: 'You want a reward model for RAG answers, starting from assessor labels that grade each answer 0–3 per query, as in a TREC-style track. Design how you turn those labels into RM training data and batches, how you handle ties, and how you validate the RM before running RL against it.'
+    covers:
+      - 'Within one query, every pair with different grades becomes a comparison. Never pair answers across queries, because Bradley–Terry only constrains differences for the same prompt.'
+      - 'Ties: drop them or use a soft label μ = 0.5, as Christiano did. Optionally weight pairs by grade gap.'
+      - 'Batch all pairs from one query together, as InstructGPT does with its K-way rankings, so a single answer is not over-fitted through many separate updates.'
+      - 'Validate: held-out pairwise accuracy split by assessor, calibration, length and citation-count correlation, and a small best-of-N or RL run checking gold-judge score against KL for overoptimisation.'
+  - type: connect
+    q: 'Show that the Bradley–Terry reward-model loss is the same as RankNet''s pairwise logistic loss for learning to rank, and say what InstructGPT''s K-way ranking loss corresponds to in IR terms. What is different about how the learned scorer is then used?'
+    covers:
+      - 'RankNet models P(d_i ranked above d_j) = σ(s_i − s_j) for document scores of one query and minimises cross-entropy. Replace documents with responses and queries with prompts: it is the same loss.'
+      - 'InstructGPT averages the pairwise loss over all C(K,2) pairs from one ranking of K responses, which is a pairwise decomposition of a listwise label. The Plackett–Luce form used in DPO''s appendix is the listwise version.'
+      - 'In IR the scorer is the product: it ranks a fixed candidate set. In RLHF the scorer is a training signal for a generator that can produce text the RM never saw, so robustness off-distribution matters far more.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** A reward model (RM) is a learned scorer $r_\phi(x,y)$: usually a language model with a scalar head, read on the last token. It is trained on pairwise human judgments with the **Bradley–Terry** model, $P(y_A\succ y_B\mid x)=\sigma(r_\phi(x,y_A)-r_\phi(x,y_B))$, and a logistic loss. It is the same pairwise loss IR has used for learning to rank. The RM is then used as the reward for RL ([InstructGPT](/learning-stack/rl/rlhf/instructgpt/)) or for best-of-N reranking.
+
+**Read this first: an RM is a proxy, and optimisation finds its holes.** The RM is trained on a fixed set of responses, and the policy will drift towards text it was never trained on. Stiennon et al. show that as the policy optimises harder (more KL from the SFT model), the RM's score keeps rising while real human preference first rises and then falls (Fig. 5). That is Goodhart's law in one plot. Everything below is about building a better proxy. Nothing makes it safe to optimise without limit. See [RM overoptimization scaling](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/).
+
+**Why it matters for you.** An IR researcher already knows this object. A reward model is a pairwise-trained relevance scorer (RankNet), with graded or pairwise human labels, agreement statistics and leakage pitfalls, just as in TREC assessment. What is new is that something then *optimises against* the scorer. Every LLM-as-judge, UMBRELA-style relevance labeller or RAG answer judge you build can end up as someone's reward model.
+
+## The Bradley–Terry model
+
+Each response has a latent "strength" $r(x,y)$. The chance a labeller prefers $y_A$ over $y_B$ is logistic in the gap:
+
+$$
+P(y_A\succ y_B\mid x)=\frac{e^{r(x,y_A)}}{e^{r(x,y_A)}+e^{r(x,y_B)}}=\sigma\big(r(x,y_A)-r(x,y_B)\big).
+$$
+
+Christiano et al. use exactly this form, summing predicted per-step rewards over each short clip, and compare it to Elo ratings in chess ([Christiano preferences](/learning-stack/rl/rlhf/christiano-preferences/)). Fitting $r_\phi$ by maximum likelihood gives the loss used by Stiennon et al. and InstructGPT:
+
+$$
+\mathcal{L}(\phi)=-\mathbb{E}_{(x,y_w,y_l)}\big[\log\sigma\big(r_\phi(x,y_w)-r_\phi(x,y_l)\big)\big].
+$$
+
+With a soft label $\mu\in[0,1]$ (the fraction of times A was preferred; $\mu=0.5$ for a tie) the loss is the cross-entropy $-\mu\log p-(1-\mu)\log(1-p)$, and its gradient with respect to $r_A$ is simply $p-\mu$.
+
+## Worked example
+
+These are my own illustrative numbers.
+
+**One pair.** The RM gives $r_A=1.2$ and $r_B=0.4$.
+
+| quantity | value |
+|---|---|
+| gap $\Delta=r_A-r_B$ | 0.8 |
+| $P(A\succ B)=\sigma(0.8)$ | 0.690 |
+| loss if the label is "A wins" ($-\log 0.690$) | 0.371 |
+| loss if the label is "B wins" ($-\log 0.310$) | 1.171 |
+| gradient w.r.t. $r_A$ if A wins ($p-1$) | −0.310 |
+| gradient w.r.t. $r_B$ if A wins | +0.310 |
+| loss for a tie, $\mu=0.5$ | 0.771 (gradient on $r_A$: +0.190, pulling the gap back to 0) |
+
+Gradient descent raises $r_A$ and lowers $r_B$ by equal amounts. A correctly ordered pair still gets a push (0.31) until the gap is large, which is why an RM can keep stretching easy pairs.
+
+**Shift invariance.** Add 5 to both rewards: $r_A=6.2$, $r_B=5.4$. The gap is still 0.8, so the probability and loss are unchanged. The data never pin down an offset per prompt. That is why papers normalise: Christiano to zero mean, Stiennon so that reference summaries average 0, InstructGPT so that demonstrations average 0. It is also why raw RM scores from different prompts should not be compared.
+
+**A ranking of three.** InstructGPT labellers rank $K$ = 4–9 responses at once, which yields $\binom{K}{2}$ pairs. With $r_A=1.2 > r_B=0.4 > r_C=-0.5$ and the ranking A ≻ B ≻ C, the three pair losses are 0.371 (A,B; gap 0.8), 0.168 (A,C; gap 1.7) and 0.341 (B,C; gap 0.9). Their mean is 0.293. InstructGPT puts all $\binom{K}{2}$ pairs from one prompt in **one** batch element. Shuffling them as independent examples made the RM overfit within one epoch, because each response would get $K-1$ separate updates.
+
+**Labels that are sometimes random.** Christiano et al. assume a 10% chance that the human answers uniformly at random, so the model's probability becomes $0.9\,\sigma(\Delta)+0.05$, bounded in $[0.05, 0.95]$. If the RM is confident with a gap of 5 and the label disagrees, the plain loss is 5.01 but the noisy-model loss is 2.88. A single contradicting label can never cost more than $-\log 0.05\approx 3.0$.
+
+<Diagram name="reward-modeling" caption="Original sketch. The Bradley–Terry curve maps a reward gap to a preference probability. The dot marks the worked example (gap 0.8, probability 0.69). The dashed curve is the noise model that mixes in 10% random answers, which caps probabilities at 0.05 and 0.95." />
+
+## Label disagreement: the data are noisy before the model is
+
+| source | who agrees with whom | agreement |
+|---|---|---|
+| Stiennon et al. 2020 (TL;DR) | labellers vs researchers / researchers vs researchers / labellers vs each other | 77 ± 2% / 73 ± 4% / 72% |
+| Stiennon et al. 2020 | modal label of 3 labellers vs researchers | 77% (up from 72% for a single label) |
+| InstructGPT 2022 | training labellers / held-out labellers, with each other | 72.6 ± 1.5% / 77.3 ± 1.3% |
+| InstructGPT 2022 | RM accuracy: same labeller group / held-out labeller group | 72.4 ± 0.4% / 69.6 ± 0.9% |
+| Stiennon et al. 2020 (CNN/DM transfer) | RM (6.7B) vs labellers / labellers vs each other | 66.5% / 66.9% |
+| Ziegler et al. 2019 (4-way choice) | authors vs each other / authors vs Scale labellers on TL;DR | ~60% / 46% |
+
+Lessons:
+- **Agreement between humans is a reference point, not a target to beat.** When RMs reach roughly the agreement level, extra accuracy on the same noisy labels is suspicious (leakage or shortcuts).
+- **Hard comparisons are where the labels are noisy.** Stiennon et al. report agreement ranging from about 65% on hard comparisons to about 85% on easy ones. Filtering out low-confidence labels *hurt* their RM, so do not assume that cleaner-looking data is better.
+- **Who labels is part of the objective.** InstructGPT's RM generalises somewhat less well to a held-out labeller group (69.6% vs 72.4%), and most of its comparisons were labelled by a single person.
+
+<KeyPoints>
+- **Same loss as RankNet.** Pairwise logistic loss on score differences within one query or prompt. The listwise extension (Plackett–Luce) is in DPO's appendix.
+- **Only differences are learned.** Normalise per prompt or with a fixed anchor, and never compare raw scores across prompts.
+- **Scale with data and model.** Stiennon et al. find about +1.1% RM accuracy per doubling of data and about +1.8% per doubling of model size.
+- **RMs inherit biases.** Stiennon's RM preferred edits that shortened a summary only 62.6% of the time, vs 76.4% for humans, a length bias that RL can exploit ([length correlations](/learning-stack/rl/reward-hacking/length-correlations/)).
+- **Regularise and ensemble.** Christiano et al. use an ensemble on bootstrap samples, ℓ2 regularisation, and validation loss kept at 1.1–1.5× training loss. Later work ensembles RMs to resist hacking ([RM ensembles](/learning-stack/rl/reward-hacking/rm-ensembles/), [WARM](/learning-stack/rl/reward-hacking/warm/)).
+</KeyPoints>
+
+## How to check an RM before you optimise against it
+
+1. **Pairwise accuracy on held-out prompts *and* held-out labellers**, compared with the agreement between humans on the same data.
+2. **Bias probes:** correlation of score with length, formatting, number of citations or model identity. Use counterfactual edits (shorten, add fluff) and check that the RM moves the way humans would.
+3. **Calibration:** do pairs predicted at 0.7 win about 70% of the time?
+4. **Downstream test:** best-of-N or a short RL run, plotting a gold judge or human score against KL from the start policy. If gold falls while RM score rises, you are overoptimising.
+5. **Benchmarks** such as [RewardBench](/learning-stack/rl/rewards/rewardbench/) help, but they do not replace a test on your own distribution.
+
+## Alternatives to a scalar Bradley–Terry RM
+
+| signal | example | when to prefer it |
+|---|---|---|
+| scalar BT RM | InstructGPT 6B RM | cheap to query for RL, fuzzy goals like helpfulness |
+| implicit RM in the policy | [DPO](/learning-stack/rl/rlhf/dpo/) | no separate RM wanted; offline pairs |
+| generative judge or rubric | [generative RMs](/learning-stack/rl/rewards/generative-reward-models/), [rubrics as rewards](/learning-stack/rl/rewards/rubrics-as-rewards/) | need explanations, criteria that change per task |
+| rule-based verifier | math answer checks, unit tests | checkable outcomes ([verifier robustness](/learning-stack/rl/reward-hacking/verifier-robustness/)) |
+| AI-labelled preferences | [Constitutional AI](/learning-stack/rl/rlhf/constitutional-ai/) | scaling labels for principles that are easy to state |
+
+The map of all of these is on [rewards map](/learning-stack/rl/rewards/rewards-map/).
+
+## Connections
+- **Papers in this section:** [Christiano 2017](/learning-stack/rl/rlhf/christiano-preferences/) (BT on clip pairs), [summarize from feedback](/learning-stack/rl/rlhf/summarize-from-feedback/) (BT RM for text, overoptimisation), [InstructGPT](/learning-stack/rl/rlhf/instructgpt/) (K-way rankings), [DPO](/learning-stack/rl/rlhf/dpo/) (the policy *is* the RM).
+- **Hacking the RM:** [RM overoptimization scaling](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/), [ODIN](/learning-stack/rl/reward-hacking/odin/) (disentangling length), [reward misspecification](/learning-stack/rl/reward-hacking/reward-misspecification/).
+- **Judges in IR:** [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/), [UMBRELA](/learning-stack/evals/methods/umbrela/).
+- **Learn more:** [RLHF Book Ch. 5, reward models](https://rlhfbook.com/c/05-reward-models) and [Umar Jamil's DPO video](https://www.youtube.com/watch?v=hvGa5Mba4c8), which covers Bradley–Terry from 13:07.

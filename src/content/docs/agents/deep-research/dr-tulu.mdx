@@ -1,0 +1,258 @@
+---
+title: 'DR Tulu: Reinforcement Learning with Evolving Rubrics for Deep Research'
+description: An open 8B deep-research agent trained end to end with RLER. Rubrics are grounded in search, then rewritten every step from the policy's own rollouts, so the reward keeps up with what the policy learns and how it tries to cheat.
+sidebar:
+  label: DR Tulu (RLER)
+  order: 40
+paper:
+  kind: paper
+  authors: Rulin Shao, Akari Asai, Shannon Zejiang Shen, …, Pang Wei Koh
+  year: 2025
+  venue: ICML 2026
+  arxiv: '2511.19399'
+  links:
+    paper: https://arxiv.org/abs/2511.19399
+    code: https://github.com/rlresearch/dr-tulu
+    site: https://www.dr-tulu.org
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo, evals/methods/rubric-evaluation]
+  tags: [deep-research, rubric-rewards, grpo, long-form, citations, llm-as-judge]
+  minutes: 40
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A DR Tulu answer has three extracted claims. c1 cites snippet a, which fully supports it and is relevant. c2 cites b and z: the concatenated evidence only partly supports c2 but is relevant, and z is not a key in the citation store. c3 has no citation, and the judge says it needs one. Compute the per-claim F1, the average F1, R_fmt and r_cit = 0.6·F̄1 + 0.4·R_fmt. Then recompute after the policy simply deletes c3. What behaviour does this reward push the policy towards, and which other part of RLER is meant to stop it?'
+    covers:
+      - 'c1: r = 1, p = 1, so f = 1. c2: r = 0.5 (partial), p = 1 (relevant), so f = 2·0.5·1/1.5 ≈ 0.667. c3: uncited, so r = 1 − NeedCite = 0 and p = 1, giving f = 0.'
+      - 'F̄1 = (1 + 0.667 + 0)/3 ≈ 0.556. Cited IDs are a, b, z and only a and b resolve, so R_fmt = 2/3. r_cit = 0.6·0.556 + 0.4·0.667 ≈ 0.333 + 0.267 = 0.600.'
+      - 'Deleting c3: F̄1 = (1 + 0.667)/2 ≈ 0.833, R_fmt unchanged, r_cit ≈ 0.500 + 0.267 = 0.767. Dropping an unsupported claim raises the citation reward by about 0.17.'
+      - 'The citation reward is a precision-style signal: it rewards saying less, and an uncited claim that does not need a citation scores f = 1, so padding with safe common knowledge also helps.'
+      - 'The counterweight is the rubric reward, which rewards coverage of specific content (positive rubrics) and can grow negative rubrics against padding or verbatim copying. In the main run the citation reward was also switched off for long stretches (after step 650, back on for steps 3350–4000).'
+  - type: derive
+    q: 'In the worked example on this page, rubric E3 (weight +1) is passed by all four rollouts and gets pruned. Show that if E3 had been kept, the GRPO advantages of the pure rubric reward would not change at all. Then explain why pruning it is still worthwhile in the real system, and what the "keep the top K_max by standard deviation" rule might select for besides genuinely discriminative criteria.'
+    covers:
+      - 'Write each rollout''s score as S_i = N_i / D, where N_i is the weighted sum of judge scores and D is the sum of positive weights. Adding a rubric that every rollout passes with weight +1 gives S''_i = (N_i + 1)/(D + 1).'
+      - 'That is a positive affine map of S_i (slope D/(D + 1), plus a constant). The mean shifts and the standard deviation scales by the same factor, so (S − mean)/std is unchanged. A constant negative-weight rubric only shifts S, so it is also invisible to the advantage.'
+      - 'Example check: removing E3 gives S = 2/3, 2.5/3, 1/3, 2/3 instead of 0.75, 0.875, 0.5, 0.75, but the z-scores stay +0.23, +1.15, −1.61, +0.23.'
+      - 'Pruning still matters: every rubric costs a judge call per rollout, and in the real reward the rubric score is mixed with citation, format and search rewards, so a constant rubric shrinks the rubric score''s spread and gives the auxiliary rewards a larger share of the advantage.'
+      - 'Ranking by per-rubric std rewards disagreement among rollouts. Judge noise also produces disagreement, so a vague rubric that the judge scores inconsistently can look more "discriminative" than a crisp one. A useful check is to re-judge the same rollouts and compare per-rubric variance across judge samples with variance across rollouts.'
+  - type: mechanism
+    q: 'The paper says RLER works by giving the rubric generator privileged information and so creating a generation–verification gap. Explain concretely what the rubric generator sees that the policy does not, why that lets a fixed 8B policy keep receiving useful signal for thousands of steps, and why a closed-book rubric written once before training cannot do the same.'
+    covers:
+      - 'The policy sees only its own trajectory. The generator sees the question, search results gathered before training (for persistent rubrics), and at each step all G rollouts with their search traces and the current rubric set.'
+      - 'Search results let rubrics state concrete, checkable facts ("mentions benchmarks A and B") rather than vague qualities. Table 6: over 50% of search-based and evolving rubrics are assertive, versus 22% for closed-book rubrics.'
+      - 'Contrasting G rollouts shows what separates good from bad answers right now. That yields positive rubrics for knowledge one rollout found and others missed, and negative rubrics for shared failure modes such as verbatim copying or answering in Python code.'
+      - 'As the policy improves, criteria everyone already passes are dropped (zero std), so the reward keeps tracking the current frontier of the policy. A static rubric saturates and gives no signal, or it is gamed, because it cannot name behaviours it never anticipated.'
+      - 'The rubric generator and judge are much stronger (GPT-4.1 and GPT-4.1-mini) than the 8B policy, which is part of the gap. Table 4 shows a Qwen3-8B judge-and-generator still reaches 58.3 versus 59.6 at 1000 steps, so the gap is not only about model size.'
+  - type: ablation
+    q: 'Table 3 trains 500 RL steps from the same SFT checkpoint (54.7 average) with three kinds of static rubrics. General rubrics reach 80.6 on SQAv2 but drop HealthBench to 36.0, while initial search-based rubrics give the best average (56.7). Fig. 6 then compares search-based rubrics with full RLER and with random rewards. What does each comparison isolate, and why might a general rubric look great on one benchmark and hurt the others?'
+    covers:
+      - 'Table 3 isolates the content of static rubrics: general (one shared rubric) 54.8, closed-book instance rubrics 55.6, and search-based instance rubrics 56.7.'
+      - 'A general rubric rewards generic report qualities such as structure, length and citing sources. A plausible reading (the paper does not test it) is that this polish transfers to SQAv2, whose scoring includes citation and presentation criteria, while HealthBench and ResearchQA reward specific content (HealthBench also has negative criteria) that a generic rubric cannot check. The policy optimises style rather than substance.'
+      - 'Fig. 6 isolates evolution: same search-based persistent rubrics, with and without the evolving buffer. Removing evolution costs up to 2 points on the HealthBench/SQAv2/DRB average, and the gap widens over training.'
+      - 'The random-reward baseline rules out the Qwen-specific effect where RL with spurious rewards still improves scores. Both rubric variants beat it.'
+      - 'Caveats: only 500 steps from an intermediate checkpoint, and LLM-judged benchmarks on live search, so 1–2 point gaps are comparable to the judge and search variance reported in App. I.7.'
+  - type: critique
+    q: 'DR Tulu-8B''s average (65.6) beats OpenAI Deep Research (64.9) on the paper''s four long-form benchmarks. List the main reasons to be cautious about this comparison, and design one experiment that would show whether RLER is learning genuine research quality or the preferences of its in-loop judge.'
+    covers:
+      - 'The training judge (GPT-4.1-mini) differs from the evaluation judges (Gemini 2.5 Flash/Pro for SQAv2 and DRB, GPT-4.1 for HealthBench). The paper itself flags this train–test mismatch and the risk of optimising for one judge''s taste (I.8).'
+      - 'Some OpenAI numbers are on 100-example subsets (†) or copied from a leaderboard (*), and the average is within 1 point. The "0.7%" gain in the abstract is percentage points on a 0–100 scale.'
+      - 'Everything runs on live search: results drift (only about 6 of the top 10 results shared one week apart, I.7), so neither system is re-run on frozen evidence.'
+      - 'Experiment: hold out a panel of judges from different families plus a human-annotated subset; train two policies with different in-loop judges; if each policy''s gains are largest under its own judge family, it is learning judge preference. Also run both systems on a fixed corpus (for example BrowseComp-Plus) with nugget-level human assessment.'
+      - 'A second check: measure correlation between the in-loop reward and human preference on held-out prompts as training proceeds. A rising reward with flat human preference indicates reward hacking.'
+  - type: research
+    q: 'You want to train an open deep-research agent whose answers are scored the way TREC RAG scores them: by nuggets. Propose an RLER-style training loop on a fixed corpus such as the BrowseComp-Plus document set, where the evolving "rubrics" are nuggets. Say how nuggets are created and updated, how rollouts are scored, and what new failure modes you would watch for.'
+    covers:
+      - 'Persistent nuggets: retrieve from the fixed corpus with the question (BM25 plus a dense retriever), then have an LLM extract vital and okay nuggets as in AutoNuggetizer. This plays the role of search-based initial rubrics.'
+      - 'Evolving nuggets: after each group of rollouts, pool the documents the rollouts retrieved (like TREC pooling over submitted runs) and extract new nuggets from documents that at least one rollout found; add negative nuggets for shared errors or copying.'
+      - 'Score each rollout by weighted nugget recall (vital weighted higher) judged with support from cited documents, normalise as in Eq. 1, and keep a citation-support term. Prune nuggets with zero variance across the group.'
+      - 'A fixed corpus removes live-search drift, and it makes results reproducible and comparable to the eval setting.'
+      - 'Watch for: nuggets that only come from what the policy already retrieves (the pool can be biased by its own retrieval, as TREC pools are biased toward participating systems), judge noise inflating variance-based selection, and length or coverage hacking. Hold out human-assessed nuggets to check.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** DR Tulu-8B is an open deep-research agent: Qwen3-8B fine-tuned on about 16K GPT-5 search trajectories, then trained with GRPO using **Reinforcement Learning with Evolving Rubrics (RLER)**. Each training prompt gets rubrics grounded in web search before RL. At every step, a rubric LM reads all the policy's rollouts and writes *new* positive and negative rubrics. A small buffer keeps only the rubrics that still separate good rollouts from bad ones. The 8B model averages 65.6 on four long-form benchmarks (OpenAI Deep Research: 64.9). Per query, it costs about a thousandth of OpenAI Deep Research's API price.
+
+**Why it matters now.** Search-R1-style agents learn from exact-match rewards on short answers, but a deep-research report has no single gold answer. A fixed list of LLM-written criteria becomes outdated: once the policy passes them all, they give no signal, and they are easy to game. RLER makes the reward adapt to the policy while staying grounded in retrieved evidence. For an IR researcher this should look familiar. Persistent rubrics are nuggets extracted from retrieved documents. Evolving rubrics behave like **TREC pooling**: the set of things worth judging grows from what the systems under test actually found.
+
+**Smallest mechanism first.** If you read one section, read the [worked example](#worked-example-one-step-g--4) below: four rollouts, a handful of rubrics, the resulting scores and GRPO advantages, and which rubrics the buffer keeps. That one step is the whole learning signal; the training recipe and benchmark grids after it are reproduction and comparison details.
+
+## The problem: rewards for long-form, cited answers
+
+The policy acts in a loop with four actions: **think**, **tool** (call `google_search`, `web_browse` or `paper_search`), **answer**, and **cite**. A cite action wraps a claim in a tag that points to a retrieved snippet, so citations are at snippet level. A trajectory ends with a long report, often thousands of words with dozens of citations.
+
+Training this with RL needs a reward for the report. DR Tulu builds on rubric rewards ([Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/)): for prompt $x$ there is a set of rubric items $r_k$ with weights $w_k$. Negative weights mark things to avoid. An LLM judge checks each item against the response $y$ and returns 0, 0.5 or 1 (in practice it scores 0–2 and divides by 2, App. D.4). The rubric score is
+
+$$
+S(x,y) \;=\; \frac{\sum_k w_k \,\mathrm{Judge}(r_k, y)}{\sum_{k:\,w_k>0} w_k}. \qquad \text{(Eq. 1)}
+$$
+
+The denominator counts only positive weights, so a perfect answer scores 1 and violating a negative item pushes the score down. The open question is where the $r_k$ come from. The paper compares three static sources against its own (§3, App. D.2):
+
+| rubric source | what it looks like | failure mode |
+|---|---|---|
+| one **general** rubric for all prompts | "well organised, comprehensive, cites sources" | rewards style, easy to hack |
+| **closed-book** instance rubrics | an LM writes criteria from the question alone | vague: only 22% are *assertive* (name concrete content, Table 6) |
+| **search-based** instance rubrics | an LM writes criteria from the question plus search results | concrete (56% assertive), but fixed for the whole run |
+| **RLER** | search-based persistent rubrics plus evolving rubrics written from rollouts | costs judge and generator calls every step |
+
+## Key idea: RLER
+
+The key idea is to give the verifier **privileged information** that the policy does not have at generation time. The paper uses two kinds: (1) evidence retrieved by searching the question, and (2) the whole group of $G$ sampled rollouts, which shows what the current policy can and cannot do. The result is a **generation–verification gap**: rubrics that know more than the policy, so the reward keeps carrying signal as the policy improves. The steps follow Algorithm 1 (App. D.1):
+
+1. **Persistent rubrics, once per prompt.** Before RL, run $\mathrm{Search}(x)$, give the documents and $x$ to a rubric LM $\mathcal{G}_{\text{rubric}}$, and store the output as $\mathcal{R}^{\text{persist}}_x$. These are never pruned. For the RaR prompts, the dataset's own rubrics serve as the initial set.
+2. **Rollouts.** The policy samples $G$ trajectories with live search.
+3. **Evolve.** $\mathcal{G}_{\text{rubric}}$ reads $x$, all $G$ rollouts *including their search traces*, and the current rubrics $\mathcal{R}^{\text{persist}}_x \cup \mathcal{R}^{\text{active}}_x$. It writes $\mathcal{R}^{\text{new}}_x$ of two kinds:
+   - **positive** rubrics: strengths or new relevant knowledge that some rollouts found and the current rubrics do not mention;
+   - **negative** rubrics: common bad behaviour, including reward hacking. The paper's example is copying retrieved text verbatim to raise citation precision.
+   The new rubrics join the active buffer.
+4. **Score.** The judge scores every rollout on persistent plus active rubrics, using Eq. 1.
+5. **Update.** GRPO computes group-relative advantages from the combined reward and updates the policy. Tool outputs are masked from the loss.
+6. **Manage the buffer.** For each active rubric, compute the standard deviation of its scores across the $G$ rollouts. Drop rubrics with zero std, since they cannot change any advantage. Keep the top $K_{\max}=5$ by std. The paper also describes merging similar rubrics.
+
+Each prompt is revisited about 14 times during the run (14.5 epochs), so each prompt's buffer is rewritten many times as the policy changes. The paper's toy study (App. E.2) trains on one prompt, "Write a survey paper about RAG". Some Qwen rollouts started answering in Python code, and negative evolving rubrics appeared that penalised it. That behaviour then declined, whereas a static closed-book rubric never mentioned it (Fig. 9).
+
+<Diagram name="dr-tulu" caption="Original sketch of one RLER step (left) and an illustrative four-rollout example (right). The numbers are invented to show the mechanics; they are not from the paper." />
+
+## Worked example: one step, G = 4
+
+Take a training prompt in the style of the paper's SearchArena and OpenScholar prompts: *"How do learned sparse retrievers trade off effectiveness against efficiency compared with BM25 and dense retrieval?"* Suppose search before training produced two persistent rubrics:
+
+- **P1** (+1): explains that learned sparse models produce weighted term expansions served from an inverted index.
+- **P2** (+1): compares effectiveness with BM25 and dense retrievers on named benchmarks.
+
+The policy samples four rollouts. The rubric LM reads them and their search traces and writes three new rubrics:
+
+- **E1** (+1, positive): discusses the query-latency cost of expansion and how sparsity regularisation controls it. Only $y_2$ and $y_4$ found sources on this.
+- **E2** (−1, negative): pastes long passages from sources verbatim. Only $y_4$ does this; it pads its answer with copied text that carries perfectly matching citations.
+- **E3** (+1, positive): names SPLADE. Every rollout already does.
+
+The judge returns:
+
+| rubric | weight | $y_1$ | $y_2$ | $y_3$ | $y_4$ | std over rollouts |
+|---|---|---|---|---|---|---|
+| P1 persistent | +1 | 1 | 1 | 1 | 1 | 0 (kept: persistent) |
+| P2 persistent | +1 | 1 | 0.5 | 0 | 1 | 0.41 |
+| E1 new | +1 | 0 | 1 | 0 | 1 | 0.50 |
+| E2 new | −1 | 0 | 0 | 0 | 1 | 0.43 |
+| E3 new | +1 | 1 | 1 | 1 | 1 | 0 → pruned |
+
+**RLER score.** The positive weights are P1, P2, E1 and E3, so the denominator is 4. For $y_4$: $(1+1+1-1+1)/4 = 0.75$. Overall, $S = (0.75,\,0.875,\,0.5,\,0.75)$, with mean 0.719 and std 0.136. The GRPO advantages $\hat A_i = (S_i-\bar S)/\sigma$ are $(+0.23,\,+1.15,\,-1.61,\,+0.23)$.
+
+**Static score** (P1 and P2 only, denominator 2): $S = (1,\,0.75,\,0.5,\,1)$ and $\hat A = (+0.90,\,-0.30,\,-1.51,\,+0.90)$.
+
+Read the difference:
+
+- Under static rubrics, $y_2$ explored further and found the latency trade-off, but it gets a **negative** advantage because it covered P2 less well. The copy-paster $y_4$ ties for best.
+- Under RLER, $y_2$ gets the largest advantage and $y_4$'s advantage drops from +0.90 to +0.23, because E2 cancels its E1 credit.
+- The new knowledge came from the rollouts' own search, not from the prompt. That is why it was not in the persistent set.
+
+**Buffer update.** E3 has zero std, so it is dropped. E1 and E2 stay, which is under $K_{\max}=5$. P1 also has zero std but is persistent. Keeping it costs a judge call, but it does not change the advantages: a rubric that every rollout passes maps $S$ through a positive affine transform, and z-scores are invariant to that. This is question 2 below.
+
+This example uses only the rubric reward. The real reward mixes in three auxiliary terms.
+
+## Auxiliary rewards
+
+- **Citation reward** (App. D.5.1). An LLM extracts claims from the answer. For a claim with citations, the cited snippets are concatenated and the judge rates **recall**: does the evidence support the claim fully (1), partly (0.5) or not at all (0)? It also rates **precision**: is the evidence relevant (1 or 0)? A claim without a citation gets recall $1-\text{NeedCite}$ and precision 1. Per-claim F1 is averaged into $\overline{F_1}$. $R_{\text{fmt}}$ is the fraction of cited IDs that exist in the citation store. Then $r_{\text{cit}} = 0.6\,\overline{F_1} + 0.4\,R_{\text{fmt}}$.
+- **Search reward.** The number of valid search queries divided by 3, capped at 1.
+- **Format reward.** $0.5$ for answer tags, $0.3$ for at least one cite tag, $0.2$ for a query tag.
+
+The paper does not give the weights that mix these with the rubric score. The released code (`longform_rubric_rewards.py`) uses 0.5 rubric, 0.2 citation, 0.2 format and 0.1 search. When the citation reward is off, it uses 0.6, 0.2 and 0.2. Treat these as code-reported values, not paper-reported ones.
+
+## Training recipe (reproduction details)
+
+Optional on a first read: the worked example above is the mechanism; this section is what you need to reproduce it.
+
+**SFT (cold start).** Teacher trajectories come from GPT-5 using the same tools and action format. They are rejection-filtered: the format must be correct, and short-form answers must match the gold answer. That leaves about 16K trajectories.
+
+- Long-form prompts: SearchArena and OpenScholar queries, filtered by an LM.
+- Short-form prompts: HotpotQA, TaskCraft, WebWalker-Silver, MegaScience, PopQA and TyDi QA, plus 916 BrowseComp-style questions.
+- Training: 5 epochs on 8 H100s, about 136 GPU-hours.
+
+The SFT ablations found:
+
+- Long-form data is necessary.
+- Even 5% of the SFT data is much better than starting RL from the base model.
+- On-policy SFT hurt later RL.
+
+**RL.** RL uses long-form prompts only: about 5K from SearchArena and OpenScholar, plus 4K from RaR.
+
+- Algorithm: GRPO in Open-Instruct with a token-level loss (as in [DAPO](/learning-stack/rl/reasoning/dapo/)), one-step asynchronous rollouts ([async RLHF](/learning-stack/rl/frontier/async-rlhf/)), asynchronous tool calls and KL coefficient 0.001.
+- Settings (Table 9): 32 prompts per batch, $G=8$, learning rate 5e-7, up to 16K response tokens, at most 10 tool calls, temperature 1.0.
+- Judge and rubric writers: GPT-4.1-mini is the judge and GPT-4.1 writes the evolving rubrics.
+- Length: the final run took about 4,000 steps, about 27,000 GPU-hours and 70 days on two 8×H100 nodes. The paper says API rate limits for the judge were a bottleneck.
+- The citation reward was on for the first 650 steps, off until step 3350, then on again until step 4000.
+
+## How it differs from neighbours
+
+| | reward | adapts during RL? | grounded in evidence? |
+|---|---|---|---|
+| Search-R1 / RLVR agents | exact match on a short answer | no (gold answer fixed) | gold answer |
+| RaR | rubric from a reference answer, LLM judge | no | the reference answer |
+| Search-based static rubrics | rubric from question + search | no | retrieved documents |
+| **RLER** | persistent + evolving rubrics, plus citation, search and format terms | yes, every step | search before RL, plus rollouts' own search traces |
+
+<KeyPoints>
+- RLER keeps a **rubric buffer per prompt**. Persistent rubrics come from searching the question once. At each step, evolving rubrics are written by contrasting the $G$ rollouts and their search traces.
+- **Negative rubrics** let the reward name failures nobody anticipated, such as verbatim copying to game citation precision or answering in Python. Static rubrics cannot do this.
+- **Buffer management** drops rubrics with zero variance across the group and keeps the top 5 by std. A rubric everyone passes cannot change a GRPO advantage, so it only costs judge calls.
+- The reward is mainly the rubric score plus a claim-level **citation F1** reward. The policy learns to cite snippets: on SQAv2, citation precision rose from 65.3 to 90.5 during RL.
+- The result is an 8B open model that matches proprietary deep-research systems on long-form, LLM-judged benchmarks, at about USD 0.002 per query instead of USD 1.80.
+</KeyPoints>
+
+## Key results
+
+**Long-form benchmarks (Table 1).** The four benchmarks are ScholarQA-CSv2 (SQAv2), HealthBench, ResearchQA and DeepResearch Bench (DRB). All are scored by LLM judges.
+
+| system | SQAv2 | HealthBench | ResearchQA | DRB | avg |
+|---|---|---|---|---|---|
+| DR Tulu-8B (RL) | 88.3 | 52.8 | 75.7 | 45.4 | **65.6** |
+| DR Tulu-8B (SFT only) | 72.3 | 38.1 | 68.5 | 39.0 | 53.9 |
+| Qwen3-8B + same search tools | 57.2 | 5.9 | 46.3 | 18.2 | 31.9 |
+| Tongyi DeepResearch-30B-A3B | 46.5 | 46.2 | 66.7 | 40.6 | 50.0 |
+| WebThinker-32B-DPO (report mode) | 46.7 | 39.4 | 74.2 | 40.6 | 50.2 |
+| WebExplorer-8B | 42.5 | 33.7 | 64.8 | 36.7 | 44.4 |
+| Search-R1-7B | 22.2 | −0.1 | 27.9 | 9.5 | 14.9 |
+| OpenAI Deep Research | 79.6 | 53.8† | 79.2† | 46.9* | 64.9 |
+| GPT-5 + search | 74.8 | 59.5† | 78.2† | 50.7 | 65.8 |
+
+† scored on a 100-example subset; * taken from the leaderboard. HealthBench can be negative because it has negative criteria.
+
+How to read the table:
+
+- RL adds 11.7 points over SFT.
+- DR Tulu beats Tongyi DeepResearch by 15.6 points. The abstract states both margins as "%", but they are percentage points.
+- The comparison with OpenAI Deep Research is a near tie. DR Tulu is clearly ahead on SQAv2 and behind on ResearchQA.
+
+**Citations (Table 11, SQAv2).** From SFT to RL, the rubric score rose 81.4 → 92.4, citation precision 65.3 → 90.5, and citation recall 51.6 → 71.6. The open baselines produce no citations at all.
+
+**Short-form transfer (Table 2).** RL used only long-form prompts, yet the short-form average rose from 58.0 to 61.3 over SimpleQA, 2Wiki and WebWalker. Most of the gain came from WebWalker (31.9 → 39.0).
+
+**Cost (Table 12, SQAv2).** DR Tulu costs about USD 0.0019 per query. For comparison: OpenAI Deep Research USD 1.80, Ai2 ScholarQA USD 1.3, Tongyi USD 0.032. DR Tulu makes about 4.3 tool calls and writes about 1,900 words with 36 citations. OpenAI Deep Research writes about 6,400 words with 80 citations. DR Tulu also adapts its tools to the task: on SQAv2 about 90% of calls go to paper search, while on DRB about 55% are web search or browsing.
+
+**Ablations.**
+
+- **Rubric type (Table 3,** 500 steps from an intermediate SFT checkpoint at 54.7): general rubric 54.8, closed-book 55.6, search-based 56.7. The general rubric pushed SQAv2 to 80.6 but dropped HealthBench to 36.0.
+- **Evolution on or off (Fig. 6):** removing evolving rubrics costs up to 2 points, and the gap widens over training. Both rubric variants beat random rewards, which rules out the [spurious-reward](/learning-stack/rl/reward-hacking/spurious-rewards/) effect seen in Qwen models.
+- **Open judge (Table 4):** with Qwen3-8B as both judge and rubric generator, the score reaches 58.3 at 1,000 steps, versus 59.6 with GPT models. In this run the generator saw only final answers, because of context length.
+- **Citation reward (Table 13):** branching the run at step 650 with and without the citation reward gives 60.6 versus 61.2. So most of the gain comes from the rubric reward. The format reward saturates at 1.0 early.
+
+## Limitations & open questions
+
+- **Judge mismatch.** The in-loop judge is GPT-4.1-mini. The evaluations use Gemini 2.5 Flash or Pro (SQAv2, DRB) and GPT-4.1 (HealthBench). The paper notes this train–test gap. In App. I.8, a run without SFT reached a higher training reward but scored worse downstream. A high reward is not the same as a better report.
+- **Selecting rubrics by variance.** Judge noise also creates variance, so keeping rubrics by std can favour criteria the judge scores inconsistently. The paper does not test this.
+- **Live web.** Training used Crawl4AI and inference used Jina; swapping browsers changes the average by only −0.5 (Table 17). But search results drift: one week apart, two runs share only about 6 of their top 10 results (I.7). Results are hard to reproduce exactly. See [live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/).
+- **Hidden cost.** The USD 0.002 per query is the inference cost. Training needed tens of thousands of GPU-hours, and every step called GPT-4.1 to write rubrics and GPT-4.1-mini to judge them. Rate limits, not GPUs, set the pace.
+- **Short reports.** DR Tulu's answers are much shorter than OpenAI Deep Research's. LLM-judged rubric scores partly reward coverage, so the effects of length and of coverage are hard to separate.
+- **Specialist domains.** On GeneticDiseasesQA (47 expert questions), DR Tulu trails GPT-5 and Gemini on final-answer correctness. It is competitive on evidence and citation quality.
+
+## Connections
+
+- Rewards: [Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/) is the static baseline RLER extends. [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) and [DAPO](/learning-stack/rl/reasoning/dapo/) give the optimiser. [Tülu 3](/learning-stack/rl/reasoning/tulu-3/) is the Ai2 post-training lineage behind Open-Instruct. See also the [rewards map](/learning-stack/rl/rewards/rewards-map/) and [length correlations](/learning-stack/rl/reward-hacking/length-correlations/) for why long-form judges get gamed.
+- Agents: [Search-R1](/learning-stack/agents/rl-agents/search-r1/) is the short-answer RLVR baseline. [OpenScholar](/learning-stack/agents/scilit/openscholar/) and [Ai2 ScholarQA](/learning-stack/agents/scilit/ai2-scholarqa-asta/) are the earlier pipeline systems from the same group. [Tongyi DeepResearch](/learning-stack/agents/deep-research/tongyi-deepresearch/), [WebThinker](/learning-stack/agents/deep-research/webthinker/) and [OpenAI deep research](/learning-stack/agents/deep-research/openai-deep-research/) are the systems in Table 1. [STORM](/learning-stack/agents/deep-research/storm/) is the pre-RL pipeline view of report writing.
+- Evaluation: [rubric evaluation](/learning-stack/evals/methods/rubric-evaluation/), [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/), [citation attribution](/learning-stack/evals/methods/citation-attribution/), [AutoNuggetizer](/learning-stack/evals/methods/autonuggetizer/) (nuggets are the IR cousin of rubrics), [DeepResearch Bench](/learning-stack/evals/benchmarks/deepresearch-bench/), [ResearchRubrics and DRACO](/learning-stack/evals/benchmarks/researchrubrics-draco/), and [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) for a fixed-corpus alternative to live search.
+- People: [Akari Asai's job talk](/learning-stack/talks/jobtalks/akari-asai/) and her [deep-research lecture](/learning-stack/agents/essays/asai-deep-research-lecture/) place DR Tulu in her research agenda.

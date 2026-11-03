@@ -1,0 +1,78 @@
+---
+title: 'RCP-nDCG@10: A more complete way to measure retrieval relevance'
+description: Cohere's metric that replaces sparse relevance labels with calibrated LLM judgements — a per-query tournament plus a shared yes/no rubric, put on one scale with item response theory.
+sidebar:
+  order: 60
+  label: RCP-nDCG
+paper:
+  kind: blog
+  authors: Fabian David Schmidt, Donato Crisostomi, Carlos Lassance, Nils Reimers
+  year: 2026
+  venue: Cohere blog (Sep 30, 2026)
+  links:
+    blog: https://cohere.com/blog/rcp-ndcg
+    paper: https://arxiv.org/abs/2609.35739
+    code: https://github.com/cohere-ai/rcp-ndcg
+  track: ir
+  tier: extended
+  era: frontier
+  tags: [evaluation, ndcg, llm-as-judge, item-response-theory, bradley-terry, rubric, incomplete-judgments]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Use the toy two-parameter IRT model from this page: criterion j is passed with probability σ(a_j (θ − b_j)), and the gain is the discrimination-weighted average pass probability. Take two criteria with (a, b) = (1, −1) for an easy criterion and (2, 1) for a hard one. Compute the gain for documents at θ = 0 and θ = 1, then explain why the same θ gives the same gain on every query, and what that buys you over per-query tournament scores.'
+    covers:
+      - 'θ = 0: easy criterion σ(1) ≈ 0.73, hard σ(−2) ≈ 0.12; gain = (1 × 0.73 + 2 × 0.12)/3 ≈ 0.32.'
+      - 'θ = 1: σ(2) ≈ 0.88 and σ(0) = 0.5; gain = (0.88 + 2 × 0.5)/3 ≈ 0.63. The gain is continuous, so close documents get close but different gains instead of tied grades.'
+      - 'The rubric criteria and their (a, b) are shared by all queries, so once a document''s tournament score is mapped onto θ, the same θ means the same pass probabilities and the same gain everywhere.'
+      - 'A Bradley-Terry score only says how a document compares with others in the same pool; it has no shared zero or scale across queries, so it cannot be used directly as an nDCG gain or averaged across queries.'
+      - 'Higher-discrimination criteria count more in the gain, so criteria that separate documents sharply dominate.'
+  - type: mechanism
+    q: 'RCP combines two kinds of LLM judgement that each fail alone. Explain what each one is, why relative judgements within a query and absolute grades each fail as nDCG gains, how item response theory combines them, and why this addresses the incomplete-qrels problem the blog describes.'
+    covers:
+      - 'Relative: a listwise Bradley-Terry tournament orders each query''s candidate documents; it separates close documents but its scores are not comparable across queries.'
+      - 'Absolute: five yes/no rubric criteria of increasing stringency, identical for every query; comparable across queries but too coarse to separate documents of similar relevance.'
+      - 'IRT treats the shared criteria like common test questions: it fits criterion difficulty and discrimination and uses them to put every query''s tournament scores on one scale; the gain is the discrimination-weighted pass probability.'
+      - 'Every retrieved document is judged, so a relevant document that was never in the original judgment pool still earns gain; the blog''s study found 28% of benchmark-irrelevant documents useful to humans.'
+  - type: critique
+    q: 'Cohere reports that humans side with RCP-nDCG 70% of the time when it and nDCG disagree, and has optimised its fifth-generation Embed and Rerank against RCP-nDCG. Separate the vendor-reported from the paper-reported evidence, and list what you would check before adopting RCP-nDCG as a leaderboard metric.'
+    covers:
+      - 'Vendor-reported (blog): 46 annotators, 289 decided contests; 70% when metrics disagree; 77% vs 52% overall, from a pool that over-samples disagreements (87% each where they agree); margins below about 0.02 are a coin toss.'
+      - 'Paper-reported (same authors): query-mean correlation with human grades 0.538 → 0.795, AUC 0.910 vs 0.651 for benchmark labels, 72.4% of 185 comparisons (chance about 53%), agreement with NIST on significant TREC-DL pairs, 1.9× more separated pairs on NanoBEIR. Both sources come from Cohere, so neither is an independent replication.'
+      - 'Goodhart risk: the vendor optimised its own models against the metric, and an LLM judge may prefer documents that look like LLM-friendly text; check that rankings hold with a different judge model family.'
+      - 'Human agreement itself is limited (42% exact agreement on a 0–4 scale), so 70–77% is measured against a noisy reference.'
+      - 'Check cost and reproducibility (judge model, prompts, serving recipe versions) and whether results transfer beyond NanoBEIR, BRIGHT and ViDoRe v3.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** nDCG is only as good as its relevance labels, and those labels come from pools of documents that older systems found. RCP-nDCG (Rubric-Calibrated Preferences; Schmidt, Crisostomi, Lassance and Reimers at Cohere, 2026) keeps nDCG's position discount but replaces the labels with a calibrated relevance probability that an LLM judge gives every retrieved document. It is released as an Apache-2.0 package (`pip install rcp-ndcg`) with an accompanying [paper](https://arxiv.org/abs/2609.35739). This is a separate release from Cohere's [Rerank 5 Context Focus](/learning-stack/ir/contextual/context-focus/), although Cohere says it optimised its fifth-generation Embed and Rerank against RCP-nDCG@10.
+
+## Key idea
+
+Two kinds of LLM judgement each fail as nDCG gains on their own. **Relative** judgements — a listwise Bradley-Terry tournament over one query's documents — separate close documents, but their scores share no scale across queries. **Absolute** judgements — five yes/no rubric criteria of increasing stringency, the same for every query — share a scale but are too coarse. RCP uses item response theory (IRT), the method that scores test-takers from their answers to common questions. The shared criteria play the role of common questions, which lets IRT put every query's tournament scores on one scale. The README describes a two-parameter IRT model in which a document's gain is its discrimination-weighted probability of passing the criteria. As a sketch of that idea (my notation, not the paper's exact estimator):
+
+$$
+P_j(\theta) = \sigma\big(a_j(\theta - b_j)\big), \qquad g(\theta) = \frac{\sum_j a_j\, P_j(\theta)}{\sum_j a_j},
+$$
+
+where $\theta$ is the document's calibrated relevance, $b_j$ is criterion $j$'s difficulty and $a_j$ its discrimination. RCP-nDCG is then ordinary nDCG with $g$ as the gain.
+
+<KeyPoints>
+- **Problem: missing labels.** In Cohere's 46-person study, 28% of documents the benchmark calls irrelevant were judged useful, while only 15% of labelled-relevant documents failed basic topicality. Benchmarks label 29% of the studied documents relevant, against 60% for humans (vendor-reported).
+- **Fix: judge everything, on one scale.** Tournament for order, shared rubric for the scale, IRT to combine them.
+- **Validation is against blind human grades,** not against the old qrels.
+- **Margins matter.** The blog reports that differences below about 0.02 RCP-nDCG are no better than a coin toss for predicting the human winner.
+</KeyPoints>
+
+## Results
+
+**Paper-reported** (abstract): calibration raises the correlation between a query's mean score and its mean human grade from 0.538 to 0.795. The calibrated probabilities rank a useful document above a non-useful one with AUC 0.910, against 0.651 for the benchmark labels. When human grades prefer one of two rerankers and exactly one metric agrees, it is RCP-nDCG in 72.4% of 185 comparisons (chance about 53%). On TREC-DL it agrees with NIST assessors on every significantly separated pair, and on NanoBEIR it separates 1.9× as many reranker pairs as nDCG. **Vendor-reported** (blog): 46 annotators with at least a BSc in the field graded top-5 results on NanoBEIR, BRIGHT and ViDoRe v3, giving 289 decided contests over 273 queries. Where the two metrics picked different winners, reviewers sided with RCP-nDCG 70% of the time. Overall it matched reviewers 77% of the time against 52% for nDCG, in a pool that over-samples disagreements; where the two agree, both match 87%. Most of the gain (19 points) comes from crediting documents the answer key missed. Pairs of reviewers agreed exactly on a 0–4 grade only 42% of the time, so the human reference is itself noisy. Kenneth Enevoldsen, MTEB's primary maintainer, is quoted in the blog: "We’re excited to bring RCP-nDCG into MTEB." Note that the metric's authors and the models it was used to optimise are both Cohere's.
+
+## Connections
+
+- [MTEB & MMTEB](/learning-stack/ir/eval/mteb-mmteb/): the benchmark that may adopt it, and whose retrieval tasks use inherited sparse labels.
+- [BRIGHT](/learning-stack/ir/eval/bright/): one of the three human-study benchmarks; BRIGHT-Pro attacks the same narrow-gold problem with expert re-annotation instead.
+- [UMBRELA](/learning-stack/evals/methods/umbrela/) and [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/): the simpler approach of asking an LLM for one grade, which RCP calibrates.
+- [Rubric evaluation](/learning-stack/evals/methods/rubric-evaluation/): rubrics as a shared yardstick, here used as IRT anchor items.
+- [Reward hacking](/learning-stack/agents/safety/reward-hacking/): what can go wrong when models are optimised against a learned judge.

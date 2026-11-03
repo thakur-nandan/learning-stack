@@ -1,0 +1,203 @@
+---
+title: 'Scaling Long-Horizon LLM Agent via Context-Folding'
+description: 'Two agent-controlled ways to keep a long search trajectory small: Context-Folding (branch into a sub-task, return a short message, trained with FoldGRPO) and AgentFold (a fold directive at every step that condenses or consolidates earlier summaries, trained with SFT).'
+sidebar:
+  label: Context-Folding & AgentFold
+  order: 50
+paper:
+  kind: paper
+  authors: Weiwei Sun, Miao Lu, Zhan Ling, … Jiecao Chen
+  year: 2025
+  arxiv: '2510.11967'
+  links:
+    paper: https://arxiv.org/abs/2510.11967
+    site: https://context-folding.github.io/
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo]
+  tags: [context-management, context-folding, search-agents, grpo, process-rewards, long-horizon]
+  minutes: 40
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'FoldGRPO computes each token''s advantage as clip(R + Q, 0, 1) minus the group mean of R, divided by the group standard deviation of R, with binary outcome reward R. In a group of 8 rollouts, 4 are correct. Compute the advantage of (a) an ordinary token in a correct rollout, (b) a main-thread token in a correct rollout after the main thread passed 50% of the context limit, (c) a token in an out-of-scope branch of a correct rollout, (d) a failed-tool-call token in an incorrect rollout, and (e) an ordinary token in an incorrect rollout. What does the result say about when the process penalties actually change the gradient?'
+    covers:
+      - 'Group mean of R is 0.5 and the standard deviation is 0.5, so the advantage is (clip(R + Q, 0, 1) − 0.5) / 0.5.'
+      - '(a) clip(1) = 1, advantage +1. (b) clip(1 − 1) = 0, advantage −1. (c) clip(1 − 0.2) = 0.8, advantage +0.6.'
+      - '(d) clip(0 − 1, 0, 1) = 0, advantage −1. (e) clip(0) = 0, advantage −1, the same as (d).'
+      - 'Because of the clip at 0, penalties have no extra effect in failed rollouts; they only lower the credit of tokens inside successful rollouts.'
+      - 'So FoldGRPO shapes how a correct answer was reached (keep the main thread short, stay on scope, avoid failed calls) rather than punishing failures harder.'
+  - type: mechanism
+    q: 'Explain what happens to the context and to the KV cache when a Context-Folding agent calls branch and then return, and why the paper adds an unfolded-token penalty and an out-of-scope penalty instead of training with the outcome reward alone.'
+    covers:
+      - 'branch(description, prompt) starts a sub-trajectory for one sub-task in the same context; branches cannot be nested.'
+      - 'return(message) folds the branch: its intermediate steps are removed and only the short message is added to the main thread.'
+      - 'At inference the KV cache is rolled back to the branch point, so the prefix is reused and nothing is recomputed.'
+      - 'With outcome reward only, the agent tended to do token-heavy work in the main thread (filling the context) and to drift or not return from branches.'
+      - 'The unfolded-token penalty (−1 once the main thread exceeds half the limit, except branch-creating turns) pushes heavy work into branches; the out-of-scope penalty (−0.2, judged by GPT-5-nano from the branch prompt and returned message) keeps branches on their sub-task.'
+  - type: ablation
+    q: 'Table 2 of the Context-Folding paper compares the untrained folding agent, the same agent trained with plain GRPO, and with FoldGRPO, on Finish rate, main-thread length, Scope accuracy and number of branches. Read the BrowseComp-Plus row values and explain what plain GRPO learned that FoldGRPO prevents. Which of these statistics are measured by an LLM judge rather than directly?'
+    covers:
+      - 'Untrained: Finish 0.806, main length 12,195, Scope 0.774, 3.51 branches. GRPO: 0.738, 22,285, 0.762, 3.88. FoldGRPO: 0.935, 7,752, 0.895, 4.98.'
+      - 'Plain GRPO raises accuracy but nearly doubles the main-thread length and lowers the finish rate: it learned to do more work without folding it, so more runs hit the context limit.'
+      - 'FoldGRPO shortens the main thread, raises the finish rate and creates more, better-scoped branches.'
+      - 'Scope accuracy depends on the GPT-5-nano judge that also produces the training penalty, so it is not an independent measurement.'
+      - 'The accuracy difference between GRPO and FoldGRPO is 0.567 vs 0.620 on BrowseComp-Plus, a 5.3-point gain, although the text says +7.7%.'
+  - type: critique
+    q: 'AgentFold argues that summarizing the full history at every step loses information: if each re-summary drops a given detail with probability 0.01, the detail survives 100 steps with probability about 0.366 and 500 steps with about 0.0066. Check the arithmetic, then critique the argument and the paper''s evidence: what does AgentFold''s own design still risk, and which parts of its headline comparison are not controlled?'
+    covers:
+      - '0.99 to the power 100 is about 0.366 and to the power 500 is about 0.0066; the argument assumes independent, equal loss at every rewrite.'
+      - 'AgentFold reduces repeated rewriting of the same detail, because granular blocks stay untouched until a deep consolidation covers them; but a single wrong consolidation can still erase a clue for good, and there is no raw log to re-read.'
+      - 'The policy is trained only by SFT on trajectories filtered by format and error checks; there is no reward for folding well, and RL is left for future work.'
+      - 'Several baselines in Table 1 are taken from papers or leaderboards, so tools, budgets and judges are not matched; BrowseComp scores of different systems are not a controlled comparison.'
+      - 'Over 20% of BrowseComp tasks hit the 100-turn limit, so the reported score also depends on the turn cap.'
+  - type: design
+    q: 'You want to compare ReSum, Context-Folding and AgentFold fairly on BrowseComp-Plus. Design the experiment: what must be held fixed, what to measure besides accuracy, and how to tell whether a wrong answer came from retrieval or from folding.'
+    covers:
+      - 'Hold fixed: the same base model, retriever and corpus, the same search and open_page tools, the same turn or tool-call budget, the same judge, and the same evaluation questions (not the 150-question split for one and the full set for others).'
+      - 'Train each with comparable data and compute, or report all three both untrained and trained, since Context-Folding uses RL and AgentFold uses SFT.'
+      - 'Measure: accuracy, total and peak context tokens, number of tool calls, finish rate within budget, and evidence recall from the BrowseComp-Plus relevance labels.'
+      - 'Attribution: if a gold document was opened but its key fact is missing from every summary, block or returned message at answer time, the error is a folding loss; if no gold document was ever retrieved, it is a retrieval failure.'
+      - 'Report per-question paired differences with confidence intervals, because the evaluation sets are small.'
+  - type: connect
+    q: 'Context-Folding''s branch and return look like a parent agent calling a sub-agent, and the paper says so. Compare it with a multi-agent orchestrator and with a recursive language model that calls itself on parts of a long input. What is shared, what is different, and what does each give up?'
+    covers:
+      - 'Shared: work happens in a separate context and only a short result comes back, which keeps the caller''s context small.'
+      - 'Context-Folding: one policy, sub-tasks created on the fly, a shared context prefix (so the KV cache can be reused), and branch and main thread take turns instead of running in parallel.'
+      - 'Multi-agent orchestrators usually have predefined sub-agent roles, separate contexts and can run in parallel, at the cost of no shared cache and more coordination.'
+      - 'Recursive language models put the long input in an environment and let the model call itself on chunks, so the recursion is over the input; Context-Folding''s branches are over sub-tasks in the trajectory.'
+      - 'All three lose whatever the returned message or result leaves out; none keeps a retrievable log by default.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Two papers from October 2025 use the word "fold" for two different methods. In **Context-Folding** (ByteDance Seed, CMU, Stanford), the agent opens a **branch** for a sub-task, does the token-heavy work there, and **returns** a short message; the branch is then removed from the context. It is trained with RL (**FoldGRPO**) that adds token-level penalties to the outcome reward. In **AgentFold** (Tongyi Lab; [arXiv 2510.24699](https://arxiv.org/abs/2510.24699)), the context is a list of summary blocks plus the latest step, and at **every step** the agent writes a fold directive that either condenses the latest step or merges a range of earlier blocks into one. It is trained only with supervised fine-tuning. Keep them separate: they differ in what is folded, when, and how the policy is trained.
+
+**Why it matters now.** [ReSum](/learning-stack/agents/memory/resum/) compresses the whole history when a system rule fires. Both folding methods hand that decision to the agent and make compression **local**: a finished sub-task or a range of steps, not everything. For an IR reader, this is still **within-trajectory working context**. The returned messages and summary blocks are written by the policy and are not an index; the retrieved documents themselves are gone once folded.
+
+<Diagram name="context-folding" caption="Original sketch. Left: Context-Folding replaces a finished branch with its return message. Right: AgentFold's fold directive either appends a block for the latest step or merges a range of blocks." />
+
+## Key idea
+
+### Context-Folding: branch and return (arXiv 2510.11967)
+
+**Problem.** A ReAct agent appends every action and observation, so long tasks hit the context limit. Summary agents rewrite the history at arbitrary points.
+
+**Mechanism.** Two extra tools.
+- `branch(description, prompt)` starts a sub-trajectory for a sub-task. Branches cannot be nested.
+- `return(message)` ends it. The steps inside the branch are **folded**: removed from the context, with only the message appended to the main thread.
+
+At inference the KV cache is **rolled back** to the branch point, so the prefix before the branch is reused as is. The paper uses a plan–execution setup: in the main thread (planning) the agent should avoid token-heavy actions, and it does them in branches (execution). Formally the policy conditions on the folded history $\mathcal{F}(\tau_{1:i-1})$ rather than on the full trajectory:
+
+$$
+p_\theta(\tau \mid q) = \prod_i \pi_\theta\big(a_i \mid q, \mathcal{F}(\tau_{1:i-1})\big).
+$$
+
+**FoldGRPO.** GRPO with token-level process rewards $Q_{i,t} \le 0$ added to the binary outcome reward $R_i$ of rollout $i$, clipped to $[0, 1]$, and normalized by the group's outcome rewards. Tool-observation tokens are masked from the loss.
+
+$$
+\hat{A}_{i,t} = \frac{\operatorname{clip}(R_i + Q_{i,t},\, 0,\, 1) - \operatorname{mean}(\{R_j\}_{j=1}^{G})}{\operatorname{std}(\{R_j\}_{j=1}^{G})}
+$$
+
+- **Unfolded-token penalty.** $Q = -1$ on all main-thread tokens once the main thread exceeds 50% of the working context limit, except the turns that create a branch.
+- **Out-of-scope penalty.** $Q = -0.2$ on all tokens of a branch that GPT-5-nano judges, from the branch prompt and returned message, to have gone beyond its sub-task.
+- **Failure penalty.** $Q = -1$ on tokens of a failed tool-call turn.
+
+The authors added these because with the outcome reward alone the agent did token-heavy work in the main thread and drifted inside branches. Note that with $R_i = 0$ the clip makes every token's value 0, so the penalties only change credit **inside successful rollouts**.
+
+**Worked trace (illustrative).** The question asks for a paper that meets three constraints. Main thread: plan. Branch 1 ("find candidates for constraint A"): eight searches and four page reads, about 30k tokens, returns "candidates X and Y, from pages p1, p2". Branch 2 ("check B and C for X and Y"): returns "Y satisfies both; X fails C". The main thread now holds the plan and two short messages, a few thousand tokens, and answers Y.
+
+### AgentFold: a fold directive at every step (arXiv 2510.24699)
+
+**Context.** At step $t$ the agent sees
+
+$$
+C_t = (Q,\ T,\ S_{t-2},\ I_{t-1}),
+$$
+
+the question $Q$, tool descriptions $T$, an ordered list of **multi-scale state summaries** $S_{t-2}$ (each block $s_{x,y}$ summarizes the contiguous steps $x$ to $y$, and the blocks partition steps 1 to $t-2$), and the full **latest interaction** $I_{t-1}$.
+
+**Response.** Each response has thinking, a **folding directive**, an explanation, and an action (tool call or answer). The directive is a JSON object `{"range": [k, t-1], "summary": σ}`:
+- **Granular condensation** ($k = t-1$): the latest interaction becomes a new block, e.g. "[Compressed Step 5] Found a new candidate…".
+- **Deep consolidation** ($k \lt t-1$): the latest interaction and the blocks covering steps $k$ to $t-2$ are removed and replaced by one coarser block, e.g. after a dead-end sub-investigation.
+
+**Why not summarize everything each step?** The paper's argument: if each full re-summary loses a given detail with probability 1%, it survives 100 steps with probability $0.99^{100} \approx 36.6\%$ and 500 steps with $0.99^{500} \approx 0.66\%$. AgentFold leaves earlier blocks untouched unless a consolidation covers them.
+
+**Training.** A "Fold-Generator" pipeline uses open-source LLMs on the WebSailor question set to produce trajectories in this format; rejection sampling discards steps that break the format and trajectories with too many environment errors. The policy, **AgentFold-30B-A3B**, is Qwen3-30B-A3B-Instruct-2507 trained by **SFT only**. RL is named as the next step. Code: [Alibaba-NLP/DeepResearch](https://github.com/Alibaba-NLP/DeepResearch).
+
+| | ReSum | Context-Folding | AgentFold |
+|---|---|---|---|
+| What is compressed | Whole history | A finished branch | Latest step, or a range of blocks |
+| When | System trigger near the limit | When the agent calls return | Every step |
+| Who decides | Rule | Agent | Agent |
+| Training | ReSum-GRPO | FoldGRPO (RL with process rewards) | SFT only |
+| What did not change | Search tools, binary outcome judge, no raw log kept | | |
+| Evidence | ReSum Tables 1–3 | Tables 1–2 (below) | Table 1 and context analysis (below) |
+
+<KeyPoints>
+- Both methods let the **agent decide** what to compress; ReSum does not.
+- Context-Folding folds along **sub-task boundaries**; AgentFold folds along **step ranges** at any scale.
+- FoldGRPO's penalties reshape credit **only within successful rollouts**, because of the clip at 0.
+- AgentFold has **no reward for folding well**: it is trained by SFT on filtered trajectories.
+- Neither keeps the raw evidence: once folded, a document's details are gone unless they were written into a message or block.
+</KeyPoints>
+
+## Key results
+
+### Context-Folding (arXiv v1, October 2025)
+
+Setup: Seed-OSS-36B-Instruct, trained with VeRL (batch 32, group 8, learning rate 1e-6, no KL, clip 0.2 / 0.28, 50 steps). The folding agent has a 32,768-token context and up to 10 branches (327,680 tokens in theory). BrowseComp-Plus is split into **680 training and 150 evaluation questions** (with Qwen3-Embed-8B as retriever and the official LLM judge), so its numbers are not comparable to the full-set BrowseComp-Plus leaderboard. SWE-Bench Verified uses all 500 instances, with 740 training instances from SWE-Gym and SWE-Rebench.
+
+Table 1, pass@1 (BrowseComp-Plus / SWE-Bench Verified), Seed-OSS-36B unless stated:
+
+| Agent | Context | Base | + GRPO | + FoldGRPO |
+|---|---|---|---|---|
+| ReAct | 32K | 0.286 / 0.436 | 0.446 / 0.480 | – |
+| ReAct | 327K | 0.478 / 0.552 | 0.540 / 0.574 | – |
+| Summary | 32K × 10 | 0.386 / 0.488 | 0.527 / 0.550 | – |
+| Folding | 32K × 10 | 0.420 / 0.492 | 0.567 / 0.564 | **0.620 / 0.580** |
+| GPT-5 ReAct | 327K | 0.793 / 0.718 | – | – |
+
+- RL lifts the folding agent from 0.420 to 0.620 on BrowseComp-Plus and from 0.492 to 0.580 on SWE-Bench Verified.
+- **Discrepancy.** The text says FoldGRPO beats plain GRPO by "+7.7% on BrowseComp"; Table 1 gives 0.567 → 0.620, 5.3 points. The SWE gain (+1.6) matches the table.
+- Table 2 (BrowseComp-Plus; Finish / main-thread length / Scope / branches): untrained 0.806 / 12,195 / 0.774 / 3.51; GRPO 0.738 / 22,285 / 0.762 / 3.88; FoldGRPO 0.935 / 7,752 / 0.895 / 4.98. On SWE-Bench, FoldGRPO cuts the main thread from 47,475 to 8,885 tokens.
+- The trained agent keeps its main thread at about 8K tokens while processing over 100K in total. Gains come with **more** tool calls (BrowseComp-Plus: 12.9 → 19.2 per question).
+- In one case study, 4 branches compress a 107K-token context to 6K.
+
+### AgentFold (arXiv v1, October 2025)
+
+Setup: up to 100 tool calls; longer runs are stopped. Benchmarks with fewer than 200 questions are averaged over 3 runs. Several baseline numbers are taken from their papers or leaderboards, so tools and budgets differ.
+
+| Model | BrowseComp | BrowseComp-ZH | WideSearch-en (Item-F1) | GAIA (text) |
+|---|---|---|---|---|
+| AgentFold-30B-A3B | 36.2 | 47.3 | 62.1 | 67.0 |
+| DeepSeek-V3.1-671B | 30.0 | 49.2 | – | 63.1 |
+| GLM-4.5-355B | 26.4 | 37.5 | – | 66.0 |
+| WebSailor-72B | 12.0 | 30.1 | – | 55.4 |
+| OpenAI o3 | 49.7 | 58.1 | 60.0 | 70.5 |
+| Claude-4-Sonnet | 14.7 | 22.5 | 62.0 | 68.3 |
+
+- **Context size** (200 BrowseComp trajectories): the context grows from about 3.5k to 7k tokens over 100 turns. At turn 100 it is over 84k tokens (92%) smaller than a ReAct context, which the authors estimate saves about 7 GB of memory.
+- Over 20% of tasks reach the 100-turn limit while using only about 7k of a 128k window.
+- **Turn scaling.** With budgets up to 256 turns, AgentFold keeps improving; GLM-4.5 saturates and fails beyond 64. In a 500-turn run the context mostly stays under 20k and is not monotonic, because consolidating dead ends shrinks it.
+
+## Limitations & open questions
+
+- **Different papers, different evidence.** Context-Folding reports a controlled comparison (same base model, data and RL budget) on a 150-question BrowseComp-Plus split. AgentFold reports a leaderboard-style table with mixed sources. Neither compares against the other.
+- **Text vs table.** Context-Folding's "+7.7%" FoldGRPO gain does not match its own Table 1 (5.3 points).
+- **Judge in the loop.** The out-of-scope penalty and the Scope metric both use GPT-5-nano; Scope accuracy is not an independent check.
+- **No reward for folding in AgentFold.** It imitates filtered trajectories; whether RL improves its folding decisions is open.
+- **Irreversible loss in both.** A wrong return message or deep consolidation removes evidence for good. Keeping document ids in messages and blocks, plus a tool to re-open them, is an obvious untested fix.
+- **Interleaved, not parallel.** Context-Folding's branches run one at a time; a parallel-branching variant scored 0.6133 on BrowseComp-Plus, similar to the single-branch agent, while reading more pages (about 110 vs 80). Whether parallel branches help is left open.
+
+## Connections
+
+- [ReSum](/learning-stack/agents/memory/resum/): rule-triggered global summaries; the baseline both folding methods improve on.
+- [MemGPT](/learning-stack/agents/memory/memgpt/): the agent manages its own context through tools, but keeps a searchable raw store.
+- [Recursive Language Models](/learning-stack/agents/paradigms/recursive-language-models/): recursion over the input rather than over sub-tasks.
+- [ReAct](/learning-stack/agents/fundamentals/react/): the append-everything loop that both methods modify.
+- [WebSailor](/learning-stack/agents/rl-agents/websailor/) and [Tongyi DeepResearch](/learning-stack/agents/deep-research/tongyi-deepresearch/): AgentFold's training questions and its lab's agent family.
+- [GRPO (DeepSeekMath)](/learning-stack/rl/reasoning/deepseekmath-grpo/): the base of FoldGRPO.
+- [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/), [BrowseComp](/learning-stack/evals/benchmarks/browsecomp/), [WideSearch](/learning-stack/evals/benchmarks/widesearch/), [GAIA](/learning-stack/evals/benchmarks/gaia/): the evaluation tasks.

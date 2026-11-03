@@ -1,0 +1,109 @@
+---
+title: 'Late Chunking: contextual chunk embeddings with long-context encoders'
+description: Encode the whole document once, then pool token vectors per chunk, so every chunk embedding has seen the full document.
+sidebar:
+  order: 20
+paper:
+  kind: paper
+  authors: Michael Günther, Isabelle Mohr, Daniel James Williams, Bo Wang, Han Xiao
+  year: 2024
+  venue: arXiv (Jina AI)
+  arxiv: '2409.04701'
+  links:
+    paper: https://arxiv.org/abs/2409.04701
+    code: https://github.com/jina-ai/late-chunking
+    blog: https://jina.ai/news/late-chunking-in-long-context-embedding-models/
+  track: ir
+  tier: core
+  era: fundamental
+  prereqs: []
+  tags: [contextual-embeddings, chunking, long-context, pooling]
+  minutes: 25
+  rubric: { F: 2, S: 2, L: 1, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Table 4 of the paper embeds five chunks of a fictional ACME filing against the query "What is ACME Corp''s revenue growth for Q2 2023?". The relevant chunk ("It highlighted a 3% revenue growth…") scores 0.6343 with naive chunking and 0.8516 with late chunking. The other four chunks score 0.8505, 0.6169, 0.5191, 0.6007 naive and 0.8305, 0.8424, 0.7997, 0.8022 late. For each method give the rank of the relevant chunk, its margin over the best other chunk, and the range of the five scores. What does the range tell you?'
+    covers:
+      - 'Naive: the relevant chunk ranks 2nd, behind the first chunk that names ACME (0.8505); margin ≈ −0.216; range ≈ 0.8505 − 0.5191 ≈ 0.33.'
+      - 'Late: it ranks 1st; margin ≈ 0.8516 − 0.8424 ≈ 0.009; range ≈ 0.8516 − 0.7997 ≈ 0.05.'
+      - 'Late chunking lifts every chunk towards the document''s topic. The relevant chunk wins, but the within-document spread shrinks about 6×.'
+      - 'That compression is the collapse risk: with more chunks or noisy context the tiny margin can flip. It motivates training with same-document negatives (InSeNT).'
+      - 'Caveat: one hand-built example and one model, so it shows the mechanism, not an effect size.'
+  - type: mechanism
+    q: 'Explain exactly why mean-pooling a span of token states after a full-document forward pass gives a context-aware chunk vector, while pooling the same span after encoding the chunk alone does not. Then state what limits how far context reaches, both in plain late chunking and in long late chunking with macro-windows of l_max tokens and overlap ω.'
+    covers:
+      - 'After one bidirectional self-attention layer every token state depends on every input token; after L layers, "Its" or "the city" carries features of "Berlin" from the first sentence. Pooling over the span averages these contextualised states.'
+      - 'Naive chunking restricts the input to the chunk, so the same operations never see the antecedent.'
+      - 'Hard limit: the encoder window (8,192 tokens for jina-embeddings-v2-small). In long late chunking a token sees only its macro-window plus the ω overlap tokens; anything further is lost.'
+      - 'Soft limits: position schemes that penalise distance shrink the effective context; mean pooling mixes chunk-specific and document-wide features; and a model trained to pool whole sequences never learned to make span means discriminative.'
+      - 'Detail from the paper: prefix tokens ([CLS], instructions) are pooled into the first chunk and appended tokens into the last.'
+  - type: ablation
+    q: 'In the chunk-size study (§4.2) late chunking beats naive chunking for small chunks, but naive chunking wins on some reading-comprehension tasks with large chunks, and late chunking does not help on Needle-8192 and Passkey-8192. ConTEB later reports untrained late chunking losing about 21 nDCG@10 on Covid-QA. Explain the common cause, and predict the effect on a legal corpus whose clauses are self-contained.'
+    covers:
+      - 'Late chunking helps only when the rest of the document carries information the chunk needs. Needle and Passkey hide short facts in unrelated filler, so the context is pure noise.'
+      - 'Large chunks are already more self-contained, so the value of context falls while dilution from document-wide features remains.'
+      - 'Covid-QA queries match chunks on technical terms; document context blurs those exact features. InSeNT training recovered about 16 points.'
+      - 'Self-contained clauses: expect little gain and possibly a loss, worst for short queries that hit one distinctive term in one clause. Look at per-query wins and losses, not only the mean.'
+  - type: critique
+    q: 'The BEIR evaluation (Table 2) ranks chunks, keeps each document''s highest-ranked chunk, and scores documents with nDCG@10 on SciFact, NFCorpus, FiQA and TREC-COVID; average gains are 1.5–1.9 points. What does this protocol actually measure, and why might it both understate and overstate the value of late chunking for RAG?'
+    covers:
+      - 'It measures document retrieval with max-over-chunks scoring, not whether the right chunk is found. A wrong chunk from the right document gets full credit.'
+      - 'Understates: these corpora have short documents with few chunks, so there is little cross-chunk context to use, and few queries depend on it.'
+      - 'Overstates for RAG: late chunking lifts all chunks of a relevant document, which helps document ranking even when the chunk handed to the reader is not the answer-bearing one.'
+      - 'Fix: chunk-level labels with context-dependent queries (ConTEB, Q2D-Chunk), with chunk-level and document-level metrics reported side by side.'
+  - type: design
+    q: 'Design an evaluation that separates "document context helps" from "chunk-boundary and position artifacts" in late chunking. You have a long-context encoder, a corpus with chunk-level relevance labels, and a fixed compute budget.'
+    covers:
+      - 'Counterfactual context: late-chunk each chunk inside (i) its real document, (ii) a random other document of the same length, (iii) its own document with chunks shuffled. (ii) keeps length and position effects but removes useful context.'
+      - 'Attention-mask control: one forward pass over the whole document with attention restricted to each chunk''s own tokens. Same positions and pooling as late chunking, no cross-chunk information.'
+      - 'Boundary sensitivity: hold the answer span fixed and vary chunk size, offset and whether the answer is split. A real context effect should be stable; artifacts should follow the boundaries.'
+      - 'Split queries by whether the target chunk is self-contained (human or LLM label). A real context effect should concentrate on chunks that are not.'
+      - 'Report paired per-query differences with confidence intervals at chunk and document level.'
+  - type: connect
+    q: 'Late chunking is often placed between single-vector retrieval and ColBERT. Yet ConTEB found that applying late chunking to an untrained ColBERT model (keeping all token vectors per chunk) changed nDCG@10 by about −0.3. Explain why storing contextual token vectors does not automatically give the benefit, and when late-chunked pooling reduces to a single document vector or to token-level vectors.'
+    covers:
+      - 'ColBERT scores with MaxSim over single tokens and was trained so token features are local and matchable. Whatever document context sits in those states is not what MaxSim rewards.'
+      - 'Mean pooling forces a chunk vector to summarise its span, so document-wide features in the token states do enter the score. That is why late chunking helps single-vector models without training.'
+      - 'Limits: one chunk per document gives the usual single-vector embedder; one-token chunks give contextual token vectors scored by one query vector, a degenerate MaxSim.'
+      - 'Training fixes the ColBERT case: ModernColBERT with InSeNT gained about 11.5 nDCG@10 over ModernColBERT with late chunking.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Instead of chunking text and then embedding each piece, embed the whole document's tokens in one long-context forward pass and *then* mean-pool the token vectors inside each chunk's span. Each chunk vector is now conditioned on the rest of the document, at no extra training cost.
+
+**Why it matters now.** Late chunking is the architectural default for contextual chunk embeddings. Later work keeps its pooling and adds training objectives on top:
+- [InSeNT](/learning-stack/ir/contextual/conteb-insent/) adds same-document negatives;
+- Perplexity's [pplx-embed-v2-context](/learning-stack/ir/contextual/beyond-gold-chunk/) distils chunk-level relevance and says outright that it builds on late chunking.
+
+<Diagram name="contextual-embeddings" caption="Panel C is late chunking: one forward pass, then pooling per chunk span." />
+
+<KeyPoints>
+- **Same tokens, one contextual pass, different cost.** Naive: chunk → encode → pool. Late: encode → chunk → pool. Feed-forward work per token is similar, but full attention over a document of $L$ tokens costs about $L^2$, versus $m(L/m)^2 = L^2/m$ for $m$ separate chunks. Activation memory, padding and batching also change.
+- **Training-free** with any long-context encoder that uses mean pooling (the paper uses Jina's long-context models). A dedicated fine-tuning approach is proposed on top.
+- **Long documents:** split them into large overlapping macro-windows and late-chunk within each.
+- **The ColBERT connection:** keeping one vector per token is late interaction; pooling per chunk sits between single-vector and multi-vector retrieval.
+</KeyPoints>
+
+## Results: small but consistent gains
+
+Table 2 of the paper chunks four BEIR datasets (SciFact, NFCorpus, FiQA, TREC-COVID) and evaluates three training-free encoders (jina-embeddings-v2-small, jina-embeddings-v3, nomic-embed-text-v1). Scores are nDCG@10, averaged over the 12 model–dataset pairs; chunks do not overlap.
+
+| Chunk boundaries | Naive chunking | Late chunking | Absolute gain |
+|---|---|---|---|
+| Fixed size, 256 tokens | 52.2 | 54.0 | +1.8 |
+| Sentences, 5 per chunk | 52.4 | 54.3 | +1.9 |
+| Semantic sentence boundaries | 52.4 | 53.8 | +1.5 |
+
+The averages hide a wide spread. The largest single gain is jina-embeddings-v2-small on NFCorpus with fixed-size chunks (23.5 → 30.0); some cells barely move (nomic-embed-text-v1 on SciFact, 70.7 → 70.6). There are no variance estimates, and these BEIR documents are short, so they test a mild version of the context problem; [ConTEB](/learning-stack/ir/contextual/conteb-insent/) was built to test a harder one.
+
+## Limitations and open questions
+- Context is limited to the encoder window, and mean pooling dilutes it.
+- A model that was never trained to *use* document context may not exploit it well. This is the gap InSeNT and relevance distillation fill.
+- Chunk boundaries can still split a fact. Late chunking reduces, but does not remove, sensitivity to the chunking strategy.
+
+## Connections
+- **Before:** ColBERT (token-level vectors), long-context embedders (Nomic Embed, jina-embeddings).
+- **After:** [ConTEB / InSeNT](/learning-stack/ir/contextual/conteb-insent/), [SitEmb](/learning-stack/ir/contextual/sitemb/), [Beyond the Gold Chunk](/learning-stack/ir/contextual/beyond-gold-chunk/), and voyage-context-3/4 (commercial).
+- **Alternative:** [Contextual Retrieval](/learning-stack/ir/contextual/contextual-retrieval/) puts the context into the text instead.

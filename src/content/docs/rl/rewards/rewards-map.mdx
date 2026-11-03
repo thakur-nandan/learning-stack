@@ -1,0 +1,163 @@
+---
+title: 'Rewards map: verifiers, reward models, generative judges and rubrics'
+description: Where the reward number in LLM reinforcement learning comes from, how outcome and process rewards differ, and how to validate a judge before you train a policy against it.
+sidebar:
+  label: Rewards map
+  order: 5
+questions:
+  - type: derive
+    q: 'Use the worked example''s rubric (weights 1.0, 1.0, 0.7, 0.3, 0.9). Score (a) a clean solution that divides 200 km by 2 h with no detour, and (b) a bare answer "100 km/h" with no working. Compare both with the flawed four-step trace (0.59) and with the rule verifier. What does the ordering tell you about which behaviour each reward trains, and how would you change the rubric?'
+    covers:
+      - '(a) Every item is satisfied, so the score is 3.9 / 3.9 = 1.0.'
+      - '(b) It fails only the Essential "uses total distance over total time" item. It passes "no incorrect claim" and "avoids averaging the speeds" vacuously, because it makes no claims at all. The score is (1 + 0.7 + 0.3 + 0.9) / 3.9 = 2.9 / 3.9 ≈ 0.74.'
+      - 'Ordering: clean 1.0 > bare 0.74 > flawed trace 0.59. The rule verifier gives all three a reward of 1, so it cannot separate them.'
+      - 'Under RL, the rubric pushes away from wrong working but also rewards showing less work. Negatively phrased items ("avoids X", "no incorrect claim") are passed for free by short answers.'
+      - 'Fixes: gate pitfall and no-error items on the answer actually doing the relevant step (an evidence requirement), or make "shows working" Essential. Then check that the change does not just move the incentive somewhere else, for example by re-scoring a sample of policy outputs.'
+  - type: mechanism
+    q: 'A Bradley–Terry reward model is trained only on score differences between a chosen and a rejected answer. What does that imply about the offset and scale of its raw scores across prompts? Why are PPO with a baseline and GRPO largely unaffected? What goes wrong when you add the BT score to a 0/1 verifier reward with a fixed weight?'
+    covers:
+      - 'The loss depends only on r(x, y⁺) − r(x, y⁻). Adding any per-prompt constant c(x) leaves it unchanged, so raw scores are identified only up to a per-prompt offset. The scale is set only loosely, by the sigmoid and by training dynamics.'
+      - 'The policy gradient uses advantages. A per-prompt baseline (the PPO critic, or the GRPO group mean) subtracts c(x), and GRPO''s per-group standard deviation also removes per-prompt scale.'
+      - 'In a sum w·r_BT + r_verifier, the BT term''s offset and scale vary by prompt. The effective weight of the verifier therefore changes from prompt to prompt and over training as the RM drifts.'
+      - 'Fixes: normalise each component within the group before mixing, use the BT score only as a tie-breaker inside verifier-equal groups, or convert it to a preference probability against a reference answer, σ(r(y) − r(y_ref)).'
+  - type: design
+    q: 'You want to train an RL search agent whose reward is an UMBRELA-style LLM relevance judge on the passages it cites. UMBRELA''s validation reports Cohen''s κ of about 0.31–0.37 with NIST assessors but Kendall τ of 0.87–0.94 on system rankings. Is that evidence enough to use the judge as a reward? Design the extra validation you would run before and during training.'
+    covers:
+      - 'No, not on its own. τ on fixed TREC runs shows that label errors average out when ranking systems. An RL policy is optimised against the judge and will move towards passages and answer shapes where the judge''s per-item errors are favourable (false positives).'
+      - 'Before training: measure per-grade confusion against human labels on passages that the current policy actually retrieves and cites, not only on TREC pools. Pay particular attention to the false-positive rate for label 0 judged as 2 or 3.'
+      - 'Robustness checks: position and order effects when several passages are judged together, sensitivity to passage length, and injected instructions inside passages (a retrieval corpus is attacker-controlled text).'
+      - 'During training: a proxy-vs-gold audit. Every N steps, have humans or a stronger, different judge label a fixed-size sample of cited passages. Plot proxy reward against gold agreement as the KL from the initial policy grows, and stop or re-anchor when they diverge.'
+      - 'Mitigations: binarise the reward (agreement is higher binarised), combine it with an outcome check such as answer correctness, and ensemble judges from different model families.'
+  - type: critique
+    q: '"Process rewards are strictly better than outcome rewards because they give denser credit assignment." Critique this claim using what Uesato et al. and Lightman et al. actually measured, and name an experiment that could falsify the stronger version.'
+    covers:
+      - 'Uesato et al. (GSM8K, RL by expert iteration): final-answer error was about the same with an ORM or a PRM in the RL loop (12.7 vs 12.9). Only trace error needed process-level signal, and the outcome-trained ORM already approximated process labels.'
+      - 'Lightman et al. (MATH): the PRM beat the ORM for best-of-N reranking with a fixed generator (78.2 vs 72.4 at N = 1860). That is selection, not RL, and it used about 800K human step labels.'
+      - 'Costs and risks: step labels are expensive and ambiguous after the first error, and dense learned rewards can be hacked (uPRM reports a supervised PRM collapsing during RL).'
+      - 'Falsifier: at matched labelling cost and matched compute, train the same policy with a verifier, an ORM and a PRM. Measure final accuracy, trace error and gold-vs-proxy divergence. If the PRM does not win on final accuracy, the strong claim fails.'
+  - type: connect
+    q: 'Map rubric-based rewards (RaR) onto TREC RAG nugget evaluation. What corresponds to nuggets, to vital vs okay, and to nugget support? Which part of nugget evaluation is missing from a plain rubric reward, and why does that gap matter more for RL than for evaluation?'
+    covers:
+      - 'Rubric items correspond to nuggets: atomic facts or properties a good answer should contain. Essential vs Important/Optional weights correspond to vital vs okay nugget importance.'
+      - 'The per-item binary check c_j corresponds to nugget assignment (is the nugget supported by the answer?). The weighted average corresponds to a weighted nugget-recall score.'
+      - 'Missing piece: nugget evaluation in a RAG setting also asks whether claims are supported by cited documents. A plain rubric checks that the answer says the right thing, not that it is grounded.'
+      - 'In evaluation, an ungrounded but correct answer is a measurement error. In RL it becomes a strategy: the policy learns to state the rubric facts from parametric memory and skip retrieval. Add support or citation items, or a separate support check, to the reward.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Every RL method on this site (PPO, GRPO, DPO) assumes a reward. For language models that reward comes from one of four sources: a **rule verifier**, a **scalar Bradley–Terry reward model**, a **generative LLM judge**, or a **rubric judge**. Each can score the whole answer (**outcome**) or every step (**process**). The four fail in different ways, and an RL policy will find those failures. Validating the reward is therefore part of the method.
+
+**Why it matters now.** If you have built qrels with an LLM assessor, you already know half of this. An UMBRELA-style relevance judge and an LLM-judge reward use the same machinery: a prompt, a grade scale, and a model whose labels stand in for humans. What differs is what happens next. A TREC run is fixed when it is judged. An RL policy is updated to raise the judge's score, so it actively searches for the judge's mistakes. RLVR on maths uses verifiers. Open-ended tasks (medical advice, reports, deep research) use rubrics and judges. Search-agent RL usually mixes the two.
+
+<Diagram name="rewards-map" caption="Original sketch. The same policy sample can be scored by four kinds of reward source. Whichever you pick, the policy is then optimised against its errors. That is why the validation box sits under the whole loop." />
+
+## The four reward sources
+
+| | Rule verifier | Scalar RM (Bradley–Terry) | Generative judge | Rubric judge |
+|---|---|---|---|---|
+| **Reads** | final answer, unit tests, format | prompt x and answer y | (x, y), a pair (x, y₁, y₂), or (x, y, reference) | (x, y) plus a rubric of k items |
+| **Outputs** | 0 or 1 | one real number, defined only up to a per-prompt offset | reasoning text, then a verdict or score | per-item checks, aggregated |
+| **Needs** | gold answers or tests | preference pairs (human or AI) | a capable LLM; optionally fine-tuning on preferences | a rubric writer (human or LLM) and a judge |
+| **Cost per call** | almost free | one forward pass | one generation (more with voting) | one generation, or k checks |
+| **Typical failure** | rejects correct answers in odd formats; accepts some hacks | length and style shortcuts; over-optimisation | position and verbosity bias; prompt injection; self-preference | missing criteria; "avoids X" items passed for free; judge noise |
+
+**Bradley–Terry (BT) reward models** are trained on preference pairs with $P(y^+ \succ y^- \mid x) = \sigma\big(r(x,y^+) - r(x,y^-)\big)$. The loss only ever sees differences, so adding a constant $c(x)$ to every score for a prompt changes nothing. Raw scores are not comparable across prompts. RL copes because advantages subtract a baseline: the PPO critic, or the GRPO group mean. The [reward-modeling hub](/learning-stack/rl/rlhf/reward-modeling/) builds this from scratch.
+
+**Generative judges** write reasoning and then a verdict, either pointwise (a 1–10 score), pairwise (A or B), or against a reference answer. They can be prompted, like [LLM-as-a-judge](/learning-stack/evals/methods/llm-as-judge/), or trained on preferences, like [GenRM](/learning-stack/rl/rewards/generative-reward-models/). A useful identity from the GenRM paper: under BT, $r(x,y) - r(x,y_\text{ref}) = \operatorname{logit} P(y \succ y_\text{ref} \mid x)$. So a judge's preference probability against a reference answer can serve directly as a reward.
+
+**Rubric judges** score $k$ items $(w_j, c_j)$, where each check $c_j$ is 0 or 1, and return $r = \sum_j w_j c_j / \sum_j w_j$. A rule verifier is the special case $k = 1$. See [Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/).
+
+## Outcome vs process
+
+| | Outcome reward (verifier or ORM) | Process reward (PRM) |
+|---|---|---|
+| **Scores** | the whole answer | each reasoning step |
+| **Labels needed** | final-answer correctness: cheap and automatic for maths | per-step labels: humans (PRM800K has about 800K) or a model |
+| **Credit assignment** | every token shares one reward | blame is localised to the first bad step |
+| **Blind spot** | right answer reached through wrong reasoning ("trace error") | step labels after the first error are ambiguous; dense learned rewards can be hacked |
+| **Evidence** | Uesato et al.: about as good as a PRM for final-answer error in RL | Lightman et al.: better than an ORM for best-of-N selection |
+
+One terminology trap: Uesato's "ORM" is a *learned model* trained on outcome labels and applied at every step. It predicts the probability that the final answer will be correct given the prefix, so it behaves like a value function. It is not a rule verifier. [Outcome vs process](/learning-stack/rl/rewards/outcome-vs-process/) and [Let's Verify Step by Step](/learning-stack/rl/rewards/lets-verify-step-by-step/) work through both.
+
+## Worked example: one trajectory, six rewards
+
+*Problem.* A train covers 120 km in 1.5 h, then 80 km in 0.5 h. What is its average speed? (Correct: 100 km/h.)
+
+*Policy output.*
+1. Total distance is 120 + 80 = 200 km.
+2. The leg speeds are 80 km/h and 160 km/h.
+3. The average speed is (80 + 160) / 2 = 120 km/h. ← wrong method
+4. Total time is 2 h, so the average speed is 200 / 2 = 100 km/h. **Final: 100 km/h.**
+
+The final answer is right, but step 3 is a false claim that the trace never retracts. Uesato et al. call this a **trace error**. The learned-model numbers below are illustrative, chosen to show typical behaviour. They are not outputs of a specific model.
+
+| Reward source | What it uses | Reward |
+|---|---|---|
+| Rule verifier | "100 km/h" matches the gold answer | **1** |
+| Outcome RM (Uesato-style ORM) | P(final answer correct) | **0.85** |
+| Process RM, product of steps (Lightman) | P(step correct) = 0.97, 0.95, 0.10, 0.90 | 0.97 × 0.95 × 0.10 × 0.90 ≈ **0.083** |
+| Process RM, minimum step | same | **0.10** |
+| BT RM against a clean reference | r(y) = 0.4, r(y_ref) = 1.2 | preference probability, σ(0.4 − 1.2) = σ(−0.8) ≈ **0.31** |
+| Rubric judge (RaR category weights) | five items, below | 2.3 / 3.9 ≈ **0.59** |
+
+The rubric uses RaR's category weights:
+- Essential (1.0): final answer 100 km/h. ✓
+- Essential (1.0): divides total distance by total time. ✓ (step 4)
+- Important (0.7): makes no incorrect intermediate claim. ✗
+- Optional (0.3): states units. ✓
+- Pitfall (0.9): avoids averaging the two leg speeds. ✗
+
+That gives (1 + 1 + 0 + 0.3 + 0) / (1 + 1 + 0.7 + 0.3 + 0.9) = 2.3 / 3.9.
+
+The BT row is a preference probability, not a raw reward. The raw BT reward is 0.4 and its reference-relative gap is −0.8. Using the probability as a bounded reward is another design choice, not the same numerical reward. This is also why the six numbers cannot simply be mixed: they live on different scales.
+
+Each signal teaches something different. Under the verifier, this trace earns exactly what a clean solution earns, so RL has no reason to drop step 3. The process RM punishes step 3 hard. The rubric punishes it partly, but question 1 shows that a bare "100 km/h" with no working would score *higher* than this trace. The reward you pick decides the behaviour you get.
+
+<KeyPoints>
+- **Four sources, four failure profiles.** Verifiers are precise but narrow. BT RMs are cheap but only relative and easy to over-optimise. Generative judges are flexible but biased and injectable. Rubrics make criteria explicit but are only as complete as the rubric.
+- **Outcome vs process is a separate axis.** It is about granularity and labelling cost, not about which model family scores.
+- **BT scores are relative.** Normalise within a group before you mix them with other rewards.
+- **A judge that ranks systems well is not automatically a safe reward.** Ranking correlation on fixed runs averages away exactly the per-item errors that RL exploits.
+- **The worked example shows the trade-off.** The same trace gets 1, 0.85, 0.59, 0.31, 0.10 or 0.08 depending on the source.
+</KeyPoints>
+
+## Validating a judge before you train on it
+
+IR evaluation has a mature playbook for LLM assessors. Most of it carries over:
+
+| IR relevance assessment | Reward judge for RL |
+|---|---|
+| NIST assessor qrels | gold labels: human preferences, or verified answers |
+| LLM assessor (UMBRELA, reproducing Thomas et al.) | LLM judge or generative RM |
+| Cohen's κ with human labels | per-item agreement, or pairwise accuracy as in [RewardBench](/learning-stack/rl/rewards/rewardbench/) |
+| Kendall τ between system rankings | do proxy and gold rank checkpoints or policies the same way? |
+| pooling: only top-k documents of submitted runs get judged | only what the current policy samples gets judged |
+| nuggets with vital / okay importance, and a support label per nugget | rubric items with Essential / Important / Optional weights |
+
+[UMBRELA](/learning-stack/evals/methods/umbrela/) is the honest calibration point. With GPT-4o on TREC DL 2019–2023, its label agreement with NIST assessors is only fair: Cohen's κ is 0.31–0.37 on the four-grade scale and 0.42–0.50 binarised. Yet the system rankings it induces agree strongly with those from human qrels: Kendall τ is 0.87–0.94 on nDCG@10 (paper, Table 2). For leaderboards that is what matters, because label errors average out over many topics and runs. For a reward it is not enough. A policy is not a fixed run. It is optimised to raise the judge's score, so it moves towards exactly the outputs where the judge's per-item errors are in its favour. Nugget evaluation in TREC RAG ([AutoNuggetizer](/learning-stack/evals/methods/autonuggetizer/)) is the closest IR analogue of a rubric reward.
+
+A minimal checklist before and during RL:
+1. **On-policy held-out agreement.** Measure agreement with gold labels on samples from the current policy and from later checkpoints, not only on the judge's training distribution. Report per-grade confusion, as UMBRELA does, not a single number.
+2. **Hard pairs.** Measure pairwise accuracy on chosen/rejected pairs where the chosen answer is not longer and the difference is subtle (RewardBench's Chat Hard and Reasoning sections).
+3. **Position swap.** Judge both orders and count flips. [Rubric-ARM](/learning-stack/rl/rewards/rubric-arm/) reports a baseline judge whose accuracy on one benchmark changes by 46 points with order.
+4. **Length control.** Check how reward correlates with length on matched-quality pairs. See [length correlations](/learning-stack/rl/reward-hacking/length-correlations/).
+5. **Calibration.** If you threshold, abstain or mix rewards, check on held-out data that a predicted 0.8 means correct about 80% of the time.
+6. **Proxy-vs-gold audit during training.** Every N steps, score a fixed-size sample of policy outputs with a held-out signal and plot it against the proxy as KL from the initial policy grows. That signal could be humans, a stronger judge from a different family, or a verifier; name which one, because they are not interchangeable "gold". A proxy that rises while gold flattens is [over-optimisation](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/).
+7. **Adversarial probes.** Try empty answers, "the answer is correct" prefixes and injected instructions. See [verifier robustness](/learning-stack/rl/reward-hacking/verifier-robustness/) and [cheating LLM benchmarks](/learning-stack/rl/reward-hacking/cheating-llm-benchmarks/). Passing a handful of probes lowers risk; it does not prove robustness.
+
+## Reading order in this group
+
+1. [Outcome vs process](/learning-stack/rl/rewards/outcome-vs-process/) (Uesato et al. 2022): the first controlled comparison.
+2. [Let's Verify Step by Step](/learning-stack/rl/rewards/lets-verify-step-by-step/) (Lightman et al. 2023): PRM800K and best-of-N selection.
+3. [Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/) (Gunjal et al. 2025): rewards for tasks without a verifier.
+4. Then the extended notes: [GenRM](/learning-stack/rl/rewards/generative-reward-models/), [Self-Rewarding LMs](/learning-stack/rl/rewards/self-rewarding/), [Rubric-ARM](/learning-stack/rl/rewards/rubric-arm/), [unsupervised PRMs](/learning-stack/rl/rewards/unsupervised-prm/) and [RewardBench](/learning-stack/rl/rewards/rewardbench/).
+
+Prerequisites: [Bradley–Terry reward models](/learning-stack/rl/rlhf/reward-modeling/) and [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/).
+
+## Connections
+- **How rewards fail:** the [reward-hacking overview](/learning-stack/rl/reward-hacking/), especially [noisy verifiers](/learning-stack/rl/reward-hacking/noisy-verifiers/), [spurious rewards](/learning-stack/rl/reward-hacking/spurious-rewards/), [U-Sophistry](/learning-stack/rl/reward-hacking/u-sophistry/), [sycophancy](/learning-stack/rl/reward-hacking/sycophancy/) and [RM ensembles](/learning-stack/rl/reward-hacking/rm-ensembles/).
+- **Evaluation side of the same judges:** [LLM-as-a-judge](/learning-stack/evals/methods/llm-as-judge/), [UMBRELA](/learning-stack/evals/methods/umbrela/), [rubric evaluation](/learning-stack/evals/methods/rubric-evaluation/), [TREC RAG](/learning-stack/evals/methods/trec-rag/).
+- **Where the reward is consumed:** [PPO](/learning-stack/rl/fundamentals/ppo/), [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/), [DPO](/learning-stack/rl/rlhf/dpo/), [long-horizon tool agents](/learning-stack/rl/frontier/long-horizon-tool-agents/).
+- **IR judges that look like rewards:** [Rank1](/learning-stack/ir/rerankers/rank1/) (a reasoning reranker is a generative relevance judge) and [Deep research is a retrieval problem](/learning-stack/agents/deep-research/deep-research-is-a-retrieval-problem/).

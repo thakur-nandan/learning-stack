@@ -1,0 +1,93 @@
+---
+// Interactive Matryoshka prefix-truncation demo: toy 32-d vectors whose ranking changes with prefix length.
+import './widget.css';
+const uid = 'mrl-' + Math.random().toString(36).slice(2, 9);
+---
+
+<div class="lw lw-mrl not-content" data-lw-mrl role="group" aria-labelledby={`${uid}-t`}>
+	<p class="lw-title" id={`${uid}-t`}>Truncate a Matryoshka embedding</p>
+	<p class="lw-hint">Toy 32-d vectors (not from a real model). Earlier coordinates have larger magnitude, as in an MRL embedding. The relevant document agrees with the query in every coordinate, but noisily. Each distractor matches the query closely on a prefix (2, 4, 8 or 16 dims), then diverges. Cosine is computed on the first m dims only.</p>
+	<div class="lw-controls">
+		<div class="lw-field">
+			<label for={`${uid}-m`}>Prefix dims m <output data-o="m"></output></label>
+			<input id={`${uid}-m`} data-in="m" type="range" min="0" max="4" step="1" value="4" aria-describedby={`${uid}-ticks`} />
+			<span class="lw-hint lw-mrl-ticks" id={`${uid}-ticks`} style="margin:0" aria-hidden="true"><span>2</span><span>4</span><span>8</span><span>16</span><span>32</span></span>
+		</div>
+	</div>
+	<p class="lw-note" style="margin:0 0 0.4rem">Query: <b>“cheap train tickets to Paris”</b></p>
+	<div class="lw-out">
+		<table>
+			<caption class="lw-sr">Documents ranked by cosine similarity on the first m dimensions</caption>
+			<thead><tr><th scope="col">rank</th><th scope="col">document</th><th scope="col">cosine</th><th scope="col">rank at 32-d</th></tr></thead>
+			<tbody data-o="rows"></tbody>
+		</table>
+		<p class="lw-note" data-o="msg" aria-live="polite"></p>
+		<ul class="lw-stats" aria-live="polite">
+			<li>per vector: fp32 <b data-o="fp32"></b></li>
+			<li>int8 <b data-o="int8"></b></li>
+			<li>binary <b data-o="bin"></b></li>
+			<li>1M docs: fp32 <b data-o="fp32m"></b>, int8 <b data-o="int8m"></b>, binary <b data-o="binm"></b></li>
+		</ul>
+	</div>
+</div>
+
+<style is:global>
+	.lw-mrl .lw-mrl-ticks { display: flex; justify-content: space-between; }
+	.lw-mrl td:nth-child(2) { text-align: left; }
+	.lw-mrl tr.lw-mrl-rel td { font-weight: 700; color: var(--ls-ok); }
+</style>
+
+<script>
+	const PREFIX = [2, 4, 8, 16, 32];
+	const Q = [0.09, 0.97, -0.61, 0.57, -0.14, -0.13, 0.85, 0.07, -0.02, 0.28, 0.41, -0.01, 0.2, -0.31, -0.11, -0.13, -0.39, -0.43, -0.45, -0.06, -0.05, -0.08, 0.02, -0.33, -0.02, 0.06, 0.18, -0.19, -0.09, -0.45, -0.11, -0.47];
+	const DOCS = [
+		{ name: 'Cheap rail tickets to Paris (relevant)', rel: true, v: [-1.18, 1.74, -1.91, 0.99, 0.02, -0.26, 1.03, 0.27, 0.36, 0.2, 0.21, -0.2, -0.1, -0.33, -0.33, 0.16, -0.88, -0.71, -0.69, -0.57, 0.41, -0.64, -0.05, -0.45, 0.34, -0.37, 0.4, -0.35, -0.12, -0.58, 0.02, -0.69] },
+		{ name: 'Paris city guide (matches 2-d prefix)', rel: false, v: [0.09, 0.98, 1.2, -1.39, 0.8, 0.46, -0.22, 0.13, -0.19, 0.62, 0.08, -0.07, -0.08, -0.06, -0.05, -0.27, 0.6, -0.54, -1.0, -0.03, -0.04, 0.1, -0.05, -0.04, 0.08, 0.23, -0.1, -0.09, 0.44, 0.12, -0.22, 0.5] },
+		{ name: 'Paris hotel deals (matches 4-d prefix)', rel: false, v: [0.17, 0.92, -0.69, 0.59, -0.43, -0.51, -0.58, -0.21, 0.44, -0.16, -0.52, 0.23, 0.02, 0.27, 0.37, -0.05, -0.04, -0.01, -0.31, 0.18, 0.36, 0.04, -0.06, -0.06, -0.19, -0.19, -0.09, -0.19, -0.1, -0.35, 0.08, 0.01] },
+		{ name: 'Map of Paris train stations (matches 8-d prefix)', rel: false, v: [-0.19, 0.52, -0.61, 0.73, -0.23, -0.18, 0.79, 0.13, -0.36, 0.37, -0.11, 0.32, 0.01, -0.07, -0.46, -0.21, -0.08, 0.19, 0.07, -0.19, 0.11, 0.25, -0.04, -0.11, -0.1, 0.19, 0.13, -0.21, 0.08, -0.11, -0.16, 0.27] },
+		{ name: 'Rail fares across France (matches 16-d prefix)', rel: false, v: [0.51, 0.69, -0.58, 0.72, -0.3, -0.15, 1.0, -0.31, 0.05, 0.42, 0.5, -0.24, 0.25, -0.45, -0.03, -0.04, 0.06, -0.22, -0.16, 0.23, -0.24, 0.13, 0.13, -0.07, 0.58, 0.02, 0.5, -0.46, -0.51, 0.22, 0.14, -0.07] },
+	];
+	const cos = (a: number[], b: number[], m: number) => {
+		let d = 0, na = 0, nb = 0;
+		for (let i = 0; i < m; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+		return d / Math.sqrt(na * nb);
+	};
+	const rankAt = (m: number) => DOCS.map((d, i) => ({ i, s: cos(Q, d.v, m) })).sort((x, y) => y.s - x.s);
+	const FULL = rankAt(32).map((x) => x.i);
+	const bytes = (b: number) => (b >= 1e6 ? `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB` : b >= 1e3 ? `${(b / 1e3).toFixed(0)} KB` : `${b} B`);
+
+	function init(root: HTMLElement) {
+		const q = (s: string) => root.querySelector(s) as HTMLElement;
+		const inM = q('[data-in="m"]') as HTMLInputElement;
+		const render = () => {
+			const m = PREFIX[parseInt(inM.value, 10)];
+			inM.setAttribute('aria-valuetext', `${m} dimensions`);
+			q('[data-o="m"]').textContent = `${m} of 32`;
+			const r = rankAt(m);
+			q('[data-o="rows"]').innerHTML = r
+				.map((x, k) => {
+					const d = DOCS[x.i];
+					const full = FULL.indexOf(x.i) + 1;
+					const mv = full - (k + 1);
+					const arrow = mv === 0 ? '' : mv > 0 ? ` (▲${mv} here)` : ` (▼${-mv} here)`;
+					return `<tr class="${d.rel ? 'lw-mrl-rel' : ''}"><td>${k + 1}</td><td>${d.name}</td><td>${x.s.toFixed(3)}</td><td>${full}${arrow}</td></tr>`;
+				})
+				.join('');
+			const relRank = r.findIndex((x) => DOCS[x.i].rel) + 1;
+			q('[data-o="msg"]').textContent =
+				relRank === 1
+					? `At ${m} dims the relevant document is ranked 1st.`
+					: `At ${m} dims the relevant document is ranked ${relRank} of 5; “${DOCS[r[0].i].name.replace(/ \(.*/, '')}” wins because it agrees with the query on the coarse prefix. Adaptive retrieval would shortlist here and rerank with all 32 dims.`;
+			q('[data-o="fp32"]').textContent = `${4 * m} B`;
+			q('[data-o="int8"]').textContent = `${m} B`;
+			q('[data-o="bin"]').textContent = `${Math.ceil(m / 8)} B`;
+			q('[data-o="fp32m"]').textContent = bytes(4 * m * 1e6);
+			q('[data-o="int8m"]').textContent = bytes(m * 1e6);
+			q('[data-o="binm"]').textContent = bytes(Math.ceil(m / 8) * 1e6);
+		};
+		inM.addEventListener('input', render);
+		render();
+	}
+
+	document.querySelectorAll<HTMLElement>('[data-lw-mrl]').forEach(init);
+</script>

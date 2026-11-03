@@ -1,0 +1,73 @@
+---
+title: 'KTO: Model Alignment as Prospect Theoretic Optimization'
+description: Ethayarajh et al. treat alignment losses as human-aware losses (HALOs) and propose KTO, which learns from single responses labelled desirable or undesirable using a prospect-theory value function anchored at a KL reference point, matching or beating DPO without paired preferences.
+sidebar:
+  label: KTO
+  order: 61
+paper:
+  kind: paper
+  authors: Kawin Ethayarajh, Winnie Xu, Niklas Muennighoff, …, Douwe Kiela
+  year: 2024
+  venue: ICML 2024
+  arxiv: '2402.01306'
+  links:
+    paper: https://arxiv.org/abs/2402.01306
+    code: https://github.com/ContextualAI/HALOs
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [kto, dpo, prospect-theory, halo, binary-feedback, preference-optimization]
+  minutes: 35
+  rubric: {F: 1, S: 2, L: 1, T: 1, Q: 1, R: 1}
+questions:
+  - type: derive
+    q: 'With β = 0.1, λ_D = λ_U = 1 and a reference point z0 = 0.5, compute the KTO loss for a desirable output whose implied reward r_θ = log(π_θ/π_ref) is 2, and for an undesirable output whose implied reward is −3. Which example has the larger gradient, and why?'
+    covers:
+      - 'Desirable: v = σ(0.1·(2 − 0.5)) = σ(0.15) ≈ 0.537, so the loss is 1 − 0.537 ≈ 0.463.'
+      - 'Undesirable: v = σ(0.1·(0.5 − (−3))) = σ(0.35) ≈ 0.587, so the loss is ≈ 0.413.'
+      - 'The gradient of σ is σ(1 − σ), which peaks at 0 and shrinks as the argument grows. The desirable example (argument 0.15) gets a slightly larger gradient than the undesirable one (0.35).'
+      - 'Examples already far past the reference point barely move the model. Prop. 4.1: KTO effectively ignores examples whose implied reward is extreme.'
+  - type: mechanism
+    q: 'Explain the role of the reference point z0 in KTO: how it is estimated, why gradients are not propagated through it, and what the paper''s ablation shows when it is removed.'
+    covers:
+      - 'z0 approximates KL(π_θ ‖ π_ref). In practice it is estimated from mismatched pairs inside the microbatch (x_i with the output of x_j), clamped at 0, so microbatch size must be at least 2.'
+      - 'It is treated as a constant (no backprop) so it acts as a baseline. The model cannot raise desirable rewards just by inflating the KL estimate.'
+      - 'It ties the two kinds of examples together: a desirable output is only rewarded if its log-ratio beats the typical drift, an undesirable one only if it falls below it.'
+      - 'Removing z0 costs 3.6 points on BBH and 4.0 on GSM8K. Replacing the saturating σ value with −log σ costs much more (−9.4 and −11.0).'
+  - type: critique
+    q: 'KTO''s headline is that binary thumbs-up/down data can match paired-preference DPO. Identify what the comparisons actually control for and design an experiment that fairly tests binary feedback against pairs on the same annotation budget.'
+    covers:
+      - 'Most comparisons split existing preference pairs into one desirable and one undesirable example, so KTO sees the same information as DPO and is not truly unpaired.'
+      - 'The one-y-per-x Mistral run (72% less data) and the 90%-desirable-dropped run are closer to real binary feedback, but each covers a single model and dataset.'
+      - 'Hyperparameters differ: KTO uses learning rates 2–10× higher than DPO, so check that DPO received an equal tuning budget.'
+      - 'Fair test: fix the number of human judgments, collect thumbs labels and pairwise labels on the same prompts, train KTO and DPO with tuned learning rates and β, and report GSM8K, AlpacaEval LC and length.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Prospect theory says people value outcomes relative to a reference point and feel losses more than gains. The paper argues that DPO and PPO-clip already behave like such **human-aware losses (HALOs)**. It then designs one directly. **KTO** (Kahneman–Tversky Optimisation) needs only a label per output, *desirable* or *undesirable*, rather than a preferred/rejected pair. It matches or beats [DPO](/learning-stack/rl/rlhf/dpo/) from 1B to 30B parameters.
+
+## Key idea
+Use DPO's implied reward $r_\theta(x,y)=\log\frac{\pi_\theta(y\mid x)}{\pi_{\text{ref}}(y\mid x)}$ and a reference point $z_0\approx\mathrm{KL}(\pi_\theta\,\|\,\pi_{\text{ref}})$. The value of an example is
+
+$$
+v(x,y)=\begin{cases}\lambda_D\,\sigma\big(\beta(r_\theta-z_0)\big) & y\ \text{desirable}\\ \lambda_U\,\sigma\big(\beta(z_0-r_\theta)\big) & y\ \text{undesirable}\end{cases}
+\qquad
+\mathcal L_{\text{KTO}}=\mathbb E\big[\lambda_y-v(x,y)\big].
+$$
+
+A good output is pushed above the reference point and a bad one below it, with a **saturating** sigmoid, so outliers barely matter. The weights $\lambda_D,\lambda_U$ handle class imbalance. The recommended rule is $\lambda_D n_D/(\lambda_U n_U)\in[1,3/2]$, which gives loss aversion.
+
+<KeyPoints>
+- **Unpaired data.** Thumbs-up/down logs, which are cheap and common in production, can be used directly.
+- **Reference point = KL estimate.** z0 comes from mismatched pairs in the microbatch, is clamped at 0 and is not backpropagated through.
+- **Robust to noise.** The bounded value function lets hard or contradictory examples be ignored. Theorem 4.3 shows that DPO can end up favouring the minority preference when preferences contradict each other.
+- **When to use which (§4.5).** Use KTO for binary or imbalanced feedback or noisy, intransitive preferences. DPO may win when preference data is clean and has little noise.
+</KeyPoints>
+
+**Results.** SFT+KTO roughly matches SFT+DPO across Pythia and Llama models from 1B to 30B. Without SFT, KTO alone beats DPO alone for Llama 7B/13B/30B, and DPO's output lengths balloon. Swapping DPO for KTO on Zephyr-β-SFT with UltraFeedback adds **13.5 points on GSM8K**. Discarding 90% of the desirable examples (λ_D = 13.33) still beats DPO on Llama-7B. Using one output per input (72% less data) still beats DPO and the official Mistral-7B-Instruct. Recommended defaults are β = 0.1 and a learning rate of about 5e-6, which is 2–10× higher than typical DPO settings. These results come from a later revision of the paper. Worked numbers that compare KTO with the other offline losses are on the [DPO family hub](/learning-stack/rl/rlhf/dpo-family/).
+
+## Connections
+- [DPO](/learning-stack/rl/rlhf/dpo/) (source of the implied reward), [DPO family hub](/learning-stack/rl/rlhf/dpo-family/).
+- [Reward modelling hub](/learning-stack/rl/rlhf/reward-modeling/) (pairwise vs pointwise feedback).
+- [ORPO](/learning-stack/rl/rlhf/orpo/) and [SimPO](/learning-stack/rl/rlhf/simpo/) (other DPO variants that change the inputs or drop the reference model).

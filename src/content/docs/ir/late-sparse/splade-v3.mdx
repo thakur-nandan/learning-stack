@@ -1,0 +1,139 @@
+---
+title: 'SPLADE-v3: New baselines for SPLADE'
+description: 'The reference learned-sparse retriever: SPLADE''s MLM-head term weights with max pooling and FLOPS regularisation (from SPLADE v2), retrained with an ensemble of cross-encoder teachers and a KL + MarginMSE loss.'
+sidebar:
+  label: SPLADE-v3 (and SPLADE v2)
+  order: 35
+paper:
+  kind: paper
+  authors: Carlos Lassance, Hervé Déjean, Thibault Formal, Stéphane Clinchant
+  year: 2024
+  venue: arXiv technical report (Naver Labs Europe)
+  arxiv: '2403.06789'
+  links:
+    paper: https://arxiv.org/abs/2403.06789
+    code: https://github.com/naver/splade
+    site: https://huggingface.co/naver/splade-v3
+  track: ir
+  tier: core
+  era: fundamental
+  prereqs: []
+  tags: [learned-sparse, splade, flops-regularisation, distillation, inverted-index]
+  minutes: 30
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'Take a 3-term vocabulary (solar, panel, pv). A document has two tokens whose MLM logits are token 1 = (2.0, −1.0, 0.5) and token 2 = (1.0, 3.0, −0.5). Compute its SPLADE term weights with the original sum pooling and with SPLADE-max pooling, using w = log(1 + ReLU(logit)). Then add a second document with weights (0, 0.5, 0) and compute the FLOPS regulariser of this batch of two (max-pooled) documents. Compare its gradient with respect to each term weight against an L1 penalty, and say what posting-list property each one targets.'
+    covers:
+      - 'Per token: token 1 gives (ln 3, 0, ln 1.5) ≈ (1.099, 0, 0.405); token 2 gives (ln 2, ln 4, 0) ≈ (0.693, 1.386, 0).'
+      - 'Sum pooling: (1.792, 1.386, 0.405). Max pooling: (1.099, 1.386, 0.405). Max stops a repeated or multiply-supported term from adding up across tokens, so long documents do not inflate weights.'
+      - 'Batch means ā = ((1.099 + 0)/2, (1.386 + 0.5)/2, 0.405/2) ≈ (0.549, 0.943, 0.203); FLOPS = Σ ā² ≈ 0.302 + 0.889 + 0.041 ≈ 1.23.'
+      - 'Gradient of FLOPS w.r.t. a document''s weight on term j is 2āⱼ/N, so (0.549, 0.943, 0.203) here: terms active across many documents are pushed down hardest. L1 gives the same 1/N = 0.5 to every non-zero weight.'
+      - 'Why: Σⱼ āⱼ² is a smooth stand-in for expected query–document FLOPs, Σⱼ pⱼ(q)·pⱼ(d), which grows with the square of posting-list length. FLOPS therefore balances posting lists; L1 only counts non-zeros.'
+  - type: mechanism
+    q: 'SPLADE-v3 distils from an ensemble of five cross-encoders whose scores are min-max normalised per query, and trains with KL-divergence (weight 1) plus MarginMSE (weight 0.05). Explain what training signal each loss gives the student from the same teacher scores, why per-query normalisation is needed before averaging teachers, and why the authors also built a "rescored" version with an affine transform matching the old score mean and standard deviation.'
+    covers:
+      - 'KL: the teacher scores over the positive and 8 negatives become a softmax distribution, and the student matches it. Only relative scores within a query matter, and the probability mass sits on the top documents, so the signal rewards getting the head of the ranking right (precision).'
+      - 'MarginMSE: the student regresses the teacher margin s⁺ − s⁻ for each pair on an absolute scale. Every negative contributes equally, including low-ranked ones, which helps keep relevant documents in the candidate set (recall). The report attributes precision to KL and recall to MarginMSE.'
+      - 'Teachers have incompatible scales (logits from MiniLM, rankT5, DeBERTa and ELECTRA). Without per-query normalisation, the teacher with the largest range dominates the average. Min-max maps each teacher to [0, 1] per query first.'
+      - 'Min-max squashes margins into [0, 1], which changes the scale MarginMSE regresses to. The affine rescoring restores the score statistics the earlier distillation setup was tuned for. The authors note that it helps especially with MarginMSE and say they did not investigate why.'
+  - type: ablation
+    q: 'Table 1 of SPLADE-v3 reports three variants beside the main model. SPLADE-v3: MS MARCO MRR@10 40.2, BEIR-13 51.7, FLOPS 1.2. Lexical (no query expansion): 40.0, 49.1, 0.6. Doc (no query encoder, query is a binary bag of words): 37.8, 47.0, 1.4. Per dataset, Lexical drops Quora from 81.4 to 73.4 and TREC-COVID from 74.8 to 63.6. What does each variant remove from the scoring function, and what do the in-domain versus out-of-domain gaps tell you about where query expansion earns its cost?'
+    covers:
+      - 'Lexical keeps learned weights on query terms but zeroes every query dimension that is not in the query text. The sum then runs only over the original query terms, which halves FLOPS (1.2 → 0.6).'
+      - 'Doc removes query encoding: every query term gets weight 1, so all the learning sits on the document side (weights plus document expansion). It costs about 2.4 MRR points in domain and 4.7 BEIR points.'
+      - 'In domain, Lexical loses only 0.2 MRR: MS MARCO queries share vocabulary with their passages, so the document side can cover the mismatch.'
+      - 'Out of domain, Lexical loses 2.6 BEIR points, and up to 8–11 on paraphrase-heavy (Quora) and technical-vocabulary (TREC-COVID) sets. Query expansion pays for itself under vocabulary shift, which in-domain dev MRR hides.'
+      - 'The FLOPS column is a loose efficiency proxy (the paper says so). Wall-clock latency depends on which posting lists the expanded query terms hit.'
+  - type: critique
+    q: 'SPLADE-v3 changes several things at once relative to SPLADE++: initialisation from SPLADE++ SelfDistil, a new negative pool, an ensemble of teachers, the rescored targets and a KL + MarginMSE mix. The authors say initialising from SelfDistil beat CoCondenser or DistilBERT starts, and suggest a curriculum effect without testing it. Critique what the reported gains (MRR@10 37.6 → 40.2, BEIR-13 50.7 → 51.7) can and cannot be attributed to, and design the smallest experiment that would separate the causes.'
+    covers:
+      - 'Confound: the main comparison changes initialisation, data and loss together. The +2.6 MRR could come mostly from continuing to train an already-distilled model (more total steps), not from the new teachers.'
+      - 'The evaluation strength is the RANGER meta-analysis over 44 query sets (significant gains over BM25 on most sets; versus SPLADE++SD, only Quora drops significantly). That shows robustness, not cause.'
+      - 'Minimal factorial: init (SelfDistil vs CoCondenser) × teacher (single MiniLM vs ensemble) × loss (KL only vs KL + MarginMSE), with the same step budget and several seeds. Report MS MARCO MRR, BEIR mean and per-set deltas.'
+      - 'Curriculum test: start from CoCondenser and train twice as long, or train in two stages with the old teacher then the ensemble. If this matches SelfDistil init, the effect is extra training rather than a curriculum.'
+      - 'Falsifier for the ensemble claim: if the single-teacher, SelfDistil-init model matches v3 within seed variance, the ensemble is not the cause.'
+  - type: design
+    q: 'You run first-stage retrieval for a BrowseComp-Plus-style agent: about 100K documents, agent queries averaging over 100 tokens and about 20 search calls per question, CPU-only serving. Choose between SPLADE-v3, SPLADE-v3-Lexical and SPLADE-v3-Doc, using what SPLADE''s cost model says about long queries. State what you would measure before committing.'
+    covers:
+      - 'Cost model: expected FLOPs scale with Σⱼ pⱼ(q)·pⱼ(d). A long agent query activates many terms, and full SPLADE-v3 adds expansion terms on top, so query-side cost grows with both query length and expansion.'
+      - 'Doc variant: no query encoder (zero query inference latency) and query terms limited to the query text. This suits 20 calls per question on CPU, but it had the weakest BEIR mean (47.0).'
+      - 'Lexical keeps learned query weights without expansion (FLOPS 0.6 vs 1.2) and nearly matches v3 in domain. Its losses come under vocabulary shift, which agent queries (often quoting the question) may suffer less.'
+      - 'Measure: posting-list entries touched per query and p95 latency on real agent logs, Recall@100 on the benchmark''s gold documents, and the agent''s final accuracy, not only nDCG@10.'
+      - 'A hybrid with a dense or late-interaction retriever, or a reranker on the top 50, may matter more than the sparse variant: the report''s RANGER analysis shows a DeBERTaV3 reranker beating SPLADE-v3 on most sets.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** SPLADE turns BERT's masked-language-model head into a sparse retriever. Each text becomes a weighted bag over the 30,522-term WordPiece vocabulary, including expansion terms that never appear in the text, and is served by an inverted index. SPLADE v2 (2021) set the architecture: log-saturated MLM logits, max pooling and a FLOPS regulariser. SPLADE-v3 (2024) keeps that architecture and changes only training: a teacher ensemble, KL + MarginMSE, and initialisation from SPLADE++. It is the current reference checkpoint.
+
+**Why it matters now.** Learned sparse retrieval is the main alternative to dense vectors that still runs on Lucene-style infrastructure, and its weights can be read and debugged. SPLADE-v3 is the baseline that newer sparse models report against. [SPARSEUP](/learning-stack/ir/late-sparse/sparseup/) is a direct descendant, so read this page first. For agent search, sparse models are attractive because agent queries are long, lexical and full of entities.
+
+## Key idea
+
+### The SPLADE v2 precursor (arXiv 2109.10086)
+
+For input token $i$ and vocabulary term $j$, the MLM head gives a logit $w_{ij}$. SPLADE v2 builds one weight per term by saturating and then **max-pooling** over tokens (SPLADE-max, §3.2; the original SPLADE summed instead):
+
+$$
+w_j = \max_{i \in t} \log\big(1 + \mathrm{ReLU}(w_{ij})\big), \qquad s(q,d) = \sum_{j \in V} w_j^{q}\, w_j^{d}
+$$
+
+The log keeps a few large logits from dominating, and ReLU makes most weights exactly zero. Training uses an in-batch contrastive ranking loss plus **FLOPS regularisation** on queries and documents (from Paria et al., 2020):
+
+$$
+\ell_{\text{FLOPS}} = \sum_{j \in V} \bar a_j^{\,2}, \qquad \bar a_j = \frac{1}{N} \sum_{i=1}^{N} w_j^{(d_i)}
+$$
+
+This is a smooth stand-in for the expected number of multiplications in a query–document dot product. It penalises terms that are active in many documents, which would have long posting lists. Its weights λ are ramped up quadratically over the first 50k steps. SPLADE v2 also introduced two variants: **SPLADE-doc** (no query encoder; the score is the sum of document weights over the query's terms), and **DistilSPLADE-max**, trained with Margin-MSE from a cross-encoder teacher on hard negatives mined with SPLADE itself.
+
+### What v3 changes
+
+SPLADE-v3 keeps the scoring function and changes only the training signal (§2):
+
+$$
+\mathcal{L}_{\text{rank}} = \mathcal{L}_{\text{KL}} + 0.05\,\mathcal{L}_{\text{MarginMSE}}
+$$
+
+<Diagram name="splade-v3" caption="Original sketch. Left: the SPLADE v2 architecture that v3 inherits (MLM logits → log-saturation → max-pool → sparse bag; FLOPS regularisation). Right: the four training changes in SPLADE-v3 and the headline Table 1 deltas." />
+
+<KeyPoints>
+- **More, harder negatives.** 100 negatives per query, mined with SPLADE++ (50 from its top 50, 50 sampled from its top 1,000). Each step samples 8 per query.
+- **Teacher ensemble.** Scores from five cross-encoders: the MiniLM-L-6 used by SPLADE++, plus four rerankers Naver trained for TREC DL 2022 (rankT5-3B, DeBERTa-v3, DeBERTa-v2, ELECTRA). Scores are min-max normalised per query (ranx) and averaged. A "rescored" version applies an affine transform so the mean and standard deviation match the old single-teacher scores, which the authors found helps MarginMSE.
+- **Two losses.** KL-divergence over the teacher's score distribution (helps precision) plus MarginMSE on pairwise margins (helps recall).
+- **Initialise from SPLADE++ SelfDistil.** This beat starting from CoCondenser or DistilBERT. The authors suspect a curriculum effect but did not test it.
+- **Variants.** v3-DistilBERT (smaller backbone), v3-Lexical (no query expansion), v3-Doc (no query encoder, binary query bag of words).
+</KeyPoints>
+
+## Key results
+
+**SPLADE v2 (2109.10086, Table 1–2).** On MS MARCO dev MRR@10, BM25 scores 0.184, SPLADE 0.322, SPLADE-max 0.340 and DistilSPLADE-max 0.368 (TAS-B dense: 0.347). Max pooling alone is worth about two points. On BEIR (average over all sets), DistilSPLADE-max reaches 0.500 against BM25 0.440, ColBERT 0.455 and TAS-B 0.435, and is best on 11 datasets.
+
+**SPLADE-v3 (Table 1).**
+
+| Model | MS MARCO MRR@10 | DL19 | DL20 | BEIR-13 | FLOPS |
+|---|---|---|---|---|---|
+| SPLADE++ SelfDistil | 37.6 | 73.0 | 71.8 | 50.7 | 1.4 |
+| SPLADE-v3 | 40.2 | 72.3 | 75.4 | 51.7 | 1.2 |
+| v3-DistilBERT | 38.7 | 75.2 | 74.4 | 50.0 | 1.4 |
+| v3-Lexical | 40.0 | 71.2 | 73.6 | 49.1 | 0.6 |
+| v3-Doc | 37.8 | 71.5 | 70.3 | 47.0 | 1.4 |
+
+- **The BEIR gain is uneven** (Table 2): NQ 53.3 → 58.6 and Touché 24.2 → 29.3, but Quora 84.9 → 81.4.
+- **RANGER meta-analysis over 44 query sets** (nDCG@10):
+  - Against BM25, v3 is significantly better on most sets and worse only on Touché-2020 and the two TREC Million Query sets.
+  - Against SPLADE++ SelfDistil, only Quora drops significantly.
+  - Re-ranking v3's top 50 with MiniLM has a summary effect of about zero. A DeBERTa-v3 reranker wins on most sets (all but ArguAna).
+
+## Limitations & open questions
+- **Several changes at once and no ablation.** The report does not isolate how much each change (init, teachers, loss mix, rescoring) contributes. The curriculum explanation is a hypothesis.
+- **FLOPS is a loose proxy.** The paper calls it one. Real latency depends on the index (block-max WAND, Seismic) and on query length.
+- **Fixed BERT WordPiece vocabulary.** It is English-centric and splits entities and numbers. SPARSEUP's case folding and the sparse-autoencoder vocabularies are attempts to fix the output space.
+- **MS MARCO-only supervision.** Behaviour on long, instruction-style or agent-generated queries is untested in the report.
+
+## Connections
+- **Same family:** [ColBERT](/learning-stack/ir/late-sparse/colbert/) and [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/), which use the same distillation-and-hard-negatives recipe for multi-vector models. [PLAID](/learning-stack/ir/late-sparse/plaid/) plays the role for late interaction that inverted-index pruning plays for SPLADE.
+- **After:** [SPARSEUP](/learning-stack/ir/late-sparse/sparseup/), a ModernBERT SPLADE with logit shifting and per-token top-k. It contrasts its 47 / 190 query / document non-zeros with SPLADE-v3's 25 / 170.
+- **Evaluation:** BEIR-13 and LoTTE are the standard yardsticks here. For long, reasoning-heavy queries see [BRIGHT](/learning-stack/ir/eval/bright/). For agent queries see [What agentic retrieval looks like](/learning-stack/agents/deep-research/agentic-retrieval-looks-like/), where learned-sparse retrievers hold up well.
+- **Rerankers:** the RANGER result that a strong cross-encoder still beats v3 on most sets motivates the [reranker map](/learning-stack/ir/rerankers/reranker-map/).

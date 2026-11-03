@@ -1,0 +1,78 @@
+---
+title: 'MICE to Meet You: From Re-ranking Only to End-to-End Retrieval'
+description: MICE-P stores the pre-computed document states of the MICE reranker in a PLAID index, so a cross-encoder-like scorer only has to encode the query at search time.
+sidebar:
+  label: MICE / MICE-P
+  order: 15
+paper:
+  kind: paper
+  authors: Victor Morand, Yuxuan Zong, Mathias Vast, … Benjamin Piwowarski
+  year: 2026
+  arxiv: '2610.31932'
+  links:
+    paper: https://arxiv.org/abs/2610.31932
+    code: https://github.com/xpmir/mice
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/rerankers/monot5, ir/late-sparse/plaid]
+  tags: [reranking, cross-encoder, late-interaction, efficiency, plaid, mid-fusion]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'In the original MICE paper (MiniLM-L12, batch 128, 512-token documents, one TITAN-V), a forward pass takes 470 ms for the cross-encoder, 241 ms for MICE without pre-computation and 113 ms for MICE with pre-computed documents; ColBERT with pre-computation takes 130 ms. Compute docs/s and the time to rerank 100 candidates for each, and the speedups. Then explain why the FLOPs-based speedup (2.5× for MICE-ℓ4+3) differs from the measured one.'
+    covers:
+      - 'Throughput = 128 / latency: about 272 docs/s for the cross-encoder (the paper reports 267), 531 for MICE, 1,130 for MICE with pre-computation and about 980 for ColBERT.'
+      - 'Reranking 100 candidates: about 0.37 s, 0.19 s, 0.09 s and 0.10 s. Speedups over the cross-encoder are about 2× without and 4× with pre-computation; ColBERT is about 1.15× slower than pre-computed MICE.'
+      - 'The 2.5× is a FLOPs ratio per forward pass without pre-computation; measured latency also includes memory traffic, kernel overheads and fixed per-batch costs, so 2.5× in FLOPs becomes about 2× in time.'
+      - 'Pre-computed MICE needs 598 MB of peak memory against 332 MB for ColBERT (1.8×), and these numbers assume uncompressed stored states, which is the gap MICE-P addresses.'
+  - type: mechanism
+    q: 'Explain which attention links MICE removes from a cross-encoder and why that lets document states be computed offline. Then explain why MICE-P needs a 128-d bottleneck with LayerNorm, two-phase training and 4-bit residuals, given that the original MICE authors reported a large drop when they first combined MICE with PLAID.'
+    covers:
+      - 'Masking showed that document tokens attending to the query add little (Step 2), so document tokens are contextualised without the query for ℓ* layers and then frozen; only query tokens cross-attend to them. A document''s states therefore do not depend on the query and can be indexed.'
+      - 'PLAID stores each vector as a k-means centroid plus a quantised residual; FastPLAID indexes normalised vectors and centroids degrade in high dimensions, so a 128-d projection (LateOn''s size, against 512 for Ettin-68m) plus LayerNorm makes the states fit, and an up-projection restores the model dimension.'
+      - 'Training the bottleneck jointly with the contextualisation layers degraded them, so phase 2 freezes contextualisation and trains only the bottleneck and the interaction layers.'
+      - 'A plausible reason for the bit budget: cross-attention uses every stored vector through softmax-weighted values, not only the per-token MaxSim winner, so quantisation error enters the score more directly: 2-bit residuals cost more than 0.03 nDCG@10 on average, while 4 bits stays close to 8 bits.'
+  - type: critique
+    q: 'MICE-P is titled as a move from reranking only to end-to-end retrieval and is said to combine cross-encoder effectiveness with late-interaction latency. Using the Table 1 numbers with PLAID storage, critique both claims and the ColBERT comparison.'
+    covers:
+      - 'It is not end-to-end in the usual sense: candidates still come from a separate DistilBERT-SPLADE-v3 index; PLAID is used only as compressed storage, so the system needs two indexes and the authors list direct PLAID retrieval as future work.'
+      - 'Effectiveness: stored MICE-P-130m scores 57.9 BEIR13 / 57.4 LoTTE against 58.8 / 59.1 for the Ettin cross-encoder, so it is close but below, especially on LoTTE; LateOn with PLAID as first stage gets 57.0 / 58.2, better on LoTTE.'
+      - 'The in-house ColBERT baselines collapse with PLAID as first stage (43.6 and 47.3 BEIR13), which the authors attribute to the non-contrastive Pearson loss; that makes the ColBERT comparison partly about training loss, not architecture.'
+      - 'Latency is reported on one dataset (DBPedia, 349 queries, 1M documents) and storage on Climate-FEVER; nbits = 4 doubles the residual store relative to LateOn''s 2 bits.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** MICE is a reranker that keeps most of a cross-encoder's effectiveness while letting document representations be computed offline. MICE-P is the follow-up that actually stores those representations. It projects them to 128 dimensions, compresses them in a PLAID (ColBERTv2-style) residual index at 4 bits, and decompresses only the top 100 candidates from a SPLADE first stage. With ModernBERT-based Ettin backbones, MICE-P stays within about 1 nDCG@10 of the matching cross-encoder on decontaminated BEIR and runs at latency comparable to LateOn, a strong ColBERT model.
+
+## Prerequisite: the original MICE (2602.16299)
+MICE ("Minimal Interaction Cross-Encoder"; Vast, Morand, Mothe and Piwowarski, accepted to EMNLP 2026 per arXiv) starts from an interpretability question: which attention links in a cross-encoder matter? The authors mask links cumulatively on MiniLM and Ettin-32M and retrain each time (five seeds, BM25 top 1,000):
+
+1. [CLS] may not attend to document tokens.
+2. Document tokens may not attend to query tokens in any layer.
+3. Query tokens may not attend to the document until layer ℓ*.
+
+On MiniLM, step 1 slightly improves in-domain results and raises the BEIR average from 44.7 to 50.2. Step 2 costs under a point in-domain. Step 3 at ℓ* = 4 costs a little more.
+
+The architecture follows from this. Query and document are encoded separately for ℓ* layers. In the interaction layers, only query tokens and [CLS] cross-attend to the frozen document states, before their own self-attention. The top backbone layers are dropped. An optional lexical head replaces query–key dot products with exact-match indicators, restoring the term-matching signal that deep, separate encoding weakens.
+
+<KeyPoints>
+- **Asymmetric attention makes caching possible.** Documents never look at the query, so their states can be computed at index time; only the query and a few cross-attention layers run at search time.
+- **Speed in the original MICE (MiniLM, Table 3).** A batch takes 241 ms without pre-computation and 113 ms with it, against 470 ms for a cross-encoder: about 2× and 4×. MICE uses 1.8× the memory of ColBERT.
+- **Effectiveness in the original MICE.** On MiniLM, MICE-ℓ4+3 gives up 1.6 in-domain points (62.5 vs 64.1) but gains on BEIR (49.7 vs 44.0). The BEIR gain does not carry over to Ettin, a ModernBERT model (47.9 vs 48.4). Storage was left open, and a first PLAID attempt lost a lot of accuracy.
+- **What MICE-P adds.** A 128-d bottleneck with LayerNorm makes the states fit FastPLAID's residual format, and nbits = 4 replaces ColBERT's usual 2. Training starts from a trained Ettin cross-encoder in two phases, with pointwise MSE distillation on 143M pairs scored by mxbai-rerank-large-v2.
+</KeyPoints>
+
+**Results (paper-reported nDCG@10 on decontaminated BEIR13 / LoTTE-Search).** Reranking the SPLADE-v3 top 100:
+- **68M backbones.** The Ettin-reranker-68m cross-encoder scores 58.1 / 58.1 and MICE-61m 58.0 / 57.3. The 128-d bottleneck alone gives 57.8 / 56.9; with PLAID storage, MICE-P-61m scores 57.3 / 56.0.
+- **150M backbones.** The Ettin cross-encoder scores 58.8 / 59.1 and stored MICE-P-130m 57.9 / 57.4. LateOn scores 58.6 / 61.3 as a SPLADE reranker and 57.0 / 58.2 with PLAID as its own first stage.
+- **In-house ColBERT baselines.** Trained with a Pearson loss on the same data, they are competitive on SPLADE candidates (56.7 and 57.4). They collapse with PLAID as first stage (43.6 and 47.3), which the authors attribute to the non-contrastive loss.
+- **Latency and storage.** On DBPedia (349 queries, 1M documents), MICE-P sits on the latency–effectiveness Pareto frontier next to LateOn. Its storage (SPLADE index plus PLAID store) is somewhat larger than LateOn's, mostly because of the 4-bit residuals.
+- **Compute.** MICE needs about 60% of the cross-encoder's FLOPs.
+
+## Connections
+- **Background:** [monoT5](/learning-stack/ir/rerankers/monot5/) is the full cross-encoder baseline whose interactions MICE prunes. The [reranker map](/learning-stack/ir/rerankers/reranker-map/) places MICE between cross-encoders and late interaction.
+- **Late interaction and storage:** [ColBERT](/learning-stack/ir/late-sparse/colbert/) (MaxSim over token vectors), [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/) (residual compression) and [PLAID](/learning-stack/ir/late-sparse/plaid/) (the index MICE-P borrows for storage only).
+- **First stage:** [SPLADE-v3](/learning-stack/ir/late-sparse/splade-v3/) supplies MICE-P's candidates.
+- **Other ways to cut late-interaction cost:** [FLINT](/learning-stack/ir/late-sparse/flint/) (fixed-budget pooled vectors) and [pplx-embed-v2-late](/learning-stack/ir/late-sparse/pplx-embed-v2-late/) (small query encoder over a large model's index).

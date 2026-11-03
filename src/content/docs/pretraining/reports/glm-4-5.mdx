@@ -1,0 +1,68 @@
+---
+title: 'GLM-4.5: Agentic, Reasoning, and Coding (ARC) Foundation Models'
+description: Zhipu/Z.ai's 355B-total, 32B-active MoE trained with Muon on 23T tokens. Deeper and narrower than DeepSeek-V3 and Kimi K2, with 96 attention heads, QK-Norm and an MTP layer, then expert-model iteration and RL on the open-source slime framework.
+sidebar:
+  label: GLM-4.5
+  order: 21
+paper:
+  kind: paper
+  authors: GLM-4.5 Team (Aohan Zeng, Xin Lv, Qinkai Zheng, et al.)
+  year: 2025
+  arxiv: '2508.06471'
+  links:
+    paper: https://arxiv.org/abs/2508.06471
+    code: https://github.com/zai-org/GLM-4.5
+  track: pretraining
+  tier: extended
+  era: frontier
+  tags: [moe, muon, mtp, agentic, rl, hybrid-reasoning, open-weights]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'From Table 1 (hidden 5,120; 3 dense + 89 MoE layers + 1 MTP layer; 160 routed experts of intermediate dim 1,536, 8 active, 1 shared; 96 query heads and 8 KV heads of dim 128; dense FFN dim 12,288), reconstruct the 355B total and 32B active parameters, excluding embeddings.'
+    covers:
+      - 'One SwiGLU expert is 3 × 5,120 × 1,536 ≈ 23.6M parameters; 161 experts per MoE layer ≈ 3.8B.'
+      - 'Attention per layer: Q and O are 2 × 5,120 × 12,288 ≈ 126M, K and V are 2 × 5,120 × 1,024 ≈ 10.5M, so about 136M.'
+      - 'Total ≈ 89 × (3.8B + 0.14B) + 3 dense layers (≈ 0.6B) + the MTP MoE layer (≈ 3.9B) ≈ 355B; routed experts alone are about 336B.'
+      - 'Active ≈ 90 layers × (9 experts × 23.6M + 136M) + 0.6B ≈ 32B, so attention (about 12.5B) is over a third of active compute.'
+      - 'Having 96 heads (12,288 query dims) on a 5,120-wide model makes attention unusually heavy, a deliberate trade the authors justify by reasoning gains.'
+  - type: ablation
+    q: 'The report makes several recipe choices backed by internal comparisons: cosine vs. WSD learning rate, single-stage vs. multi-stage RL output length, and more vs. fewer attention heads. State each finding and the evidence given.'
+    covers:
+      - 'Cosine decay beat warmup-stable-decay: WSD models did worse on SimpleQA and MMLU, which the authors read as underfitting in the stable stage.'
+      - 'Single-stage RL at 64K output length beat progressively increasing lengths, which suffered an irreversible early drop (Fig. 6).'
+      - '2.5× more heads (96 for a 5,120 hidden dim) did not lower training loss but consistently improved MMLU and BBH.'
+      - 'These are single-lab comparisons at fixed budgets, so they show what worked here, not general laws.'
+  - type: connect
+    q: 'GLM-4.5 uses Muon, loss-free balance routing with sigmoid gates, and an MTP layer. Trace where each comes from and what GLM-4.5 changed relative to DeepSeek-V3 and Kimi K2.'
+    covers:
+      - 'Loss-free balancing, sigmoid gates and MTP come from DeepSeek-V3; GLM keeps a tiny sequence-level auxiliary loss (weight 0.0001) and freezes the bias update after 15T tokens.'
+      - 'Muon (Newton–Schulz 5 steps, momentum 0.95, update RMS 0.2) follows Moonlight and Kimi K2, applied to all matrices except embeddings, biases and RMSNorm weights.'
+      - 'Unlike V3 (61 layers, 256 experts) and K2 (61 layers, 384 experts), GLM-4.5 is deeper (92 layers) and narrower (5,120 hidden, 160 experts), since deeper models reasoned better.'
+      - 'It uses GQA with partial RoPE and QK-Norm instead of MLA.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** GLM-4.5 (355B total, 32B active) and GLM-4.5-Air (106B, 12B active) are open MoE models with hybrid reasoning: thinking and direct-answer modes. Trained on 23T tokens, GLM-4.5 scores 70.1% on TAU-Bench, 91.0% on AIME 24 and 64.2% on SWE-bench Verified. It ranks 3rd overall and 2nd on agentic tasks (behind o3) among the models the authors evaluated.
+
+## Key idea
+
+**Take the DeepSeek-V3 MoE recipe, but go deeper and narrower, and train with Muon.** Width shrinks (hidden 5,120, 160 experts, 8 routed + 1 shared) and depth grows (92 layers). Attention uses GQA with 96 query heads, 8 KV heads, partial RoPE and QK-Norm. One MoE layer is kept as an MTP head for speculative decoding.
+
+<KeyPoints>
+- **Data.** English and Chinese web in quality buckets (top bucket repeated over 3.2 epochs, after Nemotron-CC), SemDedup for templated pages, Fineweb-2 multilingual, tiered code with FIM, and classifier-selected math and science.
+- **Stages.** Pre-training at 4K, then mid-training: repo-level code and PRs at 32K, synthetic reasoning traces, then long-context and agent trajectories at 128K. RoPE base goes from 10K to 1M at the 32K step.
+- **Optimizer.** Muon for hidden matrices, cosine LR from 0 up to 2.5e-4, decaying to 2.5e-5. Batch size ramps from 16M to 64M tokens over the first 500B tokens. Weight decay 0.1, no dropout, MTP loss weight 0.3.
+- **Post-training.** Expert models (reasoning, agent, general chat) are trained with SFT and RL, then merged by self-distillation. RL uses GRPO, a difficulty curriculum and 64K outputs, on the slime framework (Megatron training with BF16 and FP8 rollouts).
+</KeyPoints>
+
+**Results and discussion.** GLM-4.5 beats GPT-4.1 and Gemini-2.5-Pro on SWE-bench Verified. GLM-4.5-Air matches or exceeds Qwen3-235B-A22B at the 100B scale. What transferred: it confirms that Muon works at 355B and 23T tokens in a second lab after Kimi K2, and that DeepSeek-V3's routing and MTP carry over to a different shape. slime is released as an open RL framework. The report does not give training precision for pre-training or total GPU hours.
+
+## Connections
+
+- [Muon](/learning-stack/pretraining/optimization/muon/) and [AdamW](/learning-stack/pretraining/optimization/adamw/).
+- [DeepSeek-V3](/learning-stack/pretraining/reports/deepseek-v3/) and [Kimi K2](/learning-stack/pretraining/reports/kimi-k2/), the two models compared in Table 1.
+- [Auxiliary-loss-free balancing](/learning-stack/pretraining/architecture/aux-loss-free-balancing/), [multi-token prediction](/learning-stack/pretraining/architecture/multi-token-prediction/) and [speculative decoding](/learning-stack/llm/efficiency/speculative-decoding/).
+- [GQA](/learning-stack/llm/efficiency/gqa/) and [MLA](/learning-stack/pretraining/architecture/mla/), the two attention choices.
+- [Qwen3](/learning-stack/pretraining/reports/qwen3/), which also has thinking and non-thinking modes.

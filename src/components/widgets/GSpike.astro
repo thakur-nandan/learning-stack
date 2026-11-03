@@ -1,0 +1,140 @@
+---
+// Interactive G_spike explorer: log-mean-exp of per-token surprise gaps, from mean-like to max-like as β grows.
+import './widget.css';
+interface Props {
+	gaps?: number[];
+}
+const { gaps = [0.3, 0.2, 8.1, 0.4, 0.3, 0.2] } = Astro.props;
+const uid = 'gspike-' + Math.random().toString(36).slice(2, 9);
+const BETAS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 8, 12, 20, 35, 50];
+---
+
+<div class="lw lw-gspike not-content" data-lw-gspike data-betas={JSON.stringify(BETAS)} role="group" aria-labelledby={`${uid}-t`}>
+	<p class="lw-title" id={`${uid}-t`}>Spike penalty and G_spike for a 6-token trajectory</p>
+	<p class="lw-hint">Formula from this page: penalty = (1/β)·log((1/T)·Σₜ exp(β·dₜ)), a log-mean-exp of the surprise gaps dₜ, and G_spike = exp(−λ·penalty). Small β → penalty ≈ mean gap; large β → penalty ≈ max gap.</p>
+	<div class="lw-controls lw-gspike-gaps">
+		{gaps.map((g, i) => (
+			<div class="lw-field">
+				<label for={`${uid}-d${i}`}><span>gap d<sub>{i + 1}</sub></span> <output data-o={`d${i}`}></output></label>
+				<input id={`${uid}-d${i}`} data-gap type="range" min="0" max="10" step="0.1" value={g} />
+			</div>
+		))}
+	</div>
+	<div class="lw-controls">
+		<div class="lw-field">
+			<label for={`${uid}-b`}>β (sharpness) <output data-o="b"></output></label>
+			<input id={`${uid}-b`} data-in="b" type="range" min="0" max={BETAS.length - 1} step="1" value={BETAS.indexOf(5)} />
+		</div>
+		<div class="lw-field">
+			<label for={`${uid}-l`}>λ (penalty weight) <output data-o="l"></output></label>
+			<input id={`${uid}-l`} data-in="l" type="range" min="0.1" max="2" step="0.1" value="1" />
+		</div>
+	</div>
+	<div class="lw-row">
+		<span class="lw-label">Presets:</span>
+		<button type="button" data-preset="0.3,0.2,8.1,0.4,0.3,0.2">one spike (shortcut)</button>
+		<button type="button" data-preset="0.9,0.8,0.7,0.88,0.6,0.5">smooth (legible detour)</button>
+		<button type="button" data-preset="2,2,2,2,2,2">all equal</button>
+	</div>
+	<div class="lw-out">
+		<ul class="lw-stats" aria-live="polite">
+			<li>mean gap = <b data-o="mean"></b></li>
+			<li>max gap = <b data-o="max"></b></li>
+			<li>penalty (log-mean-exp) = <b data-o="lme"></b></li>
+			<li>G_spike = <b data-o="g"></b></li>
+		</ul>
+		<div class="lw-gspike-meter" aria-hidden="true"><span>mean</span><div><i data-o="meter"></i></div><span>max</span></div>
+		<p class="lw-note" data-o="msg" aria-live="polite"></p>
+		<div data-o="chart" role="img" aria-label="Bar chart of the six surprise gaps with lines for the mean, the max and the log-mean-exp penalty"></div>
+	</div>
+</div>
+
+<style is:global>
+	.lw-gspike .lw-gspike-gaps { grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); }
+	.lw-gspike .lw-gspike-meter { display: flex; align-items: center; gap: 0.5rem; max-width: 28rem; font-size: var(--sl-text-xs); color: var(--sl-color-gray-2); }
+	.lw-gspike .lw-gspike-meter div { flex: 1; height: 0.5rem; border-radius: 999px; background: var(--sl-color-gray-5); position: relative; }
+	.lw-gspike .lw-gspike-meter i { position: absolute; top: -0.25rem; width: 0.9rem; height: 0.9rem; margin-left: -0.45rem; border-radius: 50%; background: var(--sl-color-accent); border: 2px solid var(--sl-color-bg); }
+	.lw-gspike svg { max-width: 30rem; margin-top: 0.5rem; }
+	.lw-gspike .gs-bar { fill: var(--sl-color-gray-4); }
+	.lw-gspike .gs-bar.top { fill: var(--ls-warn); }
+	.lw-gspike .gs-axis { stroke: var(--sl-color-gray-3); }
+	.lw-gspike .gs-mean { stroke: var(--sl-color-gray-2); stroke-dasharray: 5 3; stroke-width: 1.5; }
+	.lw-gspike .gs-max { stroke: var(--ls-bad); stroke-dasharray: 2 2; stroke-width: 1.5; }
+	.lw-gspike .gs-lme { stroke: var(--sl-color-accent); stroke-width: 3; }
+	.lw-gspike text { fill: var(--sl-color-gray-2); font-size: 10px; font-family: var(--sl-font, sans-serif); }
+	.lw-gspike text.gs-lme-t { fill: var(--sl-color-accent); font-weight: 700; }
+</style>
+
+<script>
+	// Numerically stable log-mean-exp: m + (1/β)·log(mean(exp(β(g − m)))).
+	const lme = (g: number[], b: number) => {
+		const m = Math.max(...g);
+		return m + Math.log(g.reduce((s, x) => s + Math.exp(b * (x - m)), 0) / g.length) / b;
+	};
+
+	function init(root: HTMLElement) {
+		const q = (s: string) => root.querySelector(s) as HTMLElement;
+		const BETAS: number[] = JSON.parse(root.dataset.betas || '[5]');
+		const gapIns = Array.from(root.querySelectorAll<HTMLInputElement>('[data-gap]'));
+		const inB = q('[data-in="b"]') as HTMLInputElement;
+		const inL = q('[data-in="l"]') as HTMLInputElement;
+
+		const render = () => {
+			const g = gapIns.map((x) => parseFloat(x.value));
+			const b = BETAS[parseInt(inB.value, 10)];
+			const lam = parseFloat(inL.value);
+			const mean = g.reduce((s, x) => s + x, 0) / g.length;
+			const max = Math.max(...g);
+			const pen = lme(g, b);
+			const G = Math.exp(-lam * pen);
+			g.forEach((x, i) => (q(`[data-o="d${i}"]`).textContent = x.toFixed(1)));
+			q('[data-o="b"]').textContent = String(b);
+			inB.setAttribute('aria-valuetext', `β = ${b}`);
+			q('[data-o="l"]').textContent = lam.toFixed(1);
+			q('[data-o="mean"]').textContent = mean.toFixed(3);
+			q('[data-o="max"]').textContent = max.toFixed(3);
+			q('[data-o="lme"]').textContent = pen.toFixed(3);
+			q('[data-o="g"]').textContent = G < 1e-3 ? G.toExponential(2) : G.toFixed(3);
+			const span = max - mean;
+			const frac = span < 1e-9 ? 0 : Math.min(1, Math.max(0, (pen - mean) / span));
+			(q('[data-o="meter"]') as HTMLElement).style.left = `${(100 * frac).toFixed(1)}%`;
+			q('[data-o="msg"]').textContent =
+				span < 1e-9
+					? `All gaps are equal, so mean = max = penalty = ${pen.toFixed(2)} for every β.`
+					: `At β = ${b} the penalty sits ${Math.round(100 * frac)}% of the way from the mean gap to the max gap (it always lies between max(mean, max − ln(T)/β) = ${Math.max(mean, max - Math.log(g.length) / b).toFixed(2)} and max).`;
+			q('[data-o="chart"]').innerHTML = chart(g, mean, max, pen);
+		};
+		[...gapIns, inB, inL].forEach((x) => x.addEventListener('input', render));
+		root.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) =>
+			btn.addEventListener('click', () => {
+				(btn.dataset.preset as string).split(',').forEach((v, i) => gapIns[i] && (gapIns[i].value = v));
+				render();
+			}),
+		);
+		render();
+	}
+
+	function chart(g: number[], mean: number, max: number, pen: number): string {
+		const W = 320, H = 170, pl = 28, pr = 70, pt = 8, pb = 22;
+		const ymax = Math.max(1, Math.ceil(max));
+		const Y = (v: number) => pt + (1 - v / ymax) * (H - pt - pb);
+		const bw = (W - pl - pr) / g.length;
+		const bars = g
+			.map((v, i) => `<rect class="gs-bar${v === max && max > mean ? ' top' : ''}" x="${(pl + i * bw + bw * 0.15).toFixed(1)}" y="${Y(v).toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${(Y(0) - Y(v)).toFixed(1)}"/><text x="${(pl + i * bw + bw / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle">d${i + 1}</text>`)
+			.join('');
+		const line = (cls: string, v: number, label: string, dy = 3) =>
+			`<line class="${cls}" x1="${pl}" x2="${W - pr + 4}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="${cls}-t" x="${W - pr + 7}" y="${(Y(v) + dy).toFixed(1)}">${label}</text>`;
+		// Nudge labels apart when lines nearly overlap.
+		const near = (a: number, b: number) => Math.abs(Y(a) - Y(b)) < 11;
+		return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true" focusable="false">
+<line class="gs-axis" x1="${pl}" x2="${pl}" y1="${pt}" y2="${Y(0)}"/><line class="gs-axis" x1="${pl}" x2="${W - pr}" y1="${Y(0)}" y2="${Y(0)}"/>
+<text x="${pl - 4}" y="${Y(0) + 3}" text-anchor="end">0</text><text x="${pl - 4}" y="${Y(ymax) + 8}" text-anchor="end">${ymax}</text>
+${bars}
+${line('gs-mean', mean, `mean ${mean.toFixed(2)}`, near(mean, pen) ? 12 : 3)}
+${line('gs-max', max, `max ${max.toFixed(2)}`, near(max, pen) ? -6 : 3)}
+${line('gs-lme', pen, `LME ${pen.toFixed(2)}`, near(max, pen) ? 8 : near(mean, pen) ? -4 : 3)}
+</svg>`;
+	}
+
+	document.querySelectorAll<HTMLElement>('[data-lw-gspike]').forEach(init);
+</script>

@@ -1,0 +1,183 @@
+---
+// Interactive GRPO group-advantage calculator: edit G rewards, see mean/std and per-rollout advantages.
+import './widget.css';
+interface Props {
+	rewards?: number[];
+}
+const { rewards = [1, 0, 1, 0, 0, 0, 0, 0] } = Astro.props;
+const uid = 'grpo-' + Math.random().toString(36).slice(2, 9);
+---
+
+<div class="lw lw-grpo not-content" data-lw-grpo data-rewards={JSON.stringify(rewards)} role="group" aria-labelledby={`${uid}-t`}>
+	<p class="lw-title" id={`${uid}-t`}>GRPO group advantages</p>
+	<p class="lw-hint">One question, G sampled rollouts. Click a rollout's button to flip its reward between 1 (correct) and 0 (wrong), or type any number. Every token of rollout i gets the same advantage.</p>
+	<div class="lw-controls">
+		<div class="lw-field">
+			<label for={`${uid}-g`}>Group size G <output data-o="gv"></output></label>
+			<input id={`${uid}-g`} data-in="g" type="range" min="2" max="16" step="1" value={rewards.length} />
+		</div>
+		<div class="lw-field">
+			<span class="lw-label">Normalization</span>
+			<div class="lw-row" style="margin:0">
+				<button type="button" data-in="drgrpo" aria-pressed="false">Dr. GRPO: no std division</button>
+			</div>
+		</div>
+		<div class="lw-field">
+			<span class="lw-label">Std convention</span>
+			<div class="lw-row" style="margin:0">
+				<button type="button" data-in="sample" aria-pressed="false">Sample std (÷ G−1)</button>
+			</div>
+		</div>
+	</div>
+	<div class="lw-row">
+		<span class="lw-label">Presets:</span>
+		<button type="button" data-preset="one">one correct</button>
+		<button type="button" data-preset="most">all but one correct</button>
+		<button type="button" data-preset="none">all wrong</button>
+		<button type="button" data-preset="graded">graded rewards</button>
+	</div>
+	<div class="lw-out">
+		<ul class="lw-stats" aria-live="polite">
+			<li>mean = <b data-o="mean"></b></li>
+			<li>std = <b data-o="std"></b></li>
+			<li>Σ advantages = <b data-o="sum"></b></li>
+		</ul>
+		<p class="lw-note" data-o="msg" aria-live="polite"></p>
+		<table>
+			<thead>
+				<tr><th scope="col">rollout</th><th scope="col">reward rᵢ</th><th scope="col">rᵢ − mean</th><th scope="col" data-o="advh">advantage</th><th scope="col" class="lw-grpo-barh">bar</th></tr>
+			</thead>
+			<tbody data-o="rows"></tbody>
+		</table>
+	</div>
+</div>
+
+<style is:global>
+	.lw-grpo td.lw-grpo-reward { display: flex; gap: 0.35rem; align-items: center; justify-content: center; }
+	.lw-grpo td.lw-grpo-reward input { width: 4.2rem; }
+	.lw-grpo td.lw-grpo-reward button { min-width: 2.8rem; white-space: nowrap; padding: 0.1rem 0.4rem; }
+	.lw-grpo .lw-grpo-bar { position: relative; width: 9rem; height: 0.8rem; }
+	.lw-grpo .lw-grpo-bar::before { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; border-left: 1px solid var(--sl-color-gray-3); }
+	.lw-grpo .lw-grpo-bar span { position: absolute; top: 0.1rem; bottom: 0.1rem; border-radius: 2px; }
+	.lw-grpo .lw-grpo-bar span.pos { background: var(--ls-ok); }
+	.lw-grpo .lw-grpo-bar span.neg { background: var(--ls-bad); }
+	@media (max-width: 40rem) {
+		.lw-grpo .lw-grpo-bar { width: 4.5rem; }
+	}
+</style>
+
+<script>
+	const PRESETS: Record<string, (G: number) => number[]> = {
+		one: (G) => Array.from({ length: G }, (_, i) => (i === 0 ? 1 : 0)),
+		most: (G) => Array.from({ length: G }, (_, i) => (i === G - 1 ? 0 : 1)),
+		none: (G) => Array(G).fill(0),
+		graded: (G) => Array.from({ length: G }, (_, i) => ((i * 7) % 11) / 10),
+	};
+	const f3 = (x: number) => {
+		const s = (Math.abs(x) < 5e-4 ? 0 : x).toFixed(3);
+		return x > 5e-4 ? '+' + s : s;
+	};
+
+	function init(root: HTMLElement) {
+		const q = (s: string) => root.querySelector(s) as HTMLElement;
+		const inG = q('[data-in="g"]') as HTMLInputElement;
+		const btnDr = q('[data-in="drgrpo"]') as HTMLButtonElement;
+		const btnSample = q('[data-in="sample"]') as HTMLButtonElement;
+		const tbody = q('[data-o="rows"]');
+		let rewards: number[] = JSON.parse(root.dataset.rewards || '[1,0,0,0]');
+
+		const buildRows = () => {
+			tbody.innerHTML = '';
+			rewards.forEach((r, i) => {
+				const tr = document.createElement('tr');
+				tr.innerHTML = `<th scope="row">${i + 1}</th>
+<td class="lw-grpo-reward"><button type="button" data-toggle aria-label="Rollout ${i + 1}: toggle correct or wrong"></button><input type="number" step="0.1" min="-10" max="10" aria-label="Rollout ${i + 1} reward" /></td>
+<td data-c="centered"></td><td data-c="adv"></td><td><div class="lw-grpo-bar" aria-hidden="true"><span></span></div></td>`;
+				const btn = tr.querySelector('button') as HTMLButtonElement;
+				const num = tr.querySelector('input') as HTMLInputElement;
+				num.value = String(r);
+				btn.addEventListener('click', () => {
+					rewards[i] = rewards[i] === 1 ? 0 : 1;
+					num.value = String(rewards[i]);
+					render();
+				});
+				num.addEventListener('input', () => {
+					const v = parseFloat(num.value);
+					if (Number.isFinite(v)) {
+						rewards[i] = v;
+						render();
+					}
+				});
+				tbody.appendChild(tr);
+			});
+		};
+
+		const render = () => {
+			const G = rewards.length;
+			const dr = btnDr.getAttribute('aria-pressed') === 'true';
+			const sample = btnSample.getAttribute('aria-pressed') === 'true';
+			const mean = rewards.reduce((a, b) => a + b, 0) / G;
+			const ss = rewards.reduce((a, b) => a + (b - mean) ** 2, 0);
+			const std = Math.sqrt(ss / (sample ? G - 1 : G));
+			const allEqual = std < 1e-9;
+			const adv = rewards.map((r) => (allEqual ? 0 : dr ? r - mean : (r - mean) / std));
+			const maxAbs = Math.max(1e-9, ...adv.map(Math.abs));
+			q('[data-o="gv"]').textContent = String(G);
+			q('[data-o="mean"]').textContent = mean.toFixed(3);
+			q('[data-o="std"]').textContent = std.toFixed(3) + (sample ? ' (sample)' : ' (population)');
+			q('[data-o="sum"]').textContent = f3(adv.reduce((a, b) => a + b, 0));
+			q('[data-o="advh"]').textContent = dr ? 'advantage = rᵢ − mean' : 'advantage = (rᵢ − mean) / std';
+			Array.from(tbody.rows).forEach((tr, i) => {
+				const btn = tr.querySelector('button') as HTMLButtonElement;
+				const num = tr.querySelector('input') as HTMLInputElement;
+				if (document.activeElement !== num && parseFloat(num.value) !== rewards[i]) num.value = String(rewards[i]);
+				btn.textContent = rewards[i] === 1 ? '✓ 1' : rewards[i] === 0 ? '✗ 0' : '·';
+				btn.setAttribute('aria-pressed', String(rewards[i] === 1));
+				const a = adv[i];
+				const c = tr.querySelector('[data-c="centered"]') as HTMLElement;
+				c.textContent = f3(rewards[i] - mean);
+				const ac = tr.querySelector('[data-c="adv"]') as HTMLElement;
+				ac.textContent = f3(a);
+				ac.className = a > 5e-4 ? 'pos' : a < -5e-4 ? 'neg' : '';
+				const bar = tr.querySelector('.lw-grpo-bar span') as HTMLElement;
+				const w = (Math.abs(a) / maxAbs) * 50;
+				bar.className = a >= 0 ? 'pos' : 'neg';
+				bar.style.width = `${w}%`;
+				bar.style.left = a >= 0 ? '50%' : `${50 - w}%`;
+			});
+			let msg: string;
+			if (allEqual)
+				msg = `All ${G} rewards are equal, so every rᵢ − mean is 0 and the std is 0. Advantage is set to 0: this group gives no learning signal (DAPO filters such groups out).`;
+			else if (dr)
+				msg = 'Dr. GRPO: advantages are only mean-centred. Groups with a small reward spread (very easy or very hard questions) are no longer scaled up.';
+			else
+				msg = `Dividing by std = ${std.toFixed(3)} rescales the group to unit spread, so a rare success gets a large advantage. Signs match rᵢ − mean.`;
+			q('[data-o="msg"]').textContent = msg;
+			q('[data-o="msg"]').classList.toggle('warn', allEqual);
+		};
+
+		inG.addEventListener('input', () => {
+			const G = parseInt(inG.value, 10);
+			rewards = rewards.slice(0, G).concat(Array(Math.max(0, G - rewards.length)).fill(0));
+			buildRows();
+			render();
+		});
+		[btnDr, btnSample].forEach((b) =>
+			b.addEventListener('click', () => {
+				b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+				render();
+			}),
+		);
+		root.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((b) =>
+			b.addEventListener('click', () => {
+				rewards = PRESETS[b.dataset.preset as string](rewards.length);
+				buildRows();
+				render();
+			}),
+		);
+		buildRows();
+		render();
+	}
+
+	document.querySelectorAll<HTMLElement>('[data-lw-grpo]').forEach(init);
+</script>

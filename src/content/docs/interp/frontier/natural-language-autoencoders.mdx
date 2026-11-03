@@ -1,0 +1,82 @@
+---
+title: Natural Language Autoencoders Produce Unsupervised Explanations of LLM Activations
+description: An activation verbalizer writes text from an activation and an activation reconstructor maps the text back; trained jointly with RL on reconstruction, the text becomes a readable explanation used in real model audits.
+sidebar:
+  label: Natural language autoencoders
+  order: 11
+paper:
+  kind: blog
+  authors: Kit Fraser-Taliente, Subhash Kantamneni, Euan Ong, … Joshua Batson, Jack Lindsey, Samuel Zimmerman, Samuel Marks (Anthropic)
+  year: 2026
+  venue: Transformer Circuits Thread
+  links:
+    paper: https://transformer-circuits.pub/2026/nla/index.html
+    code: https://github.com/kitft/natural_language_autoencoders
+  track: interp
+  tier: extended
+  era: frontier
+  tags: [activation-explanation, autoencoders, auditing, evaluation-awareness, grpo]
+  minutes: 40
+  rubric: { F: 1, S: 0, L: 2, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Write the NLA objective and derive the separate updates for the reconstructor (AR) and verbalizer (AV). Why does the AV need reinforcement learning?'
+    covers:
+      - 'Loss L = E over h and z ~ AV(·|h) of the squared error between h and AR(z).'
+      - 'AR parameters appear only inside AR(z), so its update is ordinary MSE regression with sampled z as inputs and h as targets.'
+      - 'AV parameters appear only in the sampling distribution of discrete text z, so the gradient cannot flow through z; minimising L is an RL problem with reward −||h − AR(z)||² (in practice −log of it).'
+      - 'They use GRPO over a group of sampled explanations, with a KL penalty to the warm-started AV to keep the text fluent.'
+  - type: mechanism
+    q: 'Nothing in the reconstruction loss asks for readable or true text. What keeps NLA explanations interpretable, and what failure modes remain?'
+    covers:
+      - 'Both modules are warm-started by SFT on (activation, Claude-written summary) pairs, giving FVE around 0.3–0.4 and a readable style that persists.'
+      - 'The KL penalty toward the initial AV prevents drift into private codes.'
+      - 'Remaining risks: confabulated specifics (wrong names that are thematically right), steganography, and the AV making inferences beyond what the activation holds.'
+      - 'In the limit the AV could copy the context verbatim or emit text only the AR can invert; the authors call this a degenerate objective that is benign so far.'
+  - type: connect
+    q: 'Compare NLAs with sparse autoencoders as tools for auditing a model with a hidden objective.'
+    covers:
+      - 'An SAE expresses an activation as a sparse sum of dictionary features; its vocabulary is limited to concepts frequent in its training data.'
+      - 'An NLA expresses it as free text, so it can name rare or composed concepts, e.g. "known reward model biases".'
+      - 'In the audit of the reward-model-sycophancy organism, NLA agents found the root cause without training-data access, while SAEs trained on generic data did not help.'
+      - 'NLAs lack mechanistic grounding: you cannot tell which part of the activation produced which claim, whereas SAE features are linear directions you can ablate.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Train two copies of a model: one that reads an activation and writes a description (the activation verbalizer, AV), and one that reads the description and rebuilds the activation (the activation reconstructor, AR). The learning signal is only reconstruction (with RL for the AV, a supervised warm start and a KL penalty that keeps the text fluent), yet the descriptions become informative, readable explanations. Anthropic used them in the pre-deployment audit of Claude Opus 4.6, including to surface evaluation awareness that the model never verbalised.
+
+## Key idea
+
+The objective is $\mathcal{L}=\mathbb{E}_{h_l}\mathbb{E}_{z\sim AV(\cdot\mid h_l)}\|h_l-AR(z)\|_2^2$.
+
+- **The AV** inserts the scaled activation in place of a special token embedding and samples text.
+- **The AR** is the model truncated to layer $l$, plus a learned affine map on the final token.
+- **Training.** The AR takes a regression step; the AV is updated with GRPO on the reward $-\log\|h_l-AR(z)\|^2$, with a KL penalty to its initialisation.
+- **Warm start.** Before RL, the AV and AR are fine-tuned on (activation, summary) and (summary, activation) pairs, with summaries written by Claude Opus 4.5; this yields about 0.3–0.4 FVE.
+- **Quality** is reported as the fraction of variance explained (FVE). The released NLAs reach 0.6–0.8 FVE, growing roughly linearly in log(training steps).
+
+**One training step, for readers new to RL.** GRPO (see the [GRPO lesson](/learning-stack/rl/reasoning/deepseekmath-grpo/)) needs no value network:
+
+1. **AV samples.** For each activation $h_l$ in the batch, the AV generates a small group of candidate explanations $z$.
+2. **AR reconstructs.** The AR maps each $z$ back to an activation, and the AR takes one ordinary regression step on $\|h_l-AR(z)\|^2$.
+3. **Reward.** Each explanation gets reward $-\log\|h_l-AR(z)\|^2$, with the AR treated as a fixed scorer for this step.
+4. **Relative policy update.** Each explanation's advantage is its reward relative to the others in its group; the AV raises the probability of better-than-average explanations and lowers the rest.
+
+The **reconstruction reward is the only learning signal** about content. The KL penalty toward the warm-started AV is a regulariser: it does not reward any particular content, it only stops the text drifting into fluent-looking but unreadable codes. Nothing in the objective explicitly rewards faithful or interpretable explanations, which is why confabulation needs separate checks.
+
+<KeyPoints>
+- Unsupervised discovery like SAEs, with output you can read like activation oracles.
+- Confabulation is the key limitation: specifics can be false while the theme is right. Claims repeated across adjacent tokens are more reliable.
+- NLA-measured evaluation awareness moves as predicted when transcripts are made more or less realistic, even when verbalised awareness is near zero.
+- Editing an explanation and reconstructing it gives a steering vector, so hypotheses can be tested causally.
+</KeyPoints>
+
+**Results.** Five prediction evaluations improve with training for Haiku 3.5, Haiku 4.5 and Opus 4.6 NLAs, some only modestly (classification 83% → 86% for Opus 4.6). In the auditing game on the reward-model-sycophancy model organism, NLA-equipped agents find the root cause without any training-data access. They also improve win rates when full data is available, while SAEs trained on generic data do not help. Code and NLAs are released for Qwen-2.5-7B, Gemma-3-12B, Gemma-3-27B and Llama-3.3-70B.
+
+## Connections
+
+- [Auditing hidden objectives](/learning-stack/interp/frontier/auditing-hidden-objectives/) is the model organism and auditing game used here.
+- [Towards monosemanticity](/learning-stack/interp/features/towards-monosemanticity/) is the SAE baseline NLAs are compared against.
+- [Weight-space programming](/learning-stack/interp/weights/weight-space-programming/) is the same "LLM reads another model" idea, applied to weights instead of activations.
+- [Activation addition](/learning-stack/interp/causal/activation-addition/): AR outputs act as steering vectors.

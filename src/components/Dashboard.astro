@@ -1,0 +1,145 @@
+---
+import { getCollection } from 'astro:content';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const trackNames: Record<string, string> = {
+	ir: 'Information Retrieval',
+	rl: 'Reinforcement Learning',
+	agents: 'Agents',
+	evals: 'Benchmarks & Evaluation',
+	llm: 'LLM Foundations',
+	pretraining: 'Pretraining',
+	interp: 'Interpretability',
+	decisions: 'Decision Models',
+	talks: 'Talks & advice',
+};
+const entries = (await getCollection('docs'))
+	.filter((e) => (e.data as any).paper)
+	.map((e) => {
+		const p = (e.data as any).paper;
+		return {
+			id: e.id,
+			href: `${base}/${e.id}/`,
+			title: e.data.title,
+			track: p.track,
+			tier: p.tier,
+			era: p.era,
+			kind: p.kind,
+			minutes: p.minutes,
+			nQ: (e.data as any).questions?.length ?? 0,
+		};
+	})
+	.sort((a, b) => a.id.localeCompare(b.id));
+---
+
+<div class="dashboard not-content">
+	<ls-dashboard>
+		<script type="application/json" class="dash-data" set:html={JSON.stringify({ entries, trackNames })} />
+		<div class="dash-tracks"></div>
+		<p class="dash-note">Only pages with a paper card are tracked; overview pages are not. "Next unread" follows catalogue order, so check each page's prerequisites, or follow the <a href="/learning-stack/start/paths/">learning paths</a>.</p>
+		<div class="dash-controls">
+			<label>Track <select class="f-track"><option value="">All</option>{Object.entries(trackNames).map(([k, v]) => <option value={k}>{v}</option>)}</select></label>
+			<label>Status <select class="f-status"><option value="">All</option><option>unread</option><option>skipped</option><option>skimmed</option><option>read</option><option>mastered</option></select></label>
+			<label>Tier <select class="f-tier"><option value="">All</option><option>core</option><option>extended</option></select></label>
+		</div>
+		<table class="dash-table">
+			<thead><tr><th>Item</th><th>Track</th><th>Tier</th><th>Status</th><th>Questions</th></tr></thead>
+			<tbody></tbody>
+		</table>
+		<div class="dash-io">
+			<button type="button" class="b-export">Export progress (JSON)</button>
+			<label class="b-import">Import progress <input type="file" accept="application/json" hidden /></label>
+			<button type="button" class="b-reset">Reset all</button>
+			<span class="io-msg" aria-live="polite"></span>
+		</div>
+	</ls-dashboard>
+</div>
+
+<script>
+	import { load, exportJSON, importJSON, resetAll } from '../scripts/progress';
+
+	class LsDashboard extends HTMLElement {
+		connectedCallback() {
+			const { entries, trackNames } = JSON.parse(this.querySelector('.dash-data')!.textContent!);
+			const $ = <T extends Element>(s: string) => this.querySelector<T>(s)!;
+			const tracksEl = $('.dash-tracks');
+			const tbody = $('tbody');
+			const fTrack = $<HTMLSelectElement>('.f-track');
+			const fStatus = $<HTMLSelectElement>('.f-status');
+			const fTier = $<HTMLSelectElement>('.f-tier');
+			const msg = $('.io-msg');
+
+			const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+			const render = () => {
+				const items = load().items;
+				const statusOf = (id: string) => items[id]?.status ?? 'unread';
+
+				tracksEl.innerHTML = Object.entries<string>(trackNames)
+					.map(([k, name]) => {
+						const list = entries.filter((e: any) => e.track === k);
+						if (!list.length) return '';
+						const done = list.filter((e: any) => ['read', 'mastered'].includes(statusOf(e.id))).length;
+						const mastered = list.filter((e: any) => statusOf(e.id) === 'mastered').length;
+						const skipped = list.filter((e: any) => statusOf(e.id) === 'skipped').length;
+						const qDone = list.reduce((a: number, e: any) => a + (items[e.id]?.qa?.done?.length ?? 0), 0);
+						const next = list.find((e: any) => e.tier === 'core' && statusOf(e.id) === 'unread') ?? list.find((e: any) => statusOf(e.id) === 'unread');
+						const pct = Math.round((100 * done) / list.length);
+						return `<div class="dash-card">
+							<p class="dc-name">${esc(name)}</p>
+							<div class="dc-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+							<p class="dc-stats">${done}/${list.length} read · ${mastered} mastered${skipped ? ` · ${skipped} skipped` : ''}${qDone ? ` · ${qDone} questions answered` : ''}</p>
+							${next ? `<p class="dc-next">Next unread (catalogue order, not prerequisite order): <a href="${next.href}">${esc(next.title)}</a></p>` : done === list.length ? '<p class="dc-next">Track complete 🎉</p>' : '<p class="dc-next">No unread items</p>'}
+						</div>`;
+					})
+					.join('');
+
+				const rows = entries.filter(
+					(e: any) =>
+						(!fTrack.value || e.track === fTrack.value) &&
+						(!fStatus.value || statusOf(e.id) === fStatus.value) &&
+						(!fTier.value || e.tier === fTier.value),
+				);
+				tbody.innerHTML = rows
+					.map((e: any) => {
+						const qa = items[e.id]?.qa;
+						return `<tr>
+							<td><a href="${e.href}">${esc(e.title)}</a> <small>${e.kind} · ${e.era}</small></td>
+							<td>${esc(trackNames[e.track])}</td>
+							<td>${e.tier}</td>
+							<td><span class="st st-${statusOf(e.id)}">${statusOf(e.id)}</span></td>
+							<td>${e.nQ ? `${qa?.done?.length ?? 0}/${e.nQ}` : ''}</td>
+						</tr>`;
+					})
+					.join('');
+			};
+
+			[fTrack, fStatus, fTier].forEach((s) => s.addEventListener('change', render));
+			window.addEventListener('ls-progress', render);
+			window.addEventListener('storage', render);
+
+			$('.b-export').addEventListener('click', () => {
+				const blob = new Blob([exportJSON()], { type: 'application/json' });
+				const a = document.createElement('a');
+				a.href = URL.createObjectURL(blob);
+				a.download = `learning-stack-progress-${new Date().toISOString().slice(0, 10)}.json`;
+				a.click();
+				URL.revokeObjectURL(a.href);
+			});
+			$<HTMLInputElement>('.b-import input').addEventListener('change', async (ev) => {
+				const file = (ev.target as HTMLInputElement).files?.[0];
+				if (!file) return;
+				try {
+					msg.textContent = `Imported ${importJSON(await file.text())} items.`;
+				} catch (err) {
+					msg.textContent = `Import failed: ${(err as Error).message}`;
+				}
+			});
+			$('.b-reset').addEventListener('click', () => {
+				if (confirm('Erase all reading status, notes and question check-offs in this browser?')) resetAll();
+			});
+			render();
+		}
+	}
+	customElements.define('ls-dashboard', LsDashboard);
+</script>

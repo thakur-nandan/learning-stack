@@ -1,0 +1,93 @@
+---
+title: The decision-model landscape
+description: One table comparing every decision model and decision API in this section (backbone, readout, inputs, access, price and headline claim), plus a worked example of choosing one with Hamel Husain and Antaripa Saha's data.
+sidebar:
+  label: Landscape (comparison)
+  order: 5
+questions:
+  - type: derive
+    q: 'From the worked example: at its in-sample tuned threshold, Perplexity Decider 1.1 catches 52 of 61 failures and flags 13 of 37 passes; OpenAI Decisions catches 54 of 61 and flags 8 of 37. Both look acceptable on a dataset where 62% of traces fail. Compute each model''s precision if only 10% of production traces fail, and explain what this means for the 0.80 precision floor.'
+    covers:
+      - 'Perplexity: TPR = 52/61 ≈ 0.852, FPR = 13/37 ≈ 0.351. At a 10% base rate, precision = 0.1·0.852 / (0.1·0.852 + 0.9·0.351) ≈ 0.085/0.401 ≈ 0.21.'
+      - 'OpenAI: TPR = 54/61 ≈ 0.885, FPR = 8/37 ≈ 0.216. Precision ≈ 0.0885/(0.0885 + 0.195) ≈ 0.31.'
+      - 'Precision depends on the base rate; recall and FPR do not. A floor met on a failure-rich labelled set does not hold in production, where most flagged traces would then be false alarms.'
+      - 'Fixes: label a sample drawn at the production base rate, or set the threshold from a target FPR and the expected base rate; report recall and FPR (or the ROC operating point) alongside precision.'
+  - type: design
+    q: 'You monitor 1 million agent traces a month for one failure mode. Using the per-100-trace costs from the worked example (OpenAI about 3.72 US cents, Jev 1.90, d1-ultra 1.52, Perplexity 0.82, d1 0.72), compute the monthly cost of each, and choose a model when a human reviewer costs 0.50 USD per flagged trace. Which number dominates the decision?'
+    covers:
+      - 'Monthly model cost: OpenAI ≈ 372 USD, Jev ≈ 190, d1-ultra ≈ 152, Perplexity ≈ 82, d1 ≈ 72. The spread between the most and least expensive is about 300 USD.'
+      - 'Review cost dominates: every 1% of traces flagged is 10,000 reviews, or 5,000 USD. A model whose false-positive rate is a few points lower saves more than the whole model bill.'
+      - 'So pick on the operating point (FPR at the required recall), not on price. In the study OpenAI had the lowest FPR at comparable recall, which can easily pay for its higher token price.'
+      - 'Validate on labels drawn at the production base rate and re-check after any model alias update, because the threshold, and hence the review load, moves with the model.'
+  - type: connect
+    q: 'The table lists four ways to read a decision out of a language model: a trained head on a hidden state (Perplexity Decider, Clef), summed log-probabilities of option-number suffixes (LLM-as-Jev), single-letter logits with a temperature (SemIf, Cygnet, jqv), and prior-corrected, rotation-averaged option logits (AnyJev). Explain precisely how these differ, and when the letter-logit readout is a special case of the suffix readout.'
+    covers:
+      - 'A trained head replaces the vocabulary projection with a small matrix (Perplexity: 255 rows), so the answer space is fixed by the head and the backbone is adapted to it. Nothing is read from the language-model vocabulary.'
+      - 'The suffix readout keeps the LM head and scores multi-token suffixes such as "12]", with a softmax over candidates. A letter readout is the special case where every suffix is one token, which caps K at 26.'
+      - 'Prior correction and rotation averaging (AnyJev) can be applied on top of any vocabulary readout to reduce label and position bias at the price of more prefills.'
+      - 'All four still need a threshold tuned on labels for a yes/no decision. The readout changes the ranking quality and the probability scale, not the need for calibration.'
+  - type: critique
+    q: 'Almost every row of the comparison table has a headline number showing the model beats Jev, yet the numbers come from different suites (a workflow eval, the Decision Index, JevBench public, BANKING77, 112 internal evaluations, BrowseComp-Plus). Explain why the table cannot be read as a ranking and what evidence would support one.'
+    covers:
+      - 'Each headline is on a suite chosen by the reporter, usually the vendor. Suites differ in tasks, versions, number of items, and whether the model trained on their train splits.'
+      - 'Public JevBench is contaminated: Table 15 of LLM-as-Jev shows every model falling to 24–38 on sealed items, where chance is about 29. Small suites (231 items) have intervals of several points.'
+      - 'Independent comparisons on one fixed task (Hamel and Saha''s traces, Benchmark Heaven, "To Jev or Not to Jev") show much smaller gaps, and they report calibration and cost as well.'
+      - 'A ranking needs the same labelled data, the same threshold-tuning protocol, accuracy and calibration together, and cost, which is what the Hamel procedure provides for one task.'
+---
+
+The rest of this section explains each model; this page puts them side by side. **Read the last column with care.** Each headline number comes from a different suite and, in most cases, from the vendor. The only like-for-like comparison of hosted models on one labelled task is [Hamel Husain and Antaripa Saha's study](/learning-stack/decisions/evaluation/hamel-decision-model-evals/), which the worked example below uses.
+
+## Comparison table
+
+Prices are USD per million input tokens; output is free for every model listed. Dates are 2026.
+
+| Model (org) | Released | Backbone / size | Readout | Inputs | Access, license | Price | Headline claim (source) |
+|---|---|---|---|---|---|---|---|
+| [Jev](/learning-stack/decisions/models/jev/) 1.13 / 1.14 (TypeSafe) | Sep 15; 1.14 Oct 14 | undisclosed | proprietary "parallel sampler", RLCD training; questions answered in isolation | text; images in 1.14 | API only, closed | 0.042 | 193.6× faster, 444.6× cheaper than a frontier reference on workflow evals (vendor) |
+| [pplx-decider-v1.2](/learning-stack/decisions/models/perplexity-decider/) (Perplexity) | Oct 15 (v1 Oct 1) | Qwen3.8-27B, full fine-tune | 255-row head at a marker per question; noncausal, joint | text, images | open weights (Apache-2.0) + API | 0.02 | Decision Index 0.3: 68.09 (vendor) |
+| pplx-decider-flash-v1.2 (Perplexity) | Oct 15 | Qwen3.5-4B, distilled | same head; one question per pass | text, images | open weights (Apache-2.0) + API | 0.01 | Decision Index 0.3: 60.05 single-question (vendor) |
+| [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/) (Microsoft researchers) | Oct 1; v3 Oct 13 | any LLM; tested on Qwen3.5-4B, Qwen3-0.6B | bracketed-number suffix trie, joint softmax | text, images | method (paper) | about 0.046 (paper's estimate for 4B) | public JevBench 81.4 training-free, 84.0 with LoRA (paper) |
+| [d1](/learning-stack/decisions/models/other-decision-models/) (Liquid AI) | Oct 5 | undisclosed | undisclosed | text, images | API | 0.02 | matches or beats GPT-6.1 Sol on 4 of 6 applications (vendor) |
+| d1-ultra (Liquid AI) | Oct 15 | a customised larger open-weight model | undisclosed | text, images | API | 0.042 | beats Jev 1.14 across 112 evaluations (vendor) |
+| d1-3B, d1-2B, omni models (Liquid AI) | Oct 7, Oct 24 | LFM2.5 / LFM3 backbones, 0.6–3B | undisclosed | text, images (omni: audio) | open weights (LFM Open License) | self-hosted | d1-3B: Decision Index 0.2.1 48.57 (vendor) |
+| Clef / Clef-flash (Cloudflare) | Oct 1 | frozen Qwen3.8-27B / Qwen3.5-9B | prefill-only; option-routing attention head + rank-256 LoRA | text, images | open weights (Apache-2.0) + Workers AI | Workers AI pricing (not checked) | BANKING77 macro-F1 94.20 vs Jev 79.74 (vendor) |
+| Decisions API (OpenAI) | GA (date not verified) | gpt-6-luna | undisclosed | text, images, JSON, conversations | API | 0.10 | "10x faster than the Responses API" (vendor) |
+| Strands Decider (Amazon) | Oct 9 | LoRA on Gemma-4 (E2B to 26B-A4B), Qwen3.5-2B | adapters | text | open weights (Apache-2.0) | self-hosted | public JevBench 86.58 for 12B (self-reported) |
+| Drex (Nace.AI) | Oct 26 (for Search) | undisclosed | undisclosed | text | API | not checked | BrowseComp-Plus 92.05% with GPT-5 (vendor) |
+| AnyJev (Zhang et al.) | Sep 30 | any instruct LM | option logits, label prior divided out, averaged over rotations | text | method (paper) | — | order-flip rate 0.33 → 0.14 (paper) |
+| SemIf, Cygnet, jqv (community) | Sep–Oct | frozen 4B–32B models | letter logits + temperature | text | open | self-hosted | sealed JevBench 26.3–33.8 where chance is about 29.3 (LLM-as-Jev Table 15) |
+
+Three patterns stand out. First, the **readout** is where the models really differ: a trained head (Perplexity, Clef), vocabulary tokens (LLM-as-Jev, letter readouts), or an undisclosed method (Jev, Liquid, OpenAI). Second, **joint vs isolated** questions is a design choice with measurable effects (see Perplexity's grouping results). Third, everything but OpenAI's API costs between 0.01 and 0.05 USD per million input tokens, so for most workloads the price of the model is small next to the cost of the decisions it gets wrong.
+
+## Worked example: choosing a model for trace monitoring
+
+Hamel Husain and Antaripa Saha scored 98 labelled apartment-leasing agent traces (61 failures, 37 passes) with six systems. They required precision and recall of at least 0.80 and chose thresholds by 5-fold cross-validation. Their published chart data gives (F1 at the default 0.5 threshold; held-out F1 at the tuned threshold; mean tuned threshold; US cents per 100 traces):
+
+| System | F1 at 0.5 | Tuned F1 (P, R) | Mean threshold | Cents / 100 |
+|---|---|---|---|---|
+| Jev 1.13 | 0.788 | 0.781 (0.711, 0.867) | 0.48 | 1.90 |
+| Perplexity Decider 1.1 27B | 0.729 | 0.787 (0.754, 0.825) | 0.12 | 0.82 |
+| Liquid d1 | 0.577 | 0.794 (0.697, 0.923) | 0.09 | 0.72 |
+| Liquid d1-ultra | 0.803 | 0.787 (0.759, 0.817) | 0.40 | 1.52 |
+| Cloudflare Clef Flash | 0.351 | 0.776 (0.665, 0.931) | 0.05 | 1.58 |
+| OpenAI Decisions (GPT-6 Luna) | 0.840 | 0.865 (0.869, 0.862) | 0.73 | 3.72 |
+
+**Step 1: never trust 0.5.** The mean tuned thresholds run from 0.05 to 0.73. Clef Flash at 0.5 flags only 13 traces (precision 1.0, recall 0.21); at about 0.05 its F1 is 0.78. A shared cut-off across models is meaningless.
+
+**Step 2: cost at scale.** For 1 million traces a month the model bill is about 372 USD (OpenAI), 190 (Jev), 158 (Clef Flash), 152 (d1-ultra), 82 (Perplexity) and 72 (d1). If a human reviews each flagged trace at 0.50 USD, every 1% of traces flagged costs 5,000 USD a month. The false-positive rate, not the token price, sets the bill.
+
+**Step 3: precision does not transfer across base rates.** At its in-sample tuned threshold, Perplexity catches 52 of 61 failures (TPR 0.852) and flags 13 of 37 passes (FPR 0.351); OpenAI catches 54 (TPR 0.885) and flags 8 (FPR 0.216). With 62% failures both look fine. If only 10% of production traces fail,
+
+$$
+\text{precision} = \frac{0.1\,\text{TPR}}{0.1\,\text{TPR} + 0.9\,\text{FPR}} \approx 0.21 \ (\text{Perplexity}), \quad 0.31 \ (\text{OpenAI}).
+$$
+
+Most flags would be false alarms for both. Hamel's study is a deliberately failure-rich labelled set, which is right for tuning recall but means the precision floor must be re-checked at the production base rate.
+
+**Step 4: decide.** If review cost dominates, choose on FPR at the required recall: OpenAI here, despite costing 4.5× Perplexity per token. If the budget is tokens and the task tolerates lower precision, Perplexity or d1 at a tuned threshold are within 0.08 F1 of OpenAI at about a fifth of the price. Either way, re-tune when the model version or alias changes.
+
+## Connections
+
+- **How to evaluate:** [Hamel Husain and Antaripa Saha's decision-model evals](/learning-stack/decisions/evaluation/hamel-decision-model-evals/), [thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/), [decision benchmarks](/learning-stack/decisions/evaluation/decision-benchmarks/).
+- **The models:** [Jev](/learning-stack/decisions/models/jev/), [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/), [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/), [other decision models](/learning-stack/decisions/models/other-decision-models/).
+- **Readouts and calibration:** [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/), [calibration](/learning-stack/decisions/foundations/calibration/).

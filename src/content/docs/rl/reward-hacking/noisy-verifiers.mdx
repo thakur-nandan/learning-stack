@@ -1,0 +1,76 @@
+---
+title: Reinforcement Learning with Verifiable yet Noisy Rewards under Imperfect Verifiers
+description: Models verifier errors as a noisy channel with a false-positive rate and a false-negative rate, and derives backward and forward corrections to the policy gradient for GRPO-style RLVR.
+sidebar:
+  label: Noisy verifiers
+  order: 38
+paper:
+  kind: paper
+  authors: Xin-Qiang Cai, Wei Wang, Feng Liu, … Masashi Sugiyama
+  year: 2025
+  arxiv: '2510.00915'
+  links:
+    paper: https://arxiv.org/abs/2510.00915
+    code: https://github.com/caixq1996/noisy-RLVR
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [rlvr, verifier-noise, label-noise, grpo, policy-gradient]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'Let ρ₀ = 0.1 be the false-positive rate and ρ₁ = 0.2 the false-negative rate (the paper''s synthetic setting). (a) Derive E[R̃ | R*] and the expected observed reward of a policy whose true accuracy is 0.5. (b) Compute the backward-corrected rewards R̂ = (R̃ − ρ₀)/(1 − ρ₀ − ρ₁) for R̃ = 1 and R̃ = 0 and check they are unbiased at accuracy 0.5. (c) By what factor does the correction inflate reward variance, and what happens as ρ₀ + ρ₁ → 1?'
+    covers:
+      - '(a) E[R̃ | R*=1] = 1 − ρ₁, E[R̃ | R*=0] = ρ₀, so E[R̃ | R*] = (1 − ρ₀ − ρ₁)·R* + ρ₀ (Prop. 3.2). At accuracy 0.5: 0.1 + 0.7·0.5 = 0.45. A policy with accuracy 0 still gets 0.1; one with accuracy 1 gets only 0.8.'
+      - '(b) c = 0.7. R̃ = 1 → 0.9/0.7 ≈ 1.286. R̃ = 0 → −0.1/0.7 ≈ −0.143. Expected: 0.45·1.286 + 0.55·(−0.143) ≈ 0.579 − 0.079 = 0.5. Unbiased.'
+      - '(c) R̂ is affine in R̃ with slope 1/c, so variance grows by 1/c² ≈ 2.04. As ρ₀ + ρ₁ → 1 the channel carries no information and the correction explodes. This is why PGBC degrades when the rates are overestimated (§4.4).'
+      - 'Forward weights: w₀ = ρ₁ − 1 = −0.8, w₁ = ρ₁ = 0.2. Check: E[w | R*=1] = 0.8·0.2 + 0.2·(−0.8) = 0, and E[w | R*=0] = 0.1·0.2 + 0.9·(−0.8) = −0.7 = −c (Prop. 3.4).'
+  - type: mechanism
+    q: 'The paper notes that in GRPO, feeding R̂ or the forward weights into the usual group z-score makes the corrected method identical to uncorrected training. Show why, and explain how the forward correction recovers the clean gradient direction using only ρ₁.'
+    covers:
+      - 'R̂ = a·R̃ + b with a > 0. Group centering removes b and standardization divides out a, so the z-scored advantage equals that of R̃ (App. A). Likewise w_R̃ = R̃ + ρ₁ − 1 differs from R̃ by a constant.'
+      - 'So the paper passes the corrected coefficients to the GRPO surrogate directly, with only fixed or running positive scales, instead of z-scoring them.'
+      - 'Forward correction: E[w | R*=1] = 0 and E[w | R*=0] = −c. Then E[w·G] = −c·E[(1 − R*)·G] = c·E[R*·G] − c·E[G] = c·∇J, because the score function has mean zero (Thm. 3.5). ρ₀ only enters through the positive scale c, which the learning rate absorbs.'
+      - 'This is why only the false-negative rate, which can be estimated by appealing rule-based negatives to an LLM verifier, is needed.'
+  - type: critique
+    q: 'Under the paper''s own channel model, compute E[R̃·G] for the uncorrected noisy REINFORCE gradient. What does the result imply about where the reported gains (for example average pass@1 17.6 uncorrected vs 31.9 with PGFC in the non-i.i.d. setting) must come from, and what experiment would test it?'
+    covers:
+      - 'With conditional independence, E[R̃·G] = E[(c·R* + ρ₀)·G] = c·∇J + ρ₀·E[G] = c·∇J. The uncorrected gradient already points in the clean direction in expectation, just scaled by c.'
+      - 'Indeed w_R̃ = R̃ + (ρ₁ − 1), so PGFC equals the uncorrected estimator plus a constant baseline. Differences must come from variance, scale relative to the KL term (which the paper notes the factor c changes), the removal of z-scoring, clipping, or violations of the constant-rate model.'
+      - 'The non-i.i.d. experiment violates the model by design (format-dependent ρ₁ of 0.05 or 0.45), so it does not test the theory''s mechanism.'
+      - 'Test: run uncorrected noisy training with the same non-z-scored coefficient path, a learning rate or KL coefficient rescaled by c, and a matched constant baseline. If it closes most of the gap, the gain is from scale and normalization rather than from de-biasing.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Treat a binary verifier as a noisy channel: it accepts wrong answers with rate ρ₀ (false positives) and rejects right ones with rate ρ₁ (false negatives). The paper inverts this channel to get an unbiased reward (backward correction, PGBC), and reweights the policy-gradient terms so that only ρ₁ is needed (forward correction, PGFC). Both are small hooks in a GRPO pipeline.
+
+## Key idea
+
+Under the verifier channel (Def. 3.1), the observed reward is an affine function of the true one:
+
+$$
+\mathbb{E}[\tilde R\mid R^*] = (1-\rho_0-\rho_1)\,R^* + \rho_0,\qquad
+\widehat R = \frac{\tilde R-\rho_0}{1-\rho_0-\rho_1}\ \ \text{(PGBC, Thm. 3.3)}.
+$$
+
+The forward correction instead uses weights $w_0 = \rho_1 - 1$ and $w_1 = \rho_1$ on the score function, giving $\mathbb{E}[\Delta\theta] = (1-\rho_0-\rho_1)\,\nabla_\theta J$ (Thm. 3.5). PGFC avoids the explicit $1/(1-\rho_0-\rho_1)$ inverse and its associated variance amplification (this is not a guarantee of lower variance than every baseline), and it does not need ρ₀. In practice ρ₁ is estimated online with a small LLM verifier (TinyV), App. B.7: appeal each rule-negative response with probability q. Estimate $\widehat{\mathrm{FN}}$ = (number of appealed responses flipped positive)/q, then estimate ρ₁ as $(\widehat{\mathrm{FN}}+\alpha)/(\widehat{\mathrm{FN}}+|\mathcal{P}_R|+\alpha+\beta)$, where $|\mathcal{P}_R|$ is the number of rule positives and α, β are small pseudocounts, followed by EMA smoothing. This assumes negligible false positives among rule positives and relies on the auxiliary verifier's calibration; the raw appeal-flip fraction is not ρ₁.
+
+<KeyPoints>
+- **Assumptions:** rates do not depend on the instance, and verifier flips are independent of the policy's sampling given true correctness. The paper treats real rates as effective averages.
+- **GRPO pitfall:** any affine correction of a binary reward is erased by group z-scoring. The paper passes corrected coefficients to the surrogate directly (App. A).
+- **Backward vs forward:** PGBC needs both rates and is sensitive to overestimating them. PGFC needs only ρ₁ and is flat around the true value (Fig. 4).
+- **Requires** ρ₀ + ρ₁ < 1: otherwise observed rewards carry no information, or the wrong sign.
+</KeyPoints>
+
+## Key results
+
+With synthetic noise (ρ₀ = 0.1, ρ₁ = 0.2) on Qwen2.5-Math-1.5B/7B, DeepSeek-R1-Distill-Qwen-1.5B and Llama-3.2-3B-Instruct, both corrections beat uncorrected training and land close to the clean-reward oracle on six math benchmarks (Figs. 2–3). With real verifiers, appeals plus PGFC improves over appeals alone in 22 of 24 benchmark–model cells, and direct LLM-judge rewards do worse than rule-based rewards on average (Table 1). In a format-dependent noise setting that breaks the model's assumptions, average pass@1 is 17.6 uncorrected, 31.2 with PGBC and 31.9 with PGFC, against 20.3 for the base model (Table 2).
+
+## Connections
+
+- The empirical side of the same problem, including false negatives of rule-based checkers and hacking of model-based ones: [Rule- vs model-based verifiers](/learning-stack/rl/reward-hacking/verifier-robustness/).
+- Uninformative rewards in the limit ρ₀ + ρ₁ → 1: [Spurious rewards](/learning-stack/rl/reward-hacking/spurious-rewards/).
+- The clipped surrogate the corrections plug into: [PPO](/learning-stack/rl/fundamentals/ppo/).

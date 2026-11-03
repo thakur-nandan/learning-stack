@@ -1,0 +1,159 @@
+---
+title: 'Evaluating scientific-literature agents: an atlas of finding, synthesis and preference benchmarks'
+description: 'A map of how scientific-literature systems are evaluated. Finding benchmarks (LitSearch, PaperFindingBench, RealScholarQuery, LitQA2, CompLit) grade paper sets against gold. Synthesis benchmarks (ScholarQA-CS, ScholarQA-CS2, DeepScholar-Bench) grade cited text with rubrics and judges. Preference benchmarks (SciArena) grade with researcher votes.'
+sidebar:
+  label: Evaluation atlas (hub)
+  order: 5
+questions:
+  - type: derive
+    q: 'A system writes a related-work section for a DeepScholar-Bench query and retrieves 8 sources. The LLM judge gives them relevance 2, 2, 2, 1, 1, 1, 0, 0. The human exemplar has 10 "important" references, and 2 of the 8 sources are among them. The median citation count of the 8 sources is 40, against 120 for the exemplar''s references. Compute relevance rate, reference coverage and document importance, and say which classic IR measure each one resembles.'
+    covers:
+      - 'RR = (2+2+2+1+1+1+0+0) / (2 × 8) = 9 / 16 ≈ 0.56. This is graded precision of the retrieved set, normalised by the maximum grade.'
+      - 'RC = 2 / 10 = 0.20. This is recall against the exemplar''s important references, used as a partial qrel set.'
+      - 'DI = min(40 / 120, 1) ≈ 0.33. This is a popularity prior, not relevance. It rewards citing well-known work.'
+      - 'A system can score high RR with low RC by retrieving many on-topic but different papers. RC cannot credit valid alternatives to the exemplar''s choices, the same incompleteness problem as unjudged documents in TREC pools.'
+  - type: mechanism
+    q: 'SciArena''s first 20,000+ votes split A : B : Tie : Both-bad as 9,107 : 9,392 : 1,746 : 587. Explain how SciArena turns pairwise votes into ratings (the Bradley–Terry fit, the tie rule, the bootstrap), what style control adds, and why a high SciArena rating is not evidence that a model''s answers are factually correct.'
+    covers:
+      - 'Bradley–Terry fits a logistic model: the probability that A beats B is the sigmoid of the difference in model strengths, estimated over all pairs at once rather than updated in order like online Elo.'
+      - 'Ties are handled by duplicating the votes and counting half the ties as wins for each side. 100 bootstrap resamples give confidence intervals.'
+      - 'Style control adds features (length, citation counts, supporting and irrelevant citations) with their own coefficients, so a model is not rewarded just for being longer. The length coefficient is 0.141 in SciArena, lower than the 0.33 reported for Search Arena.'
+      - 'Both answers get the same retrieved context, so votes measure how well a model uses evidence as judged by the asker, not retrieval quality.'
+      - 'Votes are preferences. In a sample of 133 audited votes, 73.7% were clearly reasonable and 9.0% were judged wrong. A preferred answer can still contain unsupported claims.'
+  - type: critique
+    q: 'Three synthesis or preference benchmarks report how well an automatic judge matches humans: SciArena-Eval (best judge o3 at 65.1% pairwise accuracy, with human inter-annotator accuracy of 0.82), ScholarQA-CS2 (system-level Kendall τ = 0.467 with experts, 0.800 without Elicit), and DeepScholar-Bench (71.43% agreement on organisation, 83.33% on nuggets). What do these numbers together say about using LLM judges to rank literature agents?'
+    covers:
+      - 'Pairwise preference on scientific answers is hard for judges: 65.1% against a 50% chance baseline, far below the 0.82 agreement between trained human annotators.'
+      - 'System-level rankings are only moderately stable. One system (Elicit) changes Kendall τ from 0.467 to 0.800, so leaderboards with close scores can flip.'
+      - 'Agreement is higher for decomposed checks (nugget presence at 83.33%) than for holistic qualities (organisation at 71.43%). Breaking judgments into small factual checks helps.'
+      - 'Practical rule: report per-facet scores, judge identity and version, and human agreement on a sample. Treat differences of a few points as ties unless they hold across judges.'
+  - type: design
+    q: 'You have built a new retriever for scientific passages and want to know whether it helps literature agents end to end. Using this atlas, choose one finding, one synthesis and one preference-style evaluation, and justify each choice by corpus control, query provenance and what the judgment can and cannot detect.'
+    covers:
+      - 'Finding: LitSearch for a pure retriever test (fixed 64,183-paper corpus, recall@5 and recall@20), plus PaperFindingBench to see the effect inside an agent with date-cut tools.'
+      - 'Synthesis: ScholarQA-CS2 with the Asta tools, swapping only the snippet retriever, so citation and coverage facets change only through retrieval. Report cost too.'
+      - 'Preference: do not use public SciArena votes, since SciArena fixes retrieval for both sides. Instead run a small blinded pairwise study on the same questions with the old and new retriever, controlling for answer length.'
+      - 'Name the blind spots: citation-derived or pooled gold misses valid alternatives, LLM judges vary by version, and preference does not certify correctness.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** "How good is this scientific-literature agent?" has three different answers, depending on what is judged:
+- **Finding:** did it retrieve the right papers? Graded against gold sets with recall, F1 and nDCG.
+- **Synthesis:** is its cited long-form answer complete, relevant and supported? Graded with rubrics, nuggets and citation entailment, usually by an LLM judge.
+- **Preference:** do researchers like it better than another system? Graded with pairwise votes.
+
+The three frames reward different things and are not interchangeable.
+
+**Why it matters now.** The pages in this section each report a headline number on their own benchmark: OpenScholar on ScholarQABench, PaperQA2 on LitQA2, Scholar QA on ScholarQA-CS and AstaBench, and PaSa on RealScholarQuery. This atlas puts those benchmarks side by side, with **SciArena** and **DeepScholar-Bench**, by the questions an IR researcher would ask:
+- Is the corpus fixed?
+- Who wrote the queries?
+- What are the judgments?
+- Are humans involved, and is cost reported?
+
+It complements the [scientific search benchmarks hub](/learning-stack/evals/benchmarks/scientific-search/), which covers LitSearch, ScholarQABench, SAGE, AstaBench, DeepScholar-Bench and CompLit by task unit and contamination control. Read that page for SAGE and for the cross-benchmark results. Read this one for the **finding / synthesis / preference** split and for LitQA2, PaperFindingBench, RealScholarQuery and SciArena.
+
+## Key idea
+
+Moving from finding to preference makes the task more realistic but the judgment less IR-like:
+- **Finding** benchmarks can use gold sets and standard metrics, but their gold sets are incomplete. They are built from citations, authors or pools.
+- **Synthesis** benchmarks need decomposed judgments (rubric items, nuggets, claim–citation pairs) scored by an LLM.
+- **Preference** benchmarks need only a vote, but a vote mixes correctness, coverage, style and length.
+
+<Diagram name="evaluation-atlas" caption="Original sketch. Benchmarks grouped by what they judge. Solid outlines: every system sees the same corpus, tools or retrieved evidence; only SciArena fixes the retrieved evidence itself, so elsewhere search policy still varies. Dashed: each system runs its own open search, so even corpus access differs." />
+
+### The atlas
+
+| Benchmark | Frame | Corpus | Queries come from | Judgments and metric | Citation or coverage measure | Humans | Cost reported | Page |
+|---|---|---|---|---|---|---|---|---|
+| **LitSearch** (EMNLP 2024) | Finding | Fixed, 64,183 ACL and ICLR papers | 351 GPT-4 questions from inline citations (manually filtered) + 246 written by paper authors | Gold papers; recall@5 (specific), recall@20 (broad) | – | Authors write and filter questions | No | [hub](/learning-stack/evals/benchmarks/scientific-search/) |
+| **PaperFindingBench** (AstaBench) | Finding | Asta corpus tools, cutoff 2025-06-01 | Real Paper Finder and OpenSciLM queries: 48 navigational, 43 metadata, 242 semantic | F1 (known sets); semantic: harmonic mean of estimated recall@k and nDCG with LLM relevance | Estimated recall | Partial manual checks | Yes | [Scholar QA + AstaBench](/learning-stack/agents/scilit/ai2-scholarqa-asta/) |
+| **RealScholarQuery** (PaSa) | Finding | Live Google, arXiv only | 50 real demo queries | Professors judge pooled candidates (76 per query); precision and recall | – | Expert judges, 4 USD per pair | No | [PaSa](/learning-stack/agents/scilit/pasa/) |
+| **LitQA2** (LAB-Bench) | Finding + reading | Open (system's own search); date-cut variants in AstaBench | 248 expert-written MCQs from recent paper bodies | Gold option; precision, accuracy, coverage | – | 9 PhD-level human baselines | Partly (PaperQA2 cost per query) | [PaperQA2](/learning-stack/agents/scilit/paperqa2/) |
+| **CompLit** | Finding (known item, may abstain) | Fixed 2.95M S2ORC or live web | LLM-generated from survey comparison tables | Exact match, recall@1 | – | Authors hand-check every query | Yes | [CompLit](/learning-stack/evals/benchmarks/complit/) |
+| **ScholarQA-CS** (ScholarQABench) | Synthesis | Open | 100 expert-written CS questions | Expert rubrics (60%) + global criteria (40%), LLM judge | Citation precision, recall, F1 | Experts write rubrics | Yes (OpenScholar Table 2: estimated USD per query) | [OpenScholar](/learning-stack/agents/scilit/openscholar/) |
+| **ScholarQA-CS2** (AstaBench) | Synthesis | Asta corpus tools, cutoff 2025-05-01 | ScholarQA-CS questions + real Asta queries | Average of 4 facets, gemini-2.5-flash judge; coverage ingredients pooled from systems | Citation recall (0.5 credit without quote) and precision | Expert ranking validation | Yes | [Scholar QA + AstaBench](/learning-stack/agents/scilit/ai2-scholarqa-asta/) |
+| **DeepScholar-Bench** | Synthesis | arXiv API, results before the paper's date; new monthly sets | Recent arXiv papers: abstract in, related-work section out | 7 metrics: organisation, nuggets, RR, RC, document importance, citation precision, claim coverage | RC against exemplar's important refs; claim coverage | 11 PhD students validate the judges | Yes (appendix Table 6: latency and dollar cost) | this page |
+| **SciArena** | Preference | Same ScholarQA-retrieved context for both models | Real researcher questions | Pairwise votes → Bradley–Terry with style control | Citation count and support as style features | Researchers vote | No | this page |
+| **SciArena-Eval** | Judge meta-eval | Fixed pairs | 2,000 voted pairs, 500 per discipline | Judge accuracy against human votes | – | Votes are the labels | No | this page |
+
+### SciArena in brief
+
+- **Pipeline.** A researcher asks a question. Scholar QA-style retrieval gathers up to 40 snippets and 20 abstracts, reranks them, and passes the top 30 to two randomly chosen models. Both answers are reformatted to plain text, and the researcher votes A, B, tie or both bad.
+- **Scale.** 47 models (25 proprietary, 22 open) as of 11 January 2026, and over 20,000 votes. Votes split A : B : Tie : Both-bad as 9,107 : 9,392 : 1,746 : 587.
+- **Ratings.** A Bradley–Terry model is fitted to all comparisons. Ties are counted half to each side, and 100 bootstrap resamples give confidence intervals. A style-controlled variant adds coefficients for length and citation features.
+  - Length coefficient: 0.141 (Search Arena: 0.33).
+  - Citation count: 0.039 (Search Arena: 0.209).
+  - Supporting citations: 0.155. Irrelevant citations: −0.154.
+- **Data quality.**
+  - The first 102 researchers each had at least 2 papers and 1 hour of training.
+  - On 400 examples, inter-annotator accuracy averaged 0.82 (weighted κ 0.76), and self-consistency was 0.94.
+  - Of 133 audited community votes, 73.7% were clearly reasonable, 17.3% ambiguous and 9.0% wrong.
+- **SciArena-Eval.** 2,000 voted pairs, 500 per discipline, ties excluded. The best automatic judge, o3 in pairwise mode, matches human votes 65.1% of the time.
+
+### DeepScholar-Bench in brief
+
+- **Task.** Given a recent arXiv paper's abstract, write its related-work section. Systems may use only the arXiv API, with results filtered to before the paper's date.
+- **Data.** The June 2025 set has 63 CS papers. A November 2025 set has 200 queries.
+- **Metrics.** Seven metrics in three groups:
+  - **knowledge synthesis:** organisation (pairwise judge against the human exemplar) and nugget coverage;
+  - **retrieval quality:** relevance rate, reference coverage and document importance;
+  - **verifiability:** citation precision and claim coverage (support within a window of sentences).
+
+$$
+RR(S) = \frac{1}{2|S|}\sum_{s \in S} \mathrm{Rel}(s), \qquad
+RC(S,E) = \frac{1}{|E|}\sum_{s\in S} \mathbb{I}[s \in E], \qquad
+DI = \min\!\Big(\frac{\operatorname{median}\, \text{cites}(S)}{\operatorname{median}\, \text{cites}(S^{*})}, 1\Big)
+$$
+
+Here Rel is a 0–2 LLM grade, $E$ is the exemplar's "important" references and $S^{*}$ is all of the exemplar's references.
+
+### Worked example: scoring one retrieved set
+
+A system retrieves 8 sources with LLM relevance grades 2, 2, 2, 1, 1, 1, 0, 0. The exemplar marks 10 references as important, and 2 of the 8 sources are among them. The median citation counts are 40 for the system's sources and 120 for the exemplar's.
+
+- $RR = 9/16 \approx 0.56$: graded precision.
+- $RC = 2/10 = 0.20$: recall against a partial qrel set.
+- $DI = \min(40/120, 1) \approx 0.33$: a popularity prior.
+
+The low RC does not mean the section is bad. The exemplar's choices are one valid set among many, which is the unjudged-documents problem in pooled TREC collections.
+
+<KeyPoints>
+- **Three frames:** finding (gold sets), synthesis (rubrics, nuggets, citation entailment), preference (votes). Report which frame a number comes from.
+- **Corpus control decides what you learn.** Fixed corpus, shared tools and shared retrieved evidence are three different controls. Only SciArena holds retrieved evidence constant, so its differences come from generation. Shared Asta tools (ScholarQA-CS2) or an arXiv-only search interface (DeepScholar) control access, not retrieved results; scores still reflect search policy, evidence selection and generation. With each system's own open search (LitQA2 as run in PaperQA2, RealScholarQuery), even access differs.
+- **All gold sets are incomplete:** citation-derived (LitSearch, AutoScholarQuery), pooled (RealScholarQuery, ScholarQA-CS2 ingredients), or a single exemplar (DeepScholar).
+- **Preference ≠ validity.** SciArena votes rate how useful an answer feels, and only 73.7% of audited votes were clearly reasonable.
+- **Judges are the bottleneck.** The best pairwise judge reaches 65.1% on SciArena-Eval.
+</KeyPoints>
+
+## Key results
+
+All results are paper-reported and dated by arXiv version.
+
+- **LitSearch** *(v2, 2024).* GritLM-7B is the best evaluated dense retriever: 74.8 recall@5 on specific questions and 70.8 recall@20 on broad ones. GPT-4o reranking improves it further. Questions written by authors overlap more with their papers and are easier than the generated ones.
+- **DeepScholar-Bench** *(v2).* No system exceeds a geometric mean of 0.31.
+  - OpenAI Deep Research: nugget coverage .392, reference coverage .187, document importance .124.
+  - The open DeepScholar-ref pipeline reaches up to 6.3× OpenAI Deep Research's verifiability.
+  - Human–judge agreement: 71.43% (organisation), 83.33% (nuggets).
+- **SciArena** *(v2, leaderboard as of January 2026).* o3 is strong across categories. GPT-5 leads in Natural Science and in Humanities. Among open models, GPT-OSS-120B ranks 8th.
+  - On SciArena-Eval the best judge (o3) reaches 65.1%, and o4-mini beats GPT-4.1 by 2.9 points.
+- **ScholarQA-CS2** *(AstaBench v2).* Top systems score about 85–88. Their lead comes mainly from citation subscores. Human validation gives Kendall τ = 0.467 at system level, or 0.800 without Elicit.
+- **LitQA2** *(PaperQA2 v2).* PaperQA2 reaches 85.2% precision and 66.0% accuracy. Humans reach 73.8% and 67.7%.
+- **RealScholarQuery** *(PaSa v2).* PaSa-7b recall is .6111, against .2946 recall@100 for Google with GPT-4o.
+
+## Limitations & open questions
+
+- **No shared corpus across frames.** A finding score on LitSearch and a synthesis score on DeepScholar-Bench cannot be compared or combined.
+- **Judge drift.** Scholar QA saw a GPT-4o version change inflate scores. AstaBench chose its judge for agreement with a sibling model, not with humans.
+- **Synthetic and self-built gold.** LLM-written questions (LitSearch inline set, AutoScholarQuery) and pools that include the authors' own system (RealScholarQuery, PaperFindingBench's lenient Paper Finder runs) favour the systems that built them.
+- **Open question.** A benchmark that fixes the corpus, judges the found set with graded qrels, and judges the cited synthesis with decomposed checks on the same questions would let us separate retrieval gains from writing gains. None of the benchmarks here does all three.
+
+## Connections
+
+- [Scientific search benchmarks](/learning-stack/evals/benchmarks/scientific-search/): the companion hub, with SAGE, contamination control and cross-benchmark results.
+- [CompLit](/learning-stack/evals/benchmarks/complit/): known-item scientific search with abstention. It is a separate effort and does not descend from OpenScholar.
+- [OpenScholar](/learning-stack/agents/scilit/openscholar/), [PaperQA2](/learning-stack/agents/scilit/paperqa2/), [Scholar QA + AstaBench](/learning-stack/agents/scilit/ai2-scholarqa-asta/), [PaSa](/learning-stack/agents/scilit/pasa/): the systems behind each benchmark.
+- [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/), [rubric evaluation](/learning-stack/evals/methods/rubric-evaluation/), [AutoNuggetizer](/learning-stack/evals/methods/autonuggetizer/), [citation attribution](/learning-stack/evals/methods/citation-attribution/): the judging methods used above.
+- [Statistics and judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/): how to treat small score differences under noisy judges.
+- [Asai's deep-research lecture](/learning-stack/agents/essays/asai-deep-research-lecture/): a course-level overview of these benchmarks.

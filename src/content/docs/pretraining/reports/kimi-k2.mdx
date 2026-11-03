@@ -1,0 +1,74 @@
+---
+title: 'Kimi K2: Open Agentic Intelligence'
+description: Moonshot's 1.04T-parameter MoE (32B active) trained on 15.5T tokens with MuonClip, Muon plus per-head QK-Clip, with no loss spikes. Adds knowledge rephrasing for token efficiency and large-scale agentic data synthesis with RL.
+sidebar:
+  label: Kimi K2
+  order: 18
+paper:
+  kind: paper
+  authors: Kimi Team (Yifan Bai, Yiping Bao, Y. Charles, et al.)
+  year: 2025
+  arxiv: '2507.20534'
+  links:
+    paper: https://arxiv.org/abs/2507.20534
+    code: https://github.com/MoonshotAI/Kimi-K2
+  track: pretraining
+  tier: extended
+  era: frontier
+  tags: [moe, muon, qk-clip, synthetic-data, agentic, mla]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'In K2''s MLA, a head''s max attention logit is S = 250 and the QK-Clip threshold is τ = 100. Compute γ_h and the scale applied to q^C, k^C and q^R. Show that the next logit for the same inputs is capped at 100, and explain why the shared rotary key k^R is left untouched.'
+    covers:
+      - 'γ_h = min(1, τ/S) = 100/250 = 0.4.'
+      - 'q^C and k^C are each multiplied by √0.4 ≈ 0.632, so their dot product scales by 0.4; q^R is multiplied by 0.4 and k^R by 1, so that dot product also scales by 0.4.'
+      - 'The whole logit q·k = q^C·k^C + q^R·k^R therefore scales by 0.4: 250 → 100.'
+      - 'k^R is shared across heads, so scaling it would change every head, not only the one with exploding logits.'
+      - 'The clip is applied to the weights after the optimizer step, so the forward and backward pass of the current step are unchanged.'
+  - type: ablation
+    q: 'Table 1 tests knowledge rephrasing on SimpleQA with an early K2 checkpoint. Read off the three settings and explain what the result does and does not show about synthetic data in pretraining.'
+    covers:
+      - 'Raw wiki text repeated 10 epochs: 23.76. One rephrasing repeated 10 epochs: 27.39. Ten different rephrasings, 1 epoch each: 28.94.'
+      - 'More diverse rewrites of the same facts help more than repeating the same text, which supports rephrasing as a way to use scarce high-quality data.'
+      - 'The rewrites are chunked and autoregressive for long documents, and fidelity checks compare them to the source.'
+      - 'Limits: one benchmark, an early checkpoint, and no control for hallucinated facts in the rewrites. The paper itself calls synthetic data scaling an open question.'
+  - type: connect
+    q: 'Table 2 compares K2 with DeepSeek-V3. Explain each change (experts, attention heads, dense layers) and the reasoning the paper gives.'
+    covers:
+      - 'Experts 256 → 384 with 8 active and 1 shared: a sparsity scaling law with Muon showed loss keeps improving as sparsity rises, and 48 was chosen to balance quality and infrastructure cost.'
+      - 'Attention heads 128 → 64: at 128K context, 128 heads would add 83% inference FLOPs for small gains, which matters for long agentic runs.'
+      - 'Dense layers 3 → 1 and no expert grouping. Total 1.04T vs 671B; active 32.6B vs 37B.'
+      - 'MLA is kept from V3, while the optimizer changes from AdamW to MuonClip.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Kimi K2 is a 1.04T-parameter MoE with 32B active parameters, trained on 15.5T tokens "without a single loss spike". Its main contribution is **MuonClip**: the token-efficient Muon optimizer with weight decay, RMS-matched updates and **QK-Clip**, which rescales query and key weights per head when attention logits grow too large. Post-training adds large-scale agentic tool-use data synthesis and RL with verifiable rewards plus a self-critique rubric reward.
+
+## Key idea
+
+For each head $h$, track the largest pre-softmax logit $S^h_{\max}$ in the batch. If it exceeds $\tau$ (100 for K2), shrink that head's weights after the step:
+
+$$
+\gamma_h = \min\!\left(1, \frac{\tau}{S^h_{\max}}\right),\qquad q^C, k^C \leftarrow \sqrt{\gamma_h}\,(\cdot),\quad q^R \leftarrow \gamma_h\, q^R .
+$$
+
+Only heads whose logits explode are touched. In K2's run, max logits hit the cap of 100 early and fell back into a stable range after about 30% of training.
+
+<KeyPoints>
+- **Architecture.** DeepSeek-V3-like with MLA: 61 layers, 384 experts (8 active, 1 shared), 64 attention heads, 1 dense layer, sparsity 48.
+- **Data.** 15.5T tokens. Knowledge text is rephrased in varied styles with chunk-wise rewriting and fidelity checks; math text is rewritten in a "learning-note" style.
+- **Optimizer and precision.** MuonClip with WSD schedule: LR 2e-4 for 10T tokens after 500 warm-up steps, cosine to 2e-5 over 5.5T, weight decay 0.1, 67M-token batches. BF16 parameters with FP32 gradient accumulation; some activations stored in FP8 (1×128 tiles), but computation stays out of FP8.
+- **Context.** Pretraining at 4K; anneal with 400B tokens at 4K and 60B at 32K; YaRN to 128K.
+- **Post-training.** SFT with Muon; agentic data from simulated and real tool environments; RL combining verifiable rewards with a self-critique rubric reward.
+</KeyPoints>
+
+**Results and discussion.** As a non-thinking model, K2 reports Tau2-Bench 66.1, ACEBench (En) 76.5, SWE-bench Verified 65.8, SWE-bench Multilingual 47.3, LiveCodeBench v6 53.7, AIME 2025 49.5 and GPQA-Diamond 75.1. On a 9B-active / 53B-total MoE, vanilla Muon let attention logits exceed 1,000 (Fig. 2), which is the instability QK-Clip fixes. **What transferred:** Muon at trillion-parameter scale became credible, and DeepSeek-V4 also adopts Muon. Kimi K2.5 ([2602.02276](https://arxiv.org/abs/2602.02276)) continues from the K2 checkpoint with about 15T mixed text and vision tokens and adds Agent Swarm, a parallel multi-agent framework that cuts latency by up to 4.5×.
+
+## Connections
+
+- [Muon](/learning-stack/pretraining/optimization/muon/) and [AdamW](/learning-stack/pretraining/optimization/adamw/).
+- [DeepSeek-V3](/learning-stack/pretraining/reports/deepseek-v3/) and [MLA](/learning-stack/pretraining/architecture/mla/), whose design K2 follows.
+- [DeepSeek-V4](/learning-stack/pretraining/reports/deepseek-v4/), which also trains with Muon.
+- [Data-constrained scaling](/learning-stack/pretraining/scaling/data-constrained-scaling/), on repeating vs. new data.

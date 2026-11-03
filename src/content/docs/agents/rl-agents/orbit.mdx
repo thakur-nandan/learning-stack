@@ -1,0 +1,130 @@
+---
+title: 'ORBIT: Scalable and Verifiable Data Generation for Search Agents on a Tight Budget'
+description: A four-stage pipeline (Wikipedia seeds, DeepSeek-generated narrative questions, self-verification, external verification on scraped pages) that produces about 20K multi-step QA pairs without paid APIs, used to train a 4B GRPO search agent.
+sidebar:
+  label: ORBIT
+  order: 70
+paper:
+  kind: paper
+  authors: Nandan Thakur, Zijian Chen, Xueguang Ma, Jimmy Lin
+  year: 2026
+  arxiv: '2604.01195'
+  links:
+    paper: https://arxiv.org/abs/2604.01195
+    code: https://github.com/castorini/orbit
+    site: https://huggingface.co/orbit-ai
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo]
+  tags: [data-synthesis, verification, search-agent, grpo, small-models, low-budget]
+  minutes: 40
+  rubric: { F: 1, S: 2, L: 1, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Use the counts reported for each ORBIT stage (44.1K generated, 61.5% pass self-verification, 19,790 pass external verification, 210 added by hand) to compute the pass rate of Stage 4 alone, the overall yield, and the Stage 2 throughput implied by "2–3 months". How long would Stage 2 take to reach 40K verified pairs at the same yield?'
+    covers:
+      - 'Stage 3: 44.1K × 0.615 ≈ 27.1K. Stage 4: 19,790 / 27,100 ≈ 73% of the remaining pairs pass.'
+      - 'Overall: (19,790 + 210) / 44,100 ≈ 45% of generated pairs end up in the dataset; about 55% are discarded.'
+      - 'Throughput: 44,100 pairs over 60–90 days ≈ 490–735 pairs per day, i.e. one pair every 2–3 minutes if the browser automation runs around the clock.'
+      - '40K verified needs about 40,000 / 0.45 ≈ 88K generated pairs, roughly double, so about 4–6 months of Stage 2 at the same rate, plus more GUI time for Stage 3.'
+      - 'The bottleneck is the sequential, rate-limited chat GUI, not money; the scaling limit is wall-clock time.'
+  - type: derive
+    q: 'Section 4 of ORBIT says train batch 512, while Table 7 says batch 256. For 160 GRPO steps, an equal NQ:HotpotQA:ORBIT mix and 8 rollouts per prompt, compute how many ORBIT prompts the model sees under each value, how many epochs of ORBIT that is, and the maximum number of DDGS search calls. Why does the difference matter for interpreting the results?'
+    covers:
+      - 'Batch 512: 160 × 512 = 81,920 prompts; one third is ORBIT ≈ 27.3K ≈ 1.4 epochs over 20K items.'
+      - 'Batch 256: 40,960 prompts; ORBIT ≈ 13.7K ≈ 0.7 epochs, so about a third of ORBIT items are never used.'
+      - 'Rollouts: 8 × prompts = 655K (or 328K) trajectories; with at most 5 search turns each, up to about 3.3M (or 1.6M) DDGS queries.'
+      - 'Under batch 256 the 20K size of ORBIT is not what is being tested; a smaller subset would give the same training signal, which changes what "more data" claims can rest on.'
+  - type: mechanism
+    q: 'ORBIT verifies each pair twice: DeepSeek re-checks its own question with search (Stage 3), then a different, smaller model answers the question from the scraped cited pages (Stage 4). Explain what kinds of error each stage can and cannot catch, and why the Stage 4 cascade uses Qwen3-4B first and gpt-oss-120b second.'
+    covers:
+      - 'Stage 3 catches answers that a fresh search contradicts or only partly supports, but the same model that wrote the question is grading it, so shared mistakes and self-preference bias survive.'
+      - 'Stage 4 grounds the check in the cited pages: a different model must reach the gold answer from the scraped text, so an answer the cited evidence does not support is rejected.'
+      - 'It cannot catch a question with several valid answers if the cited pages happen to support the gold one; it checks that the answer is reachable, not that it is unique.'
+      - 'Cascade: the cheap 4B judge clears most pairs; only its failures go to the 120B model, which recovers pairs the small model failed to read correctly. A strong judge on everything would cost more.'
+      - 'Scraping can fail or pages can change, so some correct pairs are lost; the 210 hand-checked pairs come from that rejected pool.'
+  - type: ablation
+    q: 'In Table 6 of ORBIT, moving from an equal NQ:HotpotQA:ORBIT mix (1:1:1) to an ORBIT-heavy mix (1:2:4) lowers the 8-dataset average from 46.0 to 43.3 and FRAMES from 24.2 to 19.1. Using GRPO''s group-normalised advantage, give a mechanism for why more hard data can hurt a 4B model, and name one confound in the comparison.'
+    covers:
+      - 'With exact-match reward, a 4B model often gets 0 of 8 rollouts right on hard ORBIT items; such groups have zero variance and contribute no gradient.'
+      - 'NQ and HotpotQA items give mixed groups, so they carry most of the early learning signal for using the search tool and answer format.'
+      - 'An ORBIT-heavy batch therefore has fewer informative groups per step, so learning is slower within the fixed 160 steps.'
+      - 'Confound: at a fixed number of steps, the ratio also changes how many times each item is seen; only one run per setting is reported, so seed variance is unknown.'
+      - 'A dynamic-sampling filter (as in DAPO or WebSailor''s DUPO) or a curriculum would test the mechanism directly.'
+  - type: critique
+    q: 'ORBIT-4B scores 49.1 average EM against 44.8 for InfoSeeker-4B and 40.1 for Search-R1-4B, and 42.7 for InfoSeeker-3B. Say which of these comparisons isolates the effect of the training data, what else differs in the others, and what the evaluation does and does not show about deep-search ability.'
+    covers:
+      - 'InfoSeeker-4B is the matched comparison: same base model, GRPO setup, steps and 1:1:1 mix; only the third dataset (InfoSeek vs ORBIT) differs. The gap is +4.3 average, and FRAMES 24.2 vs 18.5.'
+      - 'Search-R1-4B is trained on all of NQ and HotpotQA, so data volume and mix both differ, not just data hardness.'
+      - 'The Qwen2.5-3B rows are copied from InfoSeek, which used SFT and a different base model; base model and recipe are confounded with data.'
+      - 'Training searches the live web through DDGS snippets, while evaluation retrieves from a June 2024 Wikipedia dump with BGE-M3, so the eval also tests transfer across search tools.'
+      - 'All test sets are Wikipedia QA (plus FRAMES); there is no BrowseComp or BrowseComp-Plus result and no seed variance, so claims about deep search beyond Wikipedia are not yet tested.'
+  - type: design
+    q: 'Training on DDGS makes ORBIT runs noisy (Figure 4 shows dips when DDGS falls back from Google to Bing) and hard to reproduce. Design a fixed-corpus training environment for ORBIT that keeps the questions answerable, and say how you would check that it does.'
+    covers:
+      - 'Start from the pages already scraped in Stage 4: every item has about 4.4 verification URLs, of which about 3.4 are not Wikipedia, so a Wikipedia-only index would miss much of the evidence.'
+      - 'Add hard negatives (e.g. top BM25 or dense results for each question and sub-clue from a large web crawl) so the corpus is not just the gold pages, as BrowseComp-Plus does.'
+      - 'Serve it with a fixed retriever (BM25 plus a dense model) and record the version, so every run sees the same results for the same query.'
+      - 'Check: run an oracle agent that is given the gold pages to confirm the items are solvable, and measure the recall of the gold pages for the clue queries.'
+      - 'Compare DDGS-trained and fixed-corpus-trained models on the same Wikipedia and BrowseComp-Plus evaluations, with several seeds.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** ORBIT (Waterloo) is a training set of about 20K questions with short answers. Each question chains 4–5 clues and was written by DeepSeek-V3.1 starting from a Wikipedia page. Every pair is checked twice: once by DeepSeek with search, and once by other models reading the scraped cited pages. No paid API is used in the pipeline. A Qwen3-4B agent trained with plain GRPO on an equal mix of NQ, HotpotQA and ORBIT (ORBIT-4B) reaches 49.1 average EM on seven Wikipedia QA sets, against 44.8 for the same recipe with InfoSeek in place of ORBIT.
+
+**Why it matters now.** Training data is the main bottleneck for open search agents. NQ and HotpotQA need one or two lookups. Harder synthetic sets ([WebSailor](/learning-stack/agents/rl-agents/websailor/)'s SailorFog-QA, [WebShaper and WebDancer](/learning-stack/agents/rl-agents/webdancer-webshaper/), [InfoSeek](/learning-stack/agents/rl-agents/inforage-infoseek/)) usually need a knowledge graph, paid search APIs or a large model, and some release only hundreds of items. ORBIT asks how far one can get with free tools. The "tight budget" in the title means no paid API calls; the cost moves into time (2–3 months of browser automation for generation) and the use of free chat interfaces. "Verifiable" means each answer was confirmed by LLM judges reading scraped evidence, not by humans, except 210 hand-checked pairs.
+
+<Diagram name="orbit" caption="Original sketch: ORBIT's four stages with the counts kept at each stage, and the ORBIT-4B training and evaluation setup." />
+
+## Key idea
+
+**Stage 1: seeds.** The authors fixed 15 domains: 12 taken from BrowseComp (TV & movies, science & technology, art, history, sports, music, video games, geography, politics, medicine, finance, law) plus puzzles, mathematics and code. OpenAI's Deep Research proposed at least 100 Wikipedia categories per domain, covering both popular and tail topics. The pages in each category, fetched with the MediaWiki API, become seeds.
+
+**Stage 2: generation.** For each seed, DeepSeek-V3.1 in the chat.deepseek.com interface (DeepThink and Search switched on), driven by Selenium, writes an **inverted** question: it starts from a fact about the seed and describes it through several indirect clues, so the solver must work backwards. The prompt has one example, shuffled so answers are not always years or numbers. This gave 44.1K pairs over 2–3 months.
+
+**Stage 3: self-verification.** DeepSeek is shown the question and answer, searches (up to 50 documents), and checks each clue, citing URLs. Qwen3-4B-Instruct reads its reasoning and drops pairs that are wrong or only partly supported. 61.5% survive, leaving 27.1K.
+
+**Stage 4: external verification.** The cited URLs are scraped (Selenium + Trafilatura). Qwen3-4B-Instruct answers the question from the scraped text and then judges whether its answer matches the gold one. Pairs that fail go to gpt-oss-120b for a second round. Using different models here is meant to avoid DeepSeek grading its own questions. 19,790 pairs pass. The authors then hand-checked 400–500 rejected pairs with ChatGPT search and added 210, for 20,000 in total.
+
+**Worked example** (Table 2, TV & movies). The question asks for the exact runtime, in minutes, of a 2017 animated film set inside a phone's messaging app. It adds four more clues: the director was known for sequels to children's franchises, the hero's facial expressions malfunction, a lead voice actor came from an acclaimed sitcom, and the studio later won an Oscar for a Spider-Man film. The answer is 86 minutes (*The Emoji Movie*). Each clue maps to one checkable fact: the film's setting, director Tony Leondis, the protagonist Gene, voice actor T.J. Miller, and Sony Pictures Animation. The answer is short and easy to score with exact match, while reaching it needs several searches.
+
+**Training ORBIT-4B.** GRPO in verl-tool on Qwen3-4B with no SFT stage: 8 rollouts, at most 5 search turns, 8,192-token responses, lr 1e-6, 160 steps on 4×H100 for 1–2 days. The reward is exact match, as in Search-R1, and retrieved text is masked from the loss (Table 7 lists "Mask observations in loss: Yes"). The search tool during training is **DDGS**, a free metasearch library returning the top-5 titles and snippets from Google, Bing, Brave and others. Evaluation instead retrieves top-5 passages from a June 2024 Wikipedia dump (the Upstash BGE-M3 embedding release) with BGE-M3. ORBIT says this replicates InfoSeek's evaluation setting, but InfoSeek's own Appendix A.2 names Wikipedia-25 as its corpus (and ORBIT's related-work section also describes InfoSeek as using a 2025 Wikipedia), so the two reported snapshots differ.
+
+<KeyPoints>
+- Four stages: Wikipedia seeds → DeepSeek-written inverted questions → self-check with search → check by different models on scraped cited pages.
+- Yield: 44.1K → 27.1K → 19,790 (+210 by hand) ≈ 45% of generated pairs kept.
+- Questions are long (about 64 tokens), answers short (about 3.5 tokens), with about 4.4 clues and 4.4 cited URLs, most of them not Wikipedia.
+- Training is GRPO only, with exact-match reward, a free metasearch tool, and an equal mix with NQ and HotpotQA.
+- The matched comparison is InfoSeeker-4B (same recipe, InfoSeek data): +4.3 average EM.
+</KeyPoints>
+
+## Key results
+
+All numbers are from the paper (v2). Qwen3-4B rows are the authors' own runs; Qwen2.5-3B rows are copied from InfoSeek.
+
+- **Table 4 (EM; NQ/TQA/PopQA/HQA/2Wiki/MSQ/Bamboogle/average).** ORBIT-4B 43.7/67.3/53.8/42.5/61.1/20.1/55.2/**49.1**. InfoSeeker-4B (reproduction, 1:1:1 NQ:HQA:InfoSeek) 37.0/64.1/47.0/39.8/59.0/15.6/51.2/44.8. Search-R1-4B (reproduction, all of NQ+HQA) 38.5/60.1/46.8/34.2/46.4/13.2/41.6/40.1. Copied 3B averages: InfoSeeker-3B 42.7, InForage-3B 40.6, AutoRefine 39.6, ZeroSearch 34.0, Search-R1-3B 32.3.
+- **FRAMES (Table 5).** Search-R1-4B 14.7, InfoSeeker-4B 18.5, ORBIT-4B 24.2.
+- **Ablations (Table 6, 8-dataset average).** Mix 1:1:1 gives 46.0; the ORBIT-heavy 1:2:4 gives 43.3 (FRAMES 24.2 → 19.1). Top-5 snippets give 46.0; top-10 give 45.0.
+- **Search-R1 setting (Table 8: 2018 Wikipedia, E5, top-3).** ORBIT-4B 44.9, InfoSeeker-4B 41.3, Search-R1-4B 38.1. SAPO-3B, copied from the SAPO paper, is 44.2.
+- **Dataset (Table 3).** Science & technology is the largest domain (10%) and puzzles the smallest (2.5%). The average cited URLs per item are 1.02 Wikipedia and 3.35 other web pages.
+
+## Limitations & open questions
+
+- **Evaluation scope.** All test sets are Wikipedia QA. The questions target BrowseComp-style search, but there is no BrowseComp or [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) result, so whether the gain carries over to deep search is untested.
+- **Train/test tool shift.** Training uses DDGS web snippets; evaluation uses a Wikipedia passage index. Figure 4 shows validation dips when DDGS falls back to a different engine under load, so training-time results depend on a free service that is not under the authors' control.
+- **Internal inconsistencies.** Section 4 gives batch 512 and KL 0.001; Table 7 gives batch 256 and KL 0.0. Section 3 sums to 20,000 pairs; Table 3 lists 20,147. The abstract says 4–5 reasoning steps, a figure caption says 4–6, and Table 3 gives a mean of 4.42. The copied InfoSeeker-3B average (42.7) differs from InfoSeek v1's own Table 3 (43.5), possibly because InfoSeek was revised.
+- **Verification checks reachability, not uniqueness.** A judge reaching the gold answer from the cited pages does not rule out other valid answers.
+- **Reproducibility of the pipeline.** The DeepSeek and ChatGPT model versions behind the chat interfaces are not pinned, and the pipeline drives a chat interface with one personal account; the ethics statement explains the rate limiting. Data are CC BY-NC-SA, so commercial use is excluded.
+- **Small models only.** The authors list paid search, a `get_document` tool and ≥30B models with an SFT warm-up as future work. One run per setting; no seed variance.
+
+## Connections
+
+- [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) is the training algorithm; the [Search-R1](/learning-stack/agents/rl-agents/search-r1/) recipe supplies the reward and masking.
+- [Training-data synthesis](/learning-stack/agents/rl-agents/training-data-synthesis/) compares ORBIT with SailorFog-QA, WebShaper, InfoSeek, WebExplorer and others.
+- [InForage and InfoSeek](/learning-stack/agents/rl-agents/inforage-infoseek/) share ORBIT's evaluation setting and are its closest baselines.
+- [WebSailor](/learning-stack/agents/rl-agents/websailor/) and [DeepResearcher](/learning-stack/agents/rl-agents/deepresearcher/) also train against the live web, with paid search APIs.
+- [Live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/) covers the DDGS noise issue in general; [FRAMES](/learning-stack/evals/benchmarks/frames/) is the hardest benchmark used here.
+- [DR Tulu](/learning-stack/agents/deep-research/dr-tulu/) is a larger open deep-research agent trained with evolving rubric rewards instead of exact match.

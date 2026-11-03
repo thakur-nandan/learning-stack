@@ -1,0 +1,84 @@
+---
+title: 'Gated Delta Networks: Improving Mamba2 with Delta Rule'
+description: Yang, Kautz and Hatamizadeh combine Mamba2's decay gate, which can quickly erase memory, with DeltaNet's delta rule, which overwrites one key's value precisely, into a linear-time recurrent layer that beats both and forms the basis of attention hybrids.
+sidebar:
+  label: Gated DeltaNet
+  order: 17
+paper:
+  kind: paper
+  authors: Songlin Yang, Jan Kautz, Ali Hatamizadeh
+  year: 2024
+  venue: ICLR 2025
+  arxiv: '2412.06464'
+  links:
+    paper: https://arxiv.org/abs/2412.06464
+    code: https://github.com/NVlabs/GatedDeltaNet
+  track: pretraining
+  tier: extended
+  era: frontier
+  tags: [linear-attention, delta-rule, state-space-models, recurrent-models, hybrid-architectures]
+  minutes: 30
+  rubric: {F: 1, S: 1, L: 2, T: 1, Q: 2, R: 1}
+questions:
+  - type: derive
+    q: 'Show that the delta-rule update S_t = S_(t−1)(I − β_t k_t k_tᵀ) + β_t v_t k_tᵀ is one gradient-descent step with learning rate β_t on the loss ½‖S k_t − v_t‖². Then show that with β_t = 1 and a unit-norm key, the new state returns exactly v_t when queried with k_t. What does the gate α_t add?'
+    covers:
+      - 'Gradient of ½‖S k − v‖² with respect to S is (S k − v)kᵀ. One step gives S − β(S k − v)kᵀ = S(I − β k kᵀ) + β v kᵀ.'
+      - 'With β = 1 and ‖k‖ = 1: S_t k = S_(t−1)k − S_(t−1)k(kᵀk) + v(kᵀk) = v. The old value stored at key k is replaced, not added to.'
+      - 'Plain linear attention adds v kᵀ, so repeated keys pile up and collide. The delta rule first removes what is already stored at that key.'
+      - 'The gated version multiplies the whole state by α_t, giving S_(t−1)(α_t(I − β_t k_t k_tᵀ)) + β_t v_t k_tᵀ. α_t → 0 clears all memory quickly, as in Mamba2. α_t → 1 recovers the pure delta rule.'
+  - type: mechanism
+    q: 'The S-NIAH case study (§3.2) contrasts Mamba2, DeltaNet and Gated DeltaNet. Explain which failure each mechanism fixes: why Mamba2 loses old needles, why DeltaNet degrades with long real-text contexts, and why combining them helps.'
+    covers:
+      - 'Mamba2 decays all history at every step. On S-NIAH-1 it degrades beyond 2K tokens because the needle fades, while DeltaNet stays near perfect.'
+      - 'DeltaNet never decays globally. With essays as haystack, irrelevant information piles up in a fixed-size state and collides with the needle, so performance drops at longer lengths.'
+      - 'Gating filters and clears irrelevant content. The delta rule writes the needle precisely and helps memorise complex values such as UUIDs (S-NIAH-3), where Mamba2 drops quickly.'
+      - 'Gated DeltaNet gets both behaviours from one update, and it remains trainable in chunks using the WY representation for products of Householder-like matrices.'
+  - type: critique
+    q: 'Gated DeltaNet beats Mamba2 and Transformer++ on language modelling and common-sense averages at 1.3B, yet trails Transformer++ on recall-intensive tasks. Use Table 4 to critique the claim that linear recurrent layers are ready to replace attention in retrieval-augmented generation.'
+    covers:
+      - 'Recall average (Table 4): Mamba2 29.8, Gated DeltaNet 30.6, Transformer++ 37.0. On FDA, Gated DeltaNet scores 23.7 against 52.2.'
+      - 'Hybrids close the gap. H1 (Gated DeltaNet + SWA) gets 39.0 and H2 (Mamba2 + Gated DeltaNet + SWA) gets 40.1, both above Transformer++.'
+      - 'The cause is structural. A fixed-size state cannot store all key-value pairs from a long document, and the delta rule only improves how that limited capacity is used.'
+      - 'Scale caveat: results are at 1.3B on 100B tokens. Production use, such as the 3:1 GDN-to-attention ratio in Qwen3.8-Flash-Next, keeps some full or sparse attention layers.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Linear-attention models keep a matrix-valued memory $S_t$. Mamba2 adds a decay gate $\alpha_t$ that can wipe memory quickly but cannot edit one entry. DeltaNet uses the delta rule to overwrite the value at one key but cannot forget quickly. Gated DeltaNet uses both. It beats Mamba2 and DeltaNet at 1.3B, and hybrids that add sliding-window attention beat Transformer++.
+
+## Key idea
+
+**A two-key example first.** Treat the memory $S$ as a key-value store read by $o = S q$. Store value $a$ under unit key $e_1$ and value $b$ under an orthogonal unit key $e_2$, so $S = a e_1^\top + b e_2^\top$; querying with $e_2$ returns $b$. Now the fact under $e_1$ changes to $a'$:
+
+- *Append* (plain linear attention) adds $a' e_1^\top$, so querying $e_1$ returns $a + a'$, a corrupted mix.
+- *Scalar decay* (Mamba2) first scales everything by $\alpha$, so $e_1$ returns $\alpha a + a'$ and $e_2$ returns $\alpha b$: the stale value fades only slowly and the unrelated fact fades too.
+- *Delta rule* ($\beta = 1$) first erases what is stored at $e_1$, then writes, so $e_1$ returns exactly $a'$ and $e_2$ still returns $b$.
+- *Gated delta rule* does both: $e_1$ returns $a'$ and $e_2$ returns $\alpha b$, a targeted edit plus global forgetting.
+
+Three memory updates, with key $k_t$, value $v_t$ and read-out $o_t = S_t q_t$:
+
+$$
+\underbrace{S_t = S_{t-1} + v_t k_t^\top}_{\text{linear attention}}
+\qquad
+\underbrace{S_t = \alpha_t S_{t-1} + v_t k_t^\top}_{\text{Mamba2}}
+\qquad
+\underbrace{S_t = S_{t-1}\big(\alpha_t (I - \beta_t k_t k_t^\top)\big) + \beta_t v_t k_t^\top}_{\text{gated delta rule}}
+$$
+
+The delta rule is one online gradient step on $\tfrac12\lVert S k_t - v_t\rVert^2$. It removes the value currently stored at $k_t$ before writing $v_t$. The gate $\alpha_t \in (0,1)$ adds fast global forgetting. Training stays linear-time by splitting the sequence into chunks. As an implementation detail, the WY representation writes the product of the $(I - \beta k k^\top)$ terms within a chunk compactly, so most work runs as matrix multiplications on tensor cores; it is not needed to understand what the memory does. In the block, q, k and v pass through a linear layer, a short convolution and SiLU, and q and k are L2-normalised, which keeps the update stable.
+
+<KeyPoints>
+- **Gating and the delta rule are complementary:** gating erases memory quickly, while the delta rule makes targeted edits.
+- **Same cost class as Mamba2:** linear in sequence length, with constant memory at decoding time.
+- **Hybrids do best.** Gated DeltaNet plus sliding-window attention (H1), optionally with Mamba2 layers (H2), beat Transformer++ on both language modelling and recall.
+- **Now in production:** Qwen3.8-Flash-Next uses 3 GDN layers to 1 sparse-attention layer.
+</KeyPoints>
+
+**Results.** With 1.3B models trained on 100B FineWeb-Edu tokens (Table 3), Gated DeltaNet reaches a common-sense average of 55.32, against 54.89 for Mamba2, 52.14 for DeltaNet and 52.25 for Transformer++. Its Wikitext perplexity is 16.42, against 16.56 for Mamba2 and 18.53 for Transformer++. The hybrids H1 and H2 reach 56.40 and 56.18. On recall-intensive tasks (Table 4), Gated DeltaNet averages 30.6, ahead of Mamba2 at 29.8 but behind Transformer++ at 37.0. H1 and H2 reach 39.0 and 40.1, so attention layers are still needed for exact recall.
+
+## Connections
+- **Builds on** [Mamba](/learning-stack/pretraining/architecture/mamba/), with Mamba2-style scalar decay replacing the selective SSM.
+- **Deployed in** [Qwen3.8-Flash-Next](/learning-stack/pretraining/reports/qwen3-8-flash-next/) as a 3:1 GDN-to-attention hybrid. A related hybrid is [Nemotron-H](/learning-stack/pretraining/reports/nemotron-h/).
+- **Evaluation:** S-NIAH comes from [RULER](/learning-stack/llm/long-context/ruler/).
+- **IR angle:** the state is an associative key-value memory, and the delta rule is an "upsert" rather than an "append". That is a useful lens for memory in long-horizon search agents.

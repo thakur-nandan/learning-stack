@@ -1,0 +1,79 @@
+---
+title: 'ITER: Interaction-Aware Retrieval for Agentic Search'
+description: A dense retriever for deep-research agents that conditions on the search history and learns from what the agent visited, including demoting documents it has already used.
+sidebar:
+  order: 60
+  label: ITER
+paper:
+  kind: paper
+  authors: Haodong Chen, Shuai Wang, Yu Yin, Shengyao Zhuang, Guido Zuccon, Teerapong Leelanupab
+  year: 2026
+  arxiv: '2608.27912'
+  links:
+    paper: https://arxiv.org/abs/2608.27912
+    code: https://github.com/ielab/ITER
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [agents/deep-research/deep-research-is-a-retrieval-problem]
+  tags: [agentic-search, deep-research, dense-retrieval, trajectory-supervision, hard-negatives, browsecomp-plus]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'ITER weights each sampled negative inside the softmax denominator with (w_red, w_hard, w_weak) = (3.0, 1.0, 0.3) at temperature τ = 0.02, and weights each training instance by 1 − exp(−ln2 · ℓ / β), normalised to mean one. (a) Convert each tier weight into an additive logit shift and into the equivalent change in cosine similarity. (b) Compute the raw instance score for post-visit reasoning lengths β/2, β and 2β, and the ratio between the 2β and β/2 instances. (c) Why is a log-weight on the logit a gentler tool than simply sampling more redundancy negatives?'
+    covers:
+      - '(a) Multiplying exp(s/τ) by w adds ln w to the logit: ln 3 ≈ +1.10, ln 1 = 0, ln 0.3 ≈ −1.20. Divided back by 1/τ = 50, that is like raising a redundancy negative''s cosine by about 0.022 and lowering a weak negative''s by about 0.024.'
+      - '(b) ℓ = β/2 gives 1 − 2^(−1/2) ≈ 0.29; ℓ = β gives 0.5; ℓ = 2β gives 0.75. The 2β instance counts about 2.6× as much as the β/2 one, and the score saturates toward 1 for long reasoning.'
+      - '(c) The weight changes how hard one negative competes without changing which documents appear in the group of 1 positive + 9 negatives (up to 3 redundancy, up to 3 hard, the rest weak); resampling would change the group composition and the in-batch statistics.'
+      - 'Because instance weights are normalised to mean one, they reweight instances relative to each other rather than changing the overall loss scale.'
+  - type: mechanism
+    q: 'Explain how ITER turns one agent trajectory into training groups: what the query input contains, which documents become positives, which become each negative tier, which stay unlabelled and why, and why the de-duplicated search setting is needed to collect them.'
+    covers:
+      - 'Query input: main question + current pre-search reasoning + current sub-query + previous sub-queries (MQ+SQ+PSQ+PR); the retriever sees the history, not just the sub-query.'
+      - 'Positives: documents visited after sub-query q_t (before the next search) that an LLM verifier (Qwen3-30B-A3B-Thinking) judges Relevant from the agent''s post-visit reasoning; a delayed visit is paired with the current step, not the step that first returned it.'
+      - 'Negatives: redundancy = visited earlier and judged relevant (already used); hard = visited earlier and judged irrelevant; weak = returned at step t but never visited anywhere in the trajectory.'
+      - 'Documents returned only at earlier steps and never visited stay unlabelled, because 26.7% of positives are delayed visits: not clicking a document right away does not make it useless.'
+      - 'De-duplicated search retrieves 100, hides earlier results and shows the top 10 unseen documents (earlier ones listed by title under returned earlier), so agents see more fresh candidates while still being able to open old ones.'
+  - type: critique
+    q: 'ITER''s headline is 78.7 InfoSeek-Eval and 49.2 BrowseComp-Plus task success with Tongyi-DeepResearch-30B, versus 72.0 and 43.7 for LRAT. Using the baselines, ablations and the AgentIR comparison, argue which parts of the claim are solid and which deserve caution.'
+    covers:
+      - 'Same-agent caveat: Tongyi also generated the training trajectories; the stronger evidence is the cross-agent result (better than LRAT in 12/12 backbone–benchmark comparisons, average relative gains of 6.9% and 15.4%).'
+      - 'Baselines: BM25 scores 77.3 on InfoSeek-Eval, above LRAT and close to ITER (78.7), so the in-domain gain over lexical search is small; the gap is large only on BrowseComp-Plus (31.1 vs 49.2).'
+      - 'Ablation: removing redundancy negatives drops BrowseComp-Plus success to 43.5 and recall to .600 while InfoSeek moves +0.3, so the key ingredient is learned demotion of used evidence, and its value shows mainly out of domain.'
+      - 'Putting visited document text into the query hurts (recall .550–.594 vs .641), possibly because the same documents are redundancy negatives; history helps only as sub-queries and reasoning.'
+      - 'Against AgentIR-4B, ITER has 5.7 points lower search recall on average but a higher visit-to-search ratio, so "better" depends on whether you score the retriever or the agent.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** A deep-research agent searches many times per question, and a normal retriever treats each sub-query as if it were the first. ITER (Chen et al., 2026) fine-tunes Qwen3-Embedding-0.6B so that the query includes the main question, the agent's pre-search reasoning and its previous sub-queries. It learns from the agent's own clicks: documents the agent visited and found useful become positives for the current step, and become *redundancy negatives* at later steps, because the agent already has that information.
+
+## Key idea
+
+The paper starts from trajectory statistics. Adjacent sub-queries have mean cosine similarity .657 (.575 for non-adjacent pairs in the same trajectory, .237 for random pairs). The number of first-time documents in the top 10 drops from 10.0 at the first search to 7.6 and 6.6, and to 3.9 from the eighth search on. On average 54.9% of visited documents show up again in a later search. A sub-query-only retriever cannot tell "relevant and new" from "relevant and already read".
+
+Training data comes from Tongyi-DeepResearch-30B on 10,000 InfoSeek training questions with four retrieval backends (40,000 trajectories), keeping the 20,893 that answered correctly. Collection uses a *de-duplicated* search tool: it retrieves 100 candidates, hides documents returned at earlier steps and shows the top 10 unseen ones, listing earlier hits by title so the agent can still open them. A positive for step $t$ is a document visited after sub-query $q_t$ (and before the next search) that an LLM verifier (Qwen3-30B-A3B-Thinking) judges Relevant from the agent's post-visit reasoning; a delayed visit is paired with the current step, not the step that first returned it. Negatives come in three tiers: *redundancy* (visited earlier and judged relevant), *hard* (visited earlier and judged irrelevant) and *weak* (returned at step $t$ but never visited). Each group has one positive and nine negatives: up to three redundancy, up to three hard, the rest weak. The loss for instance $i$ is a contrastive loss with tier weights in the denominator,
+
+$$
+\mathcal{L}_i = -\log \frac{e^{s(q_i,d_i^+)/\tau}}{\sum_{d\in\mathcal{B}} w_i(d)\, e^{s(q_i,d)/\tau}},\qquad (w_{\text{red}},w_{\text{hard}},w_{\text{weak}}) = (3.0,\,1.0,\,0.3),\ \tau = 0.02,
+$$
+
+and each instance is weighted by $\tilde a_i = 1-\exp(-\tfrac{\ln 2}{\beta}\ell_i)$, normalised to mean one, where $\ell_i$ is the length of the agent's reasoning after visiting the positive and $\beta$ is the median such length. Multiplying a term by $w$ is the same as adding $\ln w$ to its logit.
+
+<KeyPoints>
+- **History in the query, not documents.** Main question + sub-query + previous sub-queries + pre-search reasoning works best; adding visited document text or the agent's notes on it lowers BrowseComp-Plus recall to .550–.594.
+- **Labels come from behaviour.** A visit judged Relevant by an LLM verifier is a positive; never-visited results are only weak negatives (weight 0.3).
+- **Unvisited is not irrelevant.** 18,138 of 67,934 positives (26.7%) are delayed visits, so documents returned earlier but not opened stay unlabelled.
+- **Redundancy negatives carry the gain.** Without them, BrowseComp-Plus success falls from 49.2 to 43.5.
+</KeyPoints>
+
+## Results
+
+All numbers are paper-reported. With Tongyi as the agent (Table 1), task success on InfoSeek-Eval (300 questions over an 11.2M-document Wikipedia dump) / BrowseComp-Plus (830 questions) is: BM25 77.3 / 31.1, base Qwen3-Embedding-0.6B 58.0 / 32.4, LRAT 72.0 / 43.7, ITER with the sub-query only 72.0 / 45.3, and default ITER 78.7 / 49.2 (evidence search recall .661 vs .596 for LRAT); ITER-4B reaches 80.3 / 51.2. Across six agent backbones, ITER-0.6B beats LRAT in all 12 backbone–benchmark comparisons (average relative gains of 6.9% on InfoSeek-Eval and 15.4% on BrowseComp-Plus); this cross-agent result matters because Tongyi itself generated the training trajectories. Against AgentIR-4B its search recall is 5.7 points lower on average, but it has a higher visit-to-search recall ratio on every backbone. In the tier ablation (Table 4), dropping hard negatives gives 77.0 / 46.0 and uniform weights give 77.0 / 45.3. Note that BM25 is already close to ITER on the in-domain set; the large gains are on BrowseComp-Plus.
+
+## Connections
+
+- [On-policy chain retrieval](/learning-stack/ir/reasoning/on-policy-chain-retrieval/): also trains on histories the system actually produces, but labels them from gold evidence rather than agent clicks.
+- [Promptriever](/learning-stack/ir/reasoning/promptriever/): another way to put more than the bare query into a bi-encoder's input.
+- [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/): the fixed-corpus benchmark used for the out-of-domain evaluation.
+- [This is what agentic retrieval looks like](/learning-stack/agents/deep-research/agentic-retrieval-looks-like/) and [Deep research is a retrieval problem](/learning-stack/agents/deep-research/deep-research-is-a-retrieval-problem/): why per-step retrieval in agents differs from one-shot search.

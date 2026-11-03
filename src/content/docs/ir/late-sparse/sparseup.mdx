@@ -1,0 +1,112 @@
+---
+title: 'SPARSEUP: an open SPLADE-style sparse retriever (Linkup)'
+description: A 149M ModernBERT sparse encoder that grafts an MLM head onto a late-interaction checkpoint and adds logit shifting, per-token top-k expansion and case folding.
+sidebar:
+  order: 40
+  badge:
+    text: frontier
+    variant: tip
+paper:
+  kind: blog
+  authors: Thibault Formal, Pierre Erbacher, Cosimo Rulli (Linkup Research)
+  year: 2026
+  venue: Linkup blog (Sep 17, 2026)
+  links:
+    blog: https://www.linkup.so/blog/introducing-sparseup-by-linkup
+    site: https://huggingface.co/Linkup-Platform/linkup-sparseup-embed-v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/splade-v3]
+  tags: [learned-sparse, splade, modernbert, inverted-index, seismic]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 1, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'SPARSEUP''s term weight is log(1 + ReLU(x − θ)) with θ = 15, where x is the MLM logit. Take four logits for one token: x = 5, 12, 22, 40 (the blog reports weak dimensions in roughly (0, 15) and content dimensions around 20–43). Compute each weight and its gradient with respect to x with θ = 0 and with θ = 15. Use the numbers to explain both failure modes the shift fixes.'
+    covers:
+      - 'θ = 0: weights log 6 ≈ 1.79, log 13 ≈ 2.56, log 23 ≈ 3.14, log 41 ≈ 3.71. All four are non-zero, and weak dims get more than half the weight of content dims, so the bags start dense and full of junk.'
+      - 'θ = 15: weights 0, 0, log 8 ≈ 2.08, log 26 ≈ 3.26. Weak dims are exactly zero (sparse start), and the content dims keep a clear ordering.'
+      - 'Gradient 1/(1 + x − θ): θ = 0 gives 0.043 at x = 22 and 0.024 at x = 40. θ = 15 gives 0.125 and 0.038, so 2.9× and 1.6× larger. The log is saturated at large logits, and the shift moves the operating point back into its responsive region.'
+      - 'Weak dims get zero gradient after the shift (ReLU is dead below θ). They can only re-enter if other parameters push their logits above 15. This is a stronger sparsity prior than an L1/FLOPS penalty, which only nudges.'
+      - 'Softmax is shift-invariant, so the backbone''s MLM ranking is untouched. Only the absolute operating point changes, which is why 10–20 all worked.'
+  - type: mechanism
+    q: 'The authors first tried pooled top-k pruning and DF-FLOPS, then adopted per-position top-k with k = 12: each input token may only expand to its 12 largest vocabulary dimensions before max-pooling. Explain why constraining fan-out per token changes the optimisation problem differently from capping the pooled vector''s L0, and what class of relevant expansions it makes unreachable.'
+    covers:
+      - 'Pooled top-k caps the final vector, but every token still produces a 50k-way logit tail. Gradients flow to whichever dims survive the global cut, so stuffing can still win the competition and the model learns to fight the cap.'
+      - 'Per-position top-k gives each token a small candidate set (12 dims). The bag becomes a union of small synonym neighbourhoods. The optimiser only re-weights a few dims per token, and L0 can still grow with document length.'
+      - 'Like a TopK-SAE, the hard selection is non-differentiable. Dims outside a token''s top-12 get no gradient through that token, so an expansion the MLM head ranks 13th or lower may never be learned.'
+      - 'This bets that the MLM head''s ranking is good: the useful expansions are already near the top. The bet is weakest for rare entities and numbers, which matches the blog''s observed failures (digit queries exploding, weak-entity over-association).'
+      - 'k is a single global setting chosen by trade-off. Rarely-used dims could be adaptive (per-token or IDF-dependent k), which the blog leaves open.'
+  - type: derive
+    q: 'Folding rule: ids sharing a lowercase body collapse onto a canonical id (Ġheat if present) keeping the max weight, at both train and inference. A thermodynamics passage has {heat 1.2, Heat 3.6, Ġheat 3.4}. Query A "heat transfer" has {Ġheat 2.0}; query B "Miami Heat roster" has {ĠMiami 2.0, ĠHeat 1.5}. Compute the heat-related dot-product contribution for each query with and without folding, then state what folding buys and what it costs.'
+    covers:
+      - 'Without folding, query A matches only Ġheat: 2.0 × 3.4 = 6.8. With folding the passage becomes {Ġheat 3.6}, so 2.0 × 3.6 = 7.2. That is a small boost, and the passage uses 1 non-zero instead of 3.'
+      - 'Without folding, query B''s ĠHeat matches nothing in the passage: 0. With folding ĠHeat → Ġheat, giving 1.5 × 3.6 = 5.4, so the irrelevant passage gains a sizable score.'
+      - 'Benefit: no mass split across surface forms, sparser bags (50k → ≈ 34k dims), and more reliable matching of the same word across case and word-start variants.'
+      - 'Cost: case is sometimes the only signal separating an entity from a common noun (Heat vs heat, Apple vs apple). Max-weight folding cannot keep both senses. Measure it on entity-heavy sets; DBPedia is the page''s known miss, though tokenisation is the suspected cause there.'
+  - type: critique
+    q: 'The headline controlled comparison reports SPARSEUP at 56.36 vs DenseOn at 57.88 BEIR-13 nDCG@10 (same backbone family and fine-tuning data), and −0.17 on decontaminated BEIR. Identify every asymmetry that still separates the two systems and design the experiment that would let you claim "sparse matches dense at equal budget".'
+    covers:
+      - 'Search is asymmetric: SPARSEUP is scored with Seismic (approximate, > 97% recall vs exact), DenseOn with exact search. This handicaps sparse, by an unknown amount.'
+      - 'Starting points differ: SPARSEUP starts from LateOn-unsupervised (DenseOn-unsupervised and bare ModernBERT were worse) with a grafted MLM head. The sparse objective also adds θ, k and folding, tuned by the authors on their own model.'
+      - 'Budget is not fixed: the authors say inflating L0 could buy 1–2 points. "Equal budget" must be defined (memory, latency, or FLOPs), and sparse 47/190 non-zeros vs a 768-d vector is not obviously comparable.'
+      - 'Decontaminated −0.17 averages over sets with 21 (NQ) and 46 (MS MARCO) queries, so it is noise-dominated. Use per-dataset paired bootstrap and report CIs.'
+      - 'Design: exact sparse search (or the same ANN recall target for both), multiple seeds, a Pareto curve of nDCG@10 vs index bytes and p95 latency, and the same hard negatives with and without distillation.'
+  - type: research
+    q: 'The blog attributes the remaining gap to DenseOn to "the BPE vocabulary, or most likely suboptimal training dynamic". Propose a research programme that separates these two hypotheses, with concrete experiments and the outcomes that would favour each.'
+    covers:
+      - 'Vocabulary test: keep training fixed and swap only the output space, e.g. a WordPiece-uncased head or a learned vocabulary projection (as in recent vocabulary-switching work), with the same backbone. If the gap closes, vocabulary is to blame.'
+      - 'Dynamics test: keep the BPE vocabulary but change the training recipe: cross-encoder distillation (SPLADE-v3 uses it; SPARSEUP is contrastive-only), longer training, a regularisation schedule, or annealing θ and k. If the gap closes, dynamics are to blame.'
+      - 'Diagnostics: per-dataset gaps (FiQA is largest, while HotpotQA and argument sets favour sparse), expansion precision measured by reading bags, and the share of non-zeros on stopwords or junk.'
+      - 'Interaction: both may hold. A 2×2 factorial (vocabulary × distillation) with seeds reveals whether effects add or interact.'
+      - 'Success criterion: the gap shrinks on semantic sets without inflating L0 beyond 47/190, otherwise it is just the 1–2 points the authors already traded away.'
+  - type: design
+    q: 'You need first-stage retrieval over 200M web passages on CPU-only infrastructure with a p95 under 20 ms per query. Estimate the index size for SPARSEUP (190 non-zeros per document) against a 768-d fp16 dense index, then choose between them or a hybrid, stating which risks of each you would test.'
+    covers:
+      - 'Sparse postings: 200M × 190 ≈ 38B postings. At ≈ 6 bytes each (4-byte doc id + 2-byte weight, before compression) that is ≈ 228 GB, much less after delta-coding ids. Dense: 200M × 768 × 2 B ≈ 307 GB before any ANN graph overhead.'
+      - 'Latency: SPARSEUP is ≈ 380 µs single-threaded on MS MARCO (8.8M) with Seismic. Postings grow ≈ 23× at 200M, so re-measure; do not extrapolate. Dense HNSW on CPU at this scale also needs a tuned recall target.'
+      - 'Sparse strengths: lexical, argument and entity overlap (wins on ArguAna, Touché, HotpotQA), readable bags, and standard inverted-index tooling. Risks: bad expansion on numbers and entities, and weaker semantic matching (FiQA gap).'
+      - 'Hybrid (sparse + dense with RRF or a learned interpolation) usually beats either. The cost is roughly double the memory and two systems to operate.'
+      - 'Tests: recall@100 vs exact search for each ANN setting, nDCG@10 on in-domain judged queries, slices for numeric and entity queries, and p95 under concurrent load.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** SPARSEUP is Linkup Research's first open release (Apache-2.0). It is led by Thibault Formal, first author of SPLADE and now Linkup's Head of Research.
+- **What it is:** a SPLADE-style encoder, `MLM → log(1+ReLU) → max-pool`, on a 149M **ModernBERT** backbone. It starts from **LateOn-unsupervised** and is fine-tuned on LightOn's open mixture.
+- **Effectiveness:** **56.4 nDCG@10 on BEIR-13**, the strongest public vocabulary-based sparse retriever under 150M parameters that the authors know of.
+- **Efficiency:** it stays genuinely sparse. With Seismic it reaches **>97% recall vs. exact search at about 380µs per query** on MS MARCO (8.8M passages, single-threaded). **Comparator caveat:** Seismic is approximate search, while the dense sibling DenseOn is reported with exact search, so the two latency and quality numbers are not measured under the same search regime.
+
+**Why it matters now.** Sparse retrieval had fallen behind because few open, modern sparse models existed. This release fills the "sparse slot" next to LightOn's DenseOn (dense) and LateOn (late interaction): **same backbone, same data**. That gives a rare controlled dense / sparse / multi-vector comparison.
+
+## Three ingredients
+
+<Diagram name="sparseup" caption="Original sketch. The published order: MLM logits → shift/ReLU/log → per-position top-k → max-pool over positions → fold case/word-start variants → inverted index. Because pooling and folding both take maxima, folding after pooling gives the same weights as folding before it." />
+
+<KeyPoints>
+- **1 · Logit shifting.** `log(1 + ReLU(x − θ))` with θ = 15. ModernBERT's MLM logits have a fat positive tail, so vanilla SPLADE saturates and starts with huge bags. The shift sinks the operating point, and because softmax is shift-invariant the MLM geometry is untouched.
+- **2 · Per-position top-k (k = 12).** Each input token may expand to only its 12 strongest vocabulary dimensions *before* pooling. This caps fan-out, not the vector's total L0, and stops the "stuffing" of stopwords and junk.
+- **3 · Case and word-start folding.** ModernBERT's byte-level BPE has `heat / Heat / Ġheat / ĠHeat`. These are folded onto one canonical id, keeping the max weight, at both train and inference time. Linkup folds **after** pooling. The output space shrinks from about 50k to about 34k.
+- **Training:** contrastive only (7 negatives sampled from a pool of 50, plus in-batch), temperature 6, light FLOPS-style regularisation, a single H100. No cross-encoder distillation, unlike SPLADE-v3.
+- **Sparsity:** 47 non-zeros per query and 190 per document on MS MARCO (SPLADE-v3: 25 / 170). The authors chose not to buy 1–2 BEIR points by inflating L0.
+</KeyPoints>
+
+## The honest result
+- **Controlled setting:** SPARSEUP is 1.52 points behind DenseOn on BEIR-13 (56.36 vs 57.88, excluding MS MARCO), with LateOn ahead of both.
+  - Sparse wins on the argument sets (ArguAna, Touché) and HotpotQA, where matching is largely lexical.
+  - It loses on the semantic sets, FiQA most.
+- **No clean "sparse overfits less" result.** On decontaminated BEIR the gap is −0.17, but the authors warn that the NQ and MS MARCO splits are tiny (21 and 46 queries).
+- **Known miss:** DBPedia, possibly because the BPE tokeniser splits entity names aggressively.
+- **English only** per the model card, and it needs custom code (`trust_remote_code`).
+
+## Limitations and open questions
+- Contrastive training only. Distillation from a cross-encoder would likely add points.
+- A tokenizer vocabulary is a poor output space for multilingual or multimodal retrieval. Sparse-autoencoder vocabularies (Latent Terms, SAE-SPLADE, SPLARE, all cited in the post) are the alternative line.
+- Is the dense-over-sparse gap about the BPE vocabulary or training dynamics? The post leaves this open. It is a clean research question.
+
+## Connections
+- **Before:** SPLADE → SPLADE v2 / [SPLADE-v3](/learning-stack/ir/late-sparse/splade-v3/) (the direct predecessor; read it first), SPLATE (sparse from late-interaction spaces), Seismic (inverted-index approximate search), "Match Your Words!" (lexical matching in neural IR).
+- **Siblings:** DenseOn / LateOn (LightOn). mDenseOn and mLateOn also appear on the [Q2D-Web](/learning-stack/ir/eval/q2d-web/) leaderboard.
+- **Blurring sparse and late interaction:** PLAID's centroid pruning, ColBERTSaR, SSR (cited in the post).

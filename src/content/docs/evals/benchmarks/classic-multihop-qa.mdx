@@ -1,0 +1,137 @@
+---
+title: 'Classic multi-hop QA: HotpotQA, 2WikiMultihopQA and MuSiQue'
+description: The three Wikipedia multi-hop QA sets that most agentic-search papers still report, how each was built, and how each tried to stop single-hop shortcuts.
+sidebar:
+  label: HotpotQA, 2Wiki & MuSiQue
+  order: 10
+paper:
+  kind: benchmark
+  authors: Zhilin Yang, Peng Qi, Saizheng Zhang, … Christopher D. Manning
+  year: 2018
+  venue: EMNLP 2018
+  arxiv: '1809.09600'
+  links:
+    paper: https://arxiv.org/abs/1809.09600
+    site: https://hotpotqa.github.io
+    code: https://github.com/stonybrooknlp/musique
+  track: evals
+  tier: core
+  era: fundamental
+  tags: [multi-hop-qa, wikipedia, supporting-facts, shortcuts, exact-match]
+  minutes: 35
+  rubric: {F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2}
+questions:
+  - type: derive
+    q: 'MuSiQue-Ans (Table 4) reports human answer F1 of 84.5 on HotpotQA, 83.2 on 2Wiki and 78.0 on MuSiQue, while a single-paragraph model scores 64.8, 60.1 and 32.0. Compute the fraction of human performance the single-paragraph model reaches on each, and explain what that fraction says about how much each dataset needs multi-hop reasoning.'
+    covers:
+      - 'HotpotQA: 64.8 / 84.5 ≈ 77%. 2Wiki: 60.1 / 83.2 ≈ 72%. MuSiQue: 32.0 / 78.0 ≈ 41%.'
+      - 'A model that reads one paragraph at a time cannot combine facts across paragraphs, so a high fraction means many questions can be answered from one paragraph: a shortcut.'
+      - 'MuSiQue''s much lower fraction shows its construction filters largely removed single-paragraph solutions.'
+      - 'For agentic search papers: gains on HotpotQA may partly reflect better single-hop retrieval, so report MuSiQue (or another shortcut-resistant set) alongside it.'
+  - type: mechanism
+    q: 'MuSiQue requires that for each hop, the sub-question cannot be answered when the answer it depends on is masked, and cannot be answered with no context at all. Explain how these two checks remove the two main shortcuts in HotpotQA-style bridge questions.'
+    covers:
+      - 'Shortcut 1, skipping the bridge: if the second hop can be answered without the bridge entity (for example, a unique property identifies the answer directly), the question is not truly 2-hop. Masking the bridge answer catches this.'
+      - 'Shortcut 2, memorisation or priors: if a sub-question is answerable with no context, the model needs no retrieval. The empty-context check removes these.'
+      - 'MuSiQue composes questions bottom-up from single-hop questions (SQuAD, Natural Questions and others), so each hop is known and testable, unlike HotpotQA''s crowd-written whole questions.'
+      - 'Unanswerable contrast questions (MuSiQue-Full) also penalise guessing, and answer scores drop by 14–17 points in that setting.'
+  - type: critique
+    q: 'HotpotQA''s distractor setting gives the model the 2 gold paragraphs plus 8 distractors retrieved by bigram TF-IDF. Explain why strong scores in this setting say little about retrieval, and why the fullwiki setting is the one IR researchers should report.'
+    covers:
+      - 'In the distractor setting, the gold paragraphs are guaranteed to be in the 10, so the task is reading comprehension with noise, not search.'
+      - 'TF-IDF distractors are lexically similar but may be easy to tell apart semantically, so a neural reader can filter them.'
+      - 'Fullwiki requires finding the paragraphs across all of Wikipedia. The second hop''s paragraph often shares few terms with the question, which is the bridge-retrieval problem.'
+      - 'For agent papers, state the setting, the retriever and the corpus version (Wikipedia dump) explicitly, because results are not comparable across them.'
+  - type: ablation
+    q: '2WikiMultihopQA builds questions from Wikidata triples and templates, and puts every question that a single-hop model answers correctly into a train-medium split, keeping the rest for train-hard, dev and test. What does this split rule do to reported test difficulty, and what ablation would show that it is the split, not the templates, that makes 2Wiki hard?'
+    covers:
+      - 'Filtering the test set by single-hop-model failure removes questions solvable by shortcuts for that model, which lowers its test accuracy by construction (adversarial filtering).'
+      - 'Newer models not used in filtering may solve more of them, as with any model-filtered set.'
+      - 'Ablation: evaluate on a random sample from the full generated pool (including train-medium-like questions) and compare with the filtered test set.'
+      - 'Template artefacts: test whether a model trained on question templates alone (no evidence) predicts answer types or yes/no answers, as checked for balance in the paper.'
+  - type: design
+    q: 'You need a multi-hop evaluation for an RL-trained search agent in 2026, where models have certainly seen HotpotQA and 2Wiki during pre-training. Propose a protocol that keeps what these datasets do well and controls for memorisation.'
+    covers:
+      - 'Keep: supporting-fact or evidence annotations that let you score retrieval recall per hop, not only the final answer.'
+      - 'Control for memorisation: report closed-book accuracy for each model and the gain from retrieval, as MuSiQue''s no-context check does at dataset-creation time.'
+      - 'Use a fixed Wikipedia snapshot and a fixed retriever, so that differences come from the agent policy.'
+      - 'Add a fresher or harder set (FRAMES, or a BrowseComp-Plus-style fixed corpus) to check that improvements transfer beyond saturated sets.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Three Wikipedia multi-hop QA datasets are still the default evaluation for search-agent papers (Search-R1-style RL included):
+- **HotpotQA** (2018): 113k crowd-written questions with supporting-fact sentences.
+- **2WikiMultihopQA** (2020): 192,606 template questions from Wikipedia plus Wikidata, with evidence triples.
+- **MuSiQue** (2022): about 25k 2–4-hop questions composed bottom-up from single-hop questions, filtered so that hops cannot be skipped.
+
+All three are graded by exact match and F1 against short answers, over a fixed Wikipedia corpus.
+
+**Why it matters now.** These sets are cheap and reproducible, which is why RL search-agent papers report them. Each paper, though, documents shortcuts in its predecessors. If your agent improves on HotpotQA but not on MuSiQue, it may be getting better at single-hop retrieval rather than at multi-hop reasoning.
+
+## Key idea
+
+**HotpotQA (Yang et al., EMNLP 2018).**
+- **Construction.** Crowdworkers saw pairs of Wikipedia first paragraphs linked by hyperlinks and wrote questions needing both. Two types:
+  - **Bridge** questions go through an entity linking the two paragraphs.
+  - **Comparison** questions compare two entities drawn from 42 curated lists. Some are yes/no.
+- **Supporting facts.** Workers marked the supporting-fact sentences.
+- **Example in that style:** which of two films' directors was born first.
+- **Two settings.**
+  - **Distractor:** the 2 gold paragraphs plus 8 bigram-TF-IDF distractors.
+  - **Fullwiki:** retrieve from all first paragraphs.
+
+**2WikiMultihopQA (Ho et al., COLING 2020).**
+- **Construction.** Questions are generated with templates and logical rules from Wikipedia and Wikidata, and come with evidence triples giving the reasoning path.
+- **Four types:** comparison, inference, compositional and bridge comparison.
+- **Splits.** Questions that a single-hop model solves are moved into train-medium.
+
+**MuSiQue (Trivedi et al., TACL 2022).**
+- **Construction.** Single-hop questions from SQuAD, Natural Questions, T-REx and others are chained, and a composition is kept only if the checks below pass.
+- **Hop checks.** For every hop:
+  - with the needed upstream answer masked, the sub-question becomes unanswerable;
+  - with no context, the sub-question is unanswerable.
+- **Distractors.** 20 paragraphs per question.
+- **Unanswerable contrast questions** form MuSiQue-Full.
+
+<Diagram name="classic-multihop-qa" caption="Original sketch. Bridge questions chain two paragraphs. MuSiQue's checks make sure that no hop can be skipped or answered from priors." />
+
+<KeyPoints>
+- **Task:** a question (plus a paragraph set in the distractor settings) in; a short answer, and optionally supporting facts, out.
+- **Corpus:** fixed Wikipedia. Fullwiki retrieval in HotpotQA is over Wikipedia first paragraphs.
+- **Grading:** answer EM and F1, supporting-fact EM and F1, and joint scores. No LLM judge.
+- **Shortcut history:** each later dataset was built to close gaps found in the earlier ones.
+- **What they cannot test:** open-web noise, freshness, long reports or citation quality.
+</KeyPoints>
+
+## Key results
+
+*Paper-reported, from the original papers. These baselines predate LLM agents. Later agent numbers were not checked against primary sources for this page.*
+
+**HotpotQA (Table 8, distractor setting): baseline and human performance on 1,000 examples sampled from the development and test sets.**
+| System | Answer EM / F1 | Supporting-fact EM / F1 | Joint EM / F1 |
+|---|---|---|---|
+| Baseline | 60.88 / 68.99 | 30.99 / 74.67 | 20.06 / 52.37 |
+| Human | 83.60 / 91.40 | 61.50 / 90.04 | 52.30 / 82.55 |
+
+**Shortcut check (MuSiQue paper, Table 4, answer F1).**
+| Model | HotpotQA | 2Wiki | MuSiQue-Ans |
+|---|---|---|---|
+| Human | 84.5 | 83.2 | 78.0 |
+| Single-paragraph model | 64.8 | 60.1 | 32.0 |
+| DiRe (disconnected-reasoning) probe | 68.8 | 63.4 | 37.8 |
+
+On MuSiQue the gap between humans and models is about 27 F1, against about 10 on HotpotQA and 5 on 2Wiki.
+
+## Limitations & open questions
+- **Contamination.** All three have been public for years, and Wikipedia is in every pre-training corpus. Report closed-book baselines. See [contamination](/learning-stack/evals/methods/contamination/).
+- **EM and F1 are brittle for LLM outputs.** Verbose but correct answers score low, which pushes papers to LLM judges with their own biases.
+- **Corpus versions differ across papers.** Dumps, chunking and retrievers vary, so numbers rarely compare.
+- **Short answers only.** Report synthesis, citations and reasoning traces are not scored.
+
+## Connections
+- **Retrieval models built for these sets:** [Baleen](/learning-stack/ir/reasoning/baleen/) and [ColBERT](/learning-stack/ir/late-sparse/colbert/).
+- **Harder, human-written successor over many Wikipedia articles:** [FRAMES](/learning-stack/evals/benchmarks/frames/).
+- **Open-web multi-constraint successor:** [BrowseComp](/learning-stack/evals/benchmarks/browsecomp/).
+- **RL training dynamics that these sets are used to measure:** [PPO](/learning-stack/rl/fundamentals/ppo/).

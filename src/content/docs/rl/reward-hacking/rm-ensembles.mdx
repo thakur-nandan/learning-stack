@@ -1,0 +1,74 @@
+---
+title: Reward Model Ensembles Help Mitigate Overoptimization
+description: Coste et al. replicate Gao et al.'s synthetic setup with open models and show that conservative ensemble objectives (worst-case and uncertainty-weighted) remove overoptimization for best-of-n and, with a small KL penalty, for PPO.
+sidebar:
+  label: RM ensembles vs overoptimization
+  order: 26
+paper:
+  kind: paper
+  authors: Thomas Coste, Usman Anwar, Robert Kirk, David Krueger
+  year: 2023
+  venue: ICLR 2024
+  arxiv: '2310.02743'
+  links:
+    paper: https://arxiv.org/abs/2310.02743
+    code: https://github.com/tlc4418/llm_optimization
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [reward-hacking, overoptimization, ensembles, uncertainty, best-of-n, ppo]
+  minutes: 25
+  rubric: {F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1}
+questions:
+  - type: derive
+    q: 'A five-member ensemble scores two candidates. A: (1.0, 1.1, 0.9, 1.0, 1.0). B: (2.6, 0.4, 0.5, 2.5, 0.5). Compute the mean, the WCO score (min), and the UWO score with λ = 0.5 (mean − λ·variance, population variance) for each. Which candidate does each objective pick in best-of-n, and above what λ does UWO switch from B to A?'
+    covers:
+      - 'Means: A = 1.0, B = 6.5/5 = 1.3. The mean picks B.'
+      - 'WCO: A = 0.9, B = 0.4. WCO picks A.'
+      - 'Variances: A = 0.02/5 = 0.004. B = (1.69 + 0.81 + 0.64 + 1.44 + 0.64)/5 = 1.044.'
+      - 'UWO at λ = 0.5: A = 1.0 − 0.002 = 0.998, B = 1.3 − 0.522 = 0.778. UWO picks A.'
+      - 'Switch point: 1.3 − 1.044λ = 1.0 − 0.004λ gives λ ≈ 0.29. B looks like an exploit, with two members scoring it very high and three low, which is the case the conservative objectives are built to reject.'
+  - type: mechanism
+    q: 'Conservative objectives remove overoptimization in best-of-n, but for PPO they only reduce it unless a small KL penalty (0.01) is added. Explain why, in terms of where each optimiser searches and how correlated the ensemble members'' errors are.'
+    covers:
+      - 'BoN only reranks samples from the initial policy, so candidates stay near the training distribution. There, member errors are fairly independent and min or variance penalties catch the outliers.'
+      - 'PPO moves the policy much further (their PPO plots run to a KL of about 150). Far from the data, members trained from the same pretrained model with different seeds tend to make the same mistakes. Disagreement shrinks and the penalty stops working.'
+      - 'A small KL penalty keeps PPO in the region where the ensemble''s uncertainty is informative. Together they prevent overoptimization. A KL penalty alone needed 0.2 (20× larger) and cost performance.'
+      - 'This matches Helping or Herding: ensembles reduce variance-type errors, not errors shared by all members.'
+  - type: critique
+    q: 'The members differ only in random seed (head initialisation and data order) and share a pretrained model. The gold reward is a 7B AlpacaFarm RM. Explain why the "practically eliminates overoptimization" result might not transfer to real RLHF, and design an experiment that would test it.'
+    covers:
+      - 'Seed-only ensembles are the least diverse kind. Helping or Herding shows that pretraining diversity matters and that shared errors still lead to hacks.'
+      - 'The gold RM is a learned model, so gold and proxies may share biases. A hack they all share would not appear in the gold curve.'
+      - 'Proxy RMs are small (up to 1.3B) and the policy is 1.4B. Stronger policies may find adversarial inputs that fool every member.'
+      - 'Test: use human or strong-judge evaluation as gold, ensembles with different pretraining, and a larger policy. Check whether WCO and UWO still flatten the curve and whether shared hacks such as length or formatting appear.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Train several reward models and optimise a conservative combination of them: the minimum (worst-case optimisation, WCO) or the mean minus a variance penalty (uncertainty-weighted optimisation, UWO). In a Gao-style synthetic setup (a 7B gold RM, seed-only ensembles sharing one pretrained model) this removed overoptimization for best-of-n up to the tested n, and for PPO it helped when combined with a small KL penalty. These are findings in that setup, not a guarantee for production RLHF, where members may share errors (see [Helping or Herding](/learning-stack/rl/reward-hacking/helping-or-herding/)).
+
+## Key idea
+
+Follow Gao et al. with open models. Pythia policies (1.4B) and proxy RMs (7M, 44M, 1.3B) are trained on Alpaca data labelled by a 7B AlpacaFarm "gold" RM, optionally with 25% label noise. Train $k = 5$ proxy RMs that differ only in seed, and optimise
+
+$$R_{\mathrm{WCO}} = \min_i R_i, \qquad R_{\mathrm{UWO}} = \tfrac{1}{k}\textstyle\sum_i R_i - \lambda \,\mathrm{Var}_i(R_i).$$
+
+WCO trusts the most pessimistic member. UWO penalises responses on which members disagree.
+
+<KeyPoints>
+- **Best-of-n: no overoptimization observed** with WCO or UWO in the tested range (up to n = 12,500, synthetic gold RM). With noisy labels, the plain mean still overoptimizes.
+- **Large gains for BoN.** About 30% better final gold score than single RMs without label noise, and about 75% with 25% noise (§5.1).
+- **PPO needs help.** WCO and UWO reduce overoptimization. With a KL penalty of 0.01 they prevent it, while a single RM needs a penalty of 0.2 and loses performance (§5.2).
+- **Robust choices.** UWO works across many values of λ (best at 0.5), and the results hold across RM and data sizes.
+</KeyPoints>
+
+On BoN with the 44M RM, all ensemble objectives beat the average single RM, and WCO and UWO show no overoptimization curve at all. For PPO without a KL penalty, the conservative objectives reduce but do not remove the decline in gold score. In every KL-penalty setting tested, WCO and UWO match or beat single-RM optimisation. The abstract summarises: "conservative optimization practically eliminates overoptimization and improves performance by up to 70% for BoN sampling" (Coste et al., abstract).
+
+## Connections
+
+- The more sceptical companion paper: [Helping or Herding](/learning-stack/rl/reward-hacking/helping-or-herding/).
+- One model instead of k at inference: [WARM](/learning-stack/rl/reward-hacking/warm/).
+- The synthetic setup being reproduced: [Scaling laws for RM overoptimization](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/).
+- The KL penalty that PPO still needs: [PPO](/learning-stack/rl/fundamentals/ppo/).

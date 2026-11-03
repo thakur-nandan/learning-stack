@@ -1,0 +1,131 @@
+---
+title: 'Meta-Harness: End-to-End Optimization of Model Harnesses'
+description: Keep the model frozen and let a coding agent rewrite the code around it. The proposer browses a filesystem holding the source, scores and full execution traces of every earlier harness, and that raw access, not summaries, is what makes the search work. Wins on text classification, retrieval for olympiad math and TerminalBench-2.
+sidebar:
+  label: 'Meta-Harness'
+  order: 20
+paper:
+  kind: paper
+  authors: Yoonho Lee, Roshen Nair, Qizheng Zhang, …, Chelsea Finn
+  year: 2026
+  venue: arXiv
+  arxiv: '2603.28052'
+  links:
+    paper: https://arxiv.org/abs/2603.28052
+    code: https://github.com/stanford-iris-lab/meta-harness-tbench2-artifact
+    site: https://yoonholee.com/meta-harness/
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/optimization/dspy, agents/optimization/gepa, agents/paradigms/recursive-language-models]
+  tags: [harness-engineering, program-search, prompt-optimization, coding-agents, context-engineering, retrieval]
+  minutes: 40
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Table 1 estimates feedback per iteration at 0.008 MTok for GEPA, 0.026 MTok for TTT-Discover and 10 MTok for Meta-Harness. A typical run evaluates about 60 harnesses over 20 iterations. Compute the ratio of Meta-Harness feedback to each baseline, an upper bound on the total history the proposer could face by the end of a run, and explain why this forces the proposer to retrieve from a filesystem instead of reading a prompt.'
+    covers:
+      - '10 / 0.008 = 1,250 times GEPA and 10 / 0.026 is about 385 times TTT-Discover, i.e. two to three orders of magnitude.'
+      - 'If each of 60 evaluations produced up to 10 MTok, the history could reach about 600 MTok, far beyond any context window.'
+      - 'So the proposer must choose what to read: it uses grep and cat over per-harness directories and reads a median of 82 files per iteration (41% code, 40% traces).'
+      - 'This turns the optimiser''s input into a retrieval problem over its own experience, like recursive language models or agentic search over a corpus.'
+      - 'The design moves the compression step from a fixed summariser into the agent''s own query choices, so it can look up the exact trace that explains a failure.'
+  - type: mechanism
+    q: 'Describe one iteration of the Meta-Harness outer loop (Algorithm 1) and the information flow between the proposer, the evaluator and the filesystem. Which parts are deliberately left unstructured compared with OpenEvolve or GEPA, and why do the authors argue this helps?'
+    covers:
+      - 'The proposer (Claude Code with Opus-4.6, guided by a short skill file) inspects prior harness code, scores and traces, then writes k new single-file Python harnesses.'
+      - 'Each candidate first passes a cheap interface test, then a separate evaluator runs it with the frozen model on the search set and writes code, scores and traces into a new directory.'
+      - 'There is no parent-selection rule, mutation operator, archive policy or summariser: the proposer decides what to read and whether to make a small edit or a rewrite.'
+      - 'The loop keeps a population and an accuracy-versus-context Pareto frontier; only frontier harnesses get a final test evaluation, and in the held-out experiments the proposer never sees test results (TerminalBench-2 is the exception: search and evaluation share its 89 tasks).'
+      - 'The bet is that a stronger coding agent will exploit raw evidence better than hand-designed search heuristics, so the method improves as agents improve.'
+  - type: ablation
+    q: 'Table 3 compares three proposer interfaces on text classification: scores only, scores plus LLM-written summaries, and full access with raw traces. Report the numbers and explain what they say about compressing feedback, including why summaries did not help.'
+    covers:
+      - 'Scores only: median 34.6, best 41.3. Scores plus summary: median 34.9, best 38.7. Full traces: median 50.0, best 56.7.'
+      - 'Even the median full-trace candidate beats the best candidate of both ablations.'
+      - 'Summaries drop the specific failing inputs, prompts and outputs needed to trace a failure back to a harness decision, so they add little or even hurt.'
+      - 'This parallels GEPA''s finding that reflective text beats scalar reward, but goes further: the raw trace beats a reflection written in advance.'
+      - 'Caveat: this ablation is on the smallest setting and one proposer; the gap could differ for weaker proposers or noisier traces.'
+  - type: critique
+    q: 'On TerminalBench-2, search and final evaluation use the same 89 tasks, the reported baselines come from a public leaderboard, and only one proposer model is tested. Critique the TerminalBench-2 claim (76.4% vs Terminus-KIRA 74.7% on Opus 4.6) and say what extra evidence would make it convincing.'
+    covers:
+      - 'Selecting on the test tasks inflates scores; the authors audit for task-specific strings and argue this is standard practice, but adaptive overfitting can be subtle.'
+      - 'The gain is 1.7 points on 89 tasks, about 1.5 tasks, and the winning change helps on 7 tasks; that is within run-to-run noise unless repeated with seeds.'
+      - 'Leaderboard baselines were not run under the same budget or infrastructure, and the search log shows a 64.4% Terminus-KIRA score in that run, not 74.7%.'
+      - 'Better evidence: a held-out task split or a newer benchmark version, several seeds with confidence intervals, and equal-compute hand-tuning or other optimisers.'
+      - 'The paper itself notes that only Claude Code was tested as proposer; results with other proposers are needed to know if the method or the proposer drives the gain.'
+  - type: design
+    q: 'You want to use Meta-Harness to improve a deep-research agent on BrowseComp-Plus with a frozen open-weight model. Design the search set, what the logs should contain, the objectives, and the guards against leakage and reward hacking.'
+    covers:
+      - 'Search set: 50 to 100 queries the baseline fails, kept separate from the test queries, following the paper''s advice to make the search set hard and cheap.'
+      - 'Logs per harness: code, per-query accuracy and calibration, full tool-call traces with retrieved document ids, and cost (search calls, tokens), all in JSON with consistent names.'
+      - 'Objectives: a Pareto frontier over accuracy and search calls or tokens, like the paper''s accuracy-versus-context frontier.'
+      - 'Guards: the proposer cannot read test answers or the qrels; regex audits for hard-coded query strings or answers; final evaluation only on the held-out split.'
+      - 'Allow edits to query rewriting, reranking, context packing and stopping rules, but not to the evaluator, which a separate process runs.'
+  - type: connect
+    q: 'Place Meta-Harness on a line from DSPy and MIPROv2 through GEPA and AlphaEvolve. What changes along this line in the artifact being optimised and in the feedback the optimiser sees? Use the discovered math-retrieval harness, a four-route BM25 program, as an IR example of what this kind of search produces.'
+    covers:
+      - 'DSPy and MIPROv2 tune prompts and demonstrations inside a fixed program structure using scores.'
+      - 'GEPA reflects on rollout traces in text to evolve prompts; AlphaEvolve evolves code with an LLM mutator and a program database with scores.'
+      - 'Meta-Harness optimises the whole harness program and gives the proposer the full raw history, not a window or a summary.'
+      - 'The math harness routes each problem to combinatorics, geometry, number theory or a default route with lexical rules, then uses route-specific BM25 depth, deduplication and reranking.'
+      - 'It beats dense retrieval on average (38.8 vs 38.1) with no extra encoder, showing that search can rediscover classic IR ideas: query routing, deduplication and per-domain retrieval depth.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** A **harness** is the code around a language model that decides what to store, retrieve and show it at each step. Meta-Harness searches over harness code with the model frozen. The searcher is itself a coding agent (Claude Code with Opus-4.6) that can browse a filesystem holding the source code, scores and **full execution traces** of every harness tried so far. Raw access beats compressed feedback: on text classification the search finds a harness that is 7.7 points better than ACE while using about 4× less context, a single retrieval harness adds 4.7 points on IMO-level math across five models, and the TerminalBench-2 harness beats the hand-built Terminus-KIRA.
+
+**Why it matters now.** In 2026 many agent gains come from harness changes rather than new weights, and the authors cite a 6× gap from harness choice alone on one benchmark. Most of this engineering is manual. Earlier optimisers ([DSPy](/learning-stack/agents/optimization/dspy/), [GEPA](/learning-stack/agents/optimization/gepa/), [AlphaEvolve](/learning-stack/agents/autonomy/alphaevolve/)) see only scores, short windows or summaries. Meta-Harness shows that once coding agents are strong enough, the optimiser can be given the whole messy history and left to decide what to read, which looks a lot like an agentic retrieval problem over its own logs.
+
+## Key idea
+
+**Objective (§3).** Let $M$ be a frozen model, $\mathcal{X}$ a task distribution and $r(\tau, x)$ a reward on a rollout $\tau$ produced when harness $H$ runs $M$ on task $x$:
+
+$$
+H^{*} = \arg\max_{H}\; \mathbb{E}_{x \sim \mathcal{X},\; \tau \sim p_M(H, x)}\; r(\tau, x).
+$$
+
+When cost matters too (for example context tokens), candidates are compared by Pareto dominance and the frontier is reported.
+
+**The outer loop (Algorithm 1).**
+1. **Read.** The proposer queries a growing filesystem $\mathcal{D}$. Each past harness has a directory with its code, its scores and its traces (prompts, tool calls, outputs, state updates). The proposer uses grep and cat, not one big prompt.
+2. **Propose.** It writes $k$ new single-file Python harnesses, from small fixes to full rewrites.
+3. **Check and evaluate.** A quick interface test rejects broken candidates; a separate evaluator runs the rest on the **search set**.
+4. **Log.** Results go into new directories, and the loop repeats. A typical run evaluates about 60 harnesses over 20 iterations. In the held-out experiments (text classification and math), only Pareto-frontier harnesses are run on the test set, which the proposer never sees. **Exception:** on TerminalBench-2, search and final evaluation use the same 89 tasks, so that result is not evidence of unseen-task generalization.
+
+The loop is deliberately minimal: no parent selection rule, mutation operators or summariser. All diagnosis is left to the proposer, guided by a short "skill" file that says where to write and what not to touch.
+
+<Diagram name="meta-harness" caption="Original sketch. The proposer reads raw code, scores and traces from every earlier candidate, writes new harnesses, and a separate evaluator logs their results back into the same filesystem. The hidden test set applies to the held-out experiments; on TerminalBench-2 the search tasks are the evaluation tasks." />
+
+<KeyPoints>
+- **Search over code, not weights.** The model stays frozen; the harness program is the variable.
+- **Raw history beats summaries.** Full traces gave a median of 50.0 versus about 35 for scores-only or scores-plus-summary proposers (Table 3).
+- **The proposer is a retriever.** Up to 10 MTok of feedback per evaluation means it must choose what to read; it reads about 82 files per iteration.
+- **Causal debugging emerges.** On TerminalBench-2 the proposer spotted that two failed edits shared a harmful prompt change, isolated it, and then switched to a safe additive change.
+- **Readable results.** Discovered harnesses are inspectable programs, so overfitting such as hard-coded mappings can be seen.
+</KeyPoints>
+
+## Key results
+
+- **Online text classification (GPT-OSS-120B, Table 2).** The selected harness averages 48.6% over three datasets with 11.4K context tokens, versus ACE 40.9% (50.8K), MCE 40.0% (28.5K), all-example few-shot 40.8% and zero-shot 27.4%. On nine unseen datasets it averages 73.1% versus ACE's 70.2% (Table 5).
+- **Versus other optimisers (Table 4, same proposer and budget).** Median / best search-set accuracy: GEPA 32.6 / 40.2, Best-of-N 34.0 / 44.2, OpenEvolve 39.1 / 43.3, TTT-Discover 34.1 / 45.6, Meta-Harness 50.0 / 56.7. It reaches the others' final accuracy with about 10× fewer evaluations.
+- **Retrieval for olympiad math (Table 6).** The search runs on 250 problems against a corpus of over 500,000 solved problems, and the result is tested on 200 IMO-level problems with five models. Averages: no retrieval 34.1, BM25 37.5, dense (k = 5) 38.1, Meta-Harness 38.8. The discovered program routes problems to four BM25 policies (App. B.2).
+- **TerminalBench-2 (Table 7).** Opus 4.6: 76.4% versus Terminus-KIRA 74.7% (second on the leaderboard after ForgeCode at 81.8%, which the authors could not reproduce). Haiku 4.5: 37.6% versus Goose 35.5%, the best reported. The winning change is about 80 lines that take an environment snapshot before the first model call, and it helps on 7 of 89 tasks (App. B.3).
+
+## Limitations & open questions
+
+- **Search equals test on TerminalBench-2.** The authors audit for leaked task strings and treat it as a discovery problem, but a held-out split would be stronger. The gain over Terminus-KIRA is small relative to 89 tasks.
+- **One proposer.** Only Claude Code with Opus-4.6 was tested, so it is unclear how much is the method and how much the proposer.
+- **Cost and baselines.** A run takes a few hours but each evaluation can be expensive, and leaderboard baselines were not run under matched budgets.
+- **The skill matters a lot.** The authors report that editing the skill text changed search quality more than iteration count or population size (App. D), which is itself hand engineering.
+- **Open:** co-evolving harness and weights, as the authors suggest, and whether the proposer can be fooled by its own noisy evaluations.
+
+## Connections
+
+- **Prompt and program optimisers:** [DSPy](/learning-stack/agents/optimization/dspy/), [MIPROv2](/learning-stack/agents/optimization/miprov2/), [GEPA](/learning-stack/agents/optimization/gepa/), [AlphaEvolve](/learning-stack/agents/autonomy/alphaevolve/).
+- **Reading a large history adaptively:** [recursive language models](/learning-stack/agents/paradigms/recursive-language-models/) and [context folding](/learning-stack/agents/memory/context-folding/).
+- **Why harnesses generalise:** [harness generalization](/learning-stack/agents/frontier/harness-generalization/); **corpus-only adaptation of weights or harness:** [machine studying](/learning-stack/agents/frontier/machine-studying/).
+- **Coding-agent harnesses:** [SWE-agent](/learning-stack/agents/autonomy/swe-agent/), [CodeAct](/learning-stack/agents/autonomy/codeact/).
+- **Automated research loops and their risks:** [aligning autoresearch](/learning-stack/agents/autonomy/aligning-autoresearch/), [Hyra 2.0](/learning-stack/agents/frontier/hyra-2/), and [contamination](/learning-stack/evals/methods/contamination/).

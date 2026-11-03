@@ -1,0 +1,80 @@
+---
+title: 'ARES: automated RAG evaluation with fine-tuned judges and PPI'
+description: Fine-tune small LM judges on synthetic data for context relevance, answer faithfulness and answer relevance, then correct their errors with a few hundred human labels via prediction-powered inference.
+sidebar:
+  order: 50
+paper:
+  kind: paper
+  authors: Jon Saad-Falcon, Omar Khattab, Christopher Potts, Matei Zaharia
+  year: 2024
+  venue: NAACL 2024
+  arxiv: '2311.09476'
+  links:
+    paper: https://arxiv.org/abs/2311.09476
+    code: https://github.com/stanford-futuredata/ARES
+  track: ir
+  tier: extended
+  era: fundamental
+  prereqs: []
+  tags: [rag-evaluation, llm-judges, ppi, synthetic-data]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 1, T: 2, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'Prediction-powered inference for one RAG system''s context-relevance rate. The judge labels N = 10,000 unlabeled outputs and calls 78% relevant. On n = 300 human-labeled outputs, the judge says 80% and humans say 76%, and the judge disagrees with humans on 10% of them. Compute the PPI point estimate and an approximate 95% interval, compare with the interval from the 300 human labels alone, and redo the comparison at a 20% disagreement rate. When does PPI help?'
+    covers:
+      - 'Point estimate: judge mean on unlabeled minus the rectifier: 0.78 − (0.80 − 0.76) = 0.74.'
+      - 'Rectifier variance: Y − f ∈ {−1, 0, 1} with E[(Y − f)²] = 0.10 and mean −0.04, so Var ≈ 0.098. SE ≈ √(0.098/300 + 0.78·0.22/10,000) ≈ 0.0186, giving ≈ ±3.6 points.'
+      - 'Human-only: Var(Y) = 0.76 × 0.24 ≈ 0.182, SE ≈ √(0.182/300) ≈ 0.0247, giving ≈ ±4.8 points. PPI is ≈ 25% narrower, worth roughly 1.8× more labels.'
+      - 'At 20% disagreement: Var(Y − f) ≈ 0.198, SE ≈ 0.026, giving ≈ ±5.1 points, wider than human-only. PPI helps only when Var(Y − f) < Var(Y), i.e. when the judge is accurate enough. A bad judge makes intervals worse, not just biased.'
+      - 'Context: the paper''s real-system intervals averaged 7.4 (context relevance) and 6.1 (answer relevance) points wide, and ARES ranks systems by interval midpoints. Overlapping intervals mean the ranking itself is uncertain.'
+  - type: critique
+    q: 'ARES''s strongest ranking evidence comes from mock RAG systems built by mixing correct and incorrect query-passage(-answer) triples at nine known success rates (70% to 90% in 2.5-point steps). Explain why this setup may flatter ARES relative to real deployments, citing how the judges'' synthetic training negatives were built, and what the real-system and cross-domain results add or fail to add.'
+    covers:
+      - 'Judge training negatives: "weak" are random in-domain passages; "strong" are passages from the same document as the gold passage (or BM25 neighbours). Mock-system negatives are sampled from the same or a random Wikipedia document, essentially the same distribution the judge was trained on.'
+      - 'Real retrieval errors are different: plausible near-misses, partial answers, outdated facts. Mock systems also differ only in error rate, not in error type, so ranking them is close to estimating one mixing proportion nine times.'
+      - 'The real-system test (10 systems: 3 retrievers × 3 LLMs + Facebook RAG on NQ, WoW, FEVER; τ = 0.91 / 0.97) is more convincing. But each system retrieves one passage, and answer correctness is judged by KILT answer-string containment, a weak ground truth for "relevance".'
+      - 'Transfer is mixed (§5.4): NQ-trained judges with PPI (300 labels) stay accurate under query or document shifts within KILT and SuperGLUE (e.g. NQ → FEVER, MultiRC, ReCoRD), but fail on drastic shifts: τ = 0.33 on XGLUE (cross-lingual), 0.28 on CodeSearchNet (text to code), 0.38 on T-REx (entity extraction).'
+      - 'Answer faithfulness was not evaluated on KILT or SuperGLUE (no hallucination labels). That dimension rests on AIS alone.'
+  - type: design
+    q: 'Your lab must rank 30 RAG system variants (retrievers × chunking × generators) on an internal enterprise corpus, with an annotation budget of 1,000 human labels in total. ARES asks for roughly 150+ labels for PPI and degrades below about 100–150. Decide whether to use ARES-style fine-tuned judges, a prompted LLM judge with PPI, or a nugget-based evaluation, and specify how you would allocate the labels and what you would report.'
+    covers:
+      - '1,000 / 30 ≈ 33 labels per system, far below ARES''s ≈ 150 threshold if labels must be per system. Whether one shared validation set can rectify every system is the key question: PPI assumes labeled and unlabeled samples come from the same distribution, which fails across systems with different error profiles.'
+      - 'Staged design: screen all 30 with the judge alone (no CIs), then spend labels on the top ≈ 6 contenders (≈ 150 each) where ranking decisions actually matter.'
+      - 'Judge choice: ARES fine-tuning needs synthetic data and few-shot examples per domain, and its judges transfer within English text QA but fail on drastic shifts (τ ≈ 0.3 cross-lingual, code, extraction). Whether an enterprise corpus counts as a mild or drastic shift is an empirical question, so check judge–human agreement before reusing an off-the-shelf judge. A prompted frontier judge is cheaper to stand up. The paper found that swapping human validation labels for GPT-4 labels lowered τ by 0.05–0.30 in most settings, so keep humans for rectification.'
+      - 'Nugget evaluation scores answers against key facts and is more diagnostic for long answers. It costs annotation up front (nugget creation) but is reusable across all 30 systems.'
+      - 'Report per-system estimates with CIs, pairwise "significantly different" sets rather than a total order, judge–human agreement per metric, and a sensitivity check on how the ranking changes with a second judge.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** ARES has three steps:
+1. Generate **synthetic** queries and answers from a corpus.
+2. Fine-tune **small judges** (DeBERTa-v3-Large) for context relevance, answer faithfulness and answer relevance.
+3. Use **prediction-powered inference** to turn cheap judge predictions plus a few hundred human labels into system-level scores with confidence intervals.
+
+**Why it matters now.** It is a template for "LLM judges with statistical guarantees". Compare UMBRELA (an LLM assessor for relevance) and the TREC RAG nugget evaluation (AutoNuggetizer). Those use frontier LLMs; ARES trains cheap judges and corrects them statistically.
+
+<KeyPoints>
+- **Per-component judging:** retrieval and generation are scored separately, so failures can be attributed.
+- **PPI corrects judge bias at the system level, under assumptions.** The estimate is unbiased only if the human-labeled sample is drawn from the same distribution as the judged outputs (representative sampling), and the interval is useful only if the judge is accurate enough that $\mathrm{Var}(Y-f) < \mathrm{Var}(Y)$. A valid system-level estimate says nothing about whether any single judge decision is correct.
+- **Transfer is mixed (§5.4).** With PPI and about 300 labels, NQ-trained judges stay accurate under query or document shifts within KILT and SuperGLUE (e.g. NQ → FEVER, MultiRC, ReCoRD). They fail on drastic shifts: Kendall τ = 0.33 on XGLUE (cross-lingual), 0.28 on CodeSearchNet (text to code), 0.38 on T-REx (entity extraction).
+</KeyPoints>
+
+## The PPI rectifier in one line
+
+Let $f$ be the judge's label and $Y$ the human label. With $N$ judged-only outputs and $n$ human-labeled ones, ARES estimates a system's rate as
+
+$$
+\hat\theta = \frac{1}{N}\sum_{k=1}^{N} f(x_k) \;-\; \frac{1}{n}\sum_{i=1}^{n} \big(f(x_i) - Y_i\big).
+$$
+
+The second term, the **rectifier**, measures the judge's average error on the labeled sample and subtracts it. Example: the judge calls 78% of 10,000 outputs relevant; on 300 human-labeled outputs it says 80% while humans say 76%. The estimate is $0.78 - (0.80 - 0.76) = 0.74$. At 10% judge–human disagreement the 95% interval is about ±3.6 points, against about ±4.8 with the 300 human labels alone. At 20% disagreement PPI is *wider* than human-only, so a weak judge buys nothing.
+
+## Open questions
+- Nugget-based evaluation measures *coverage* of key facts; ARES measures relevance and faithfulness. How should they be combined for deep-research reports?
+- PPI assumes the gold labels are representative of the judged outputs. What about long-tail queries, or one shared label set rectifying many systems with different error profiles?
+
+## Connections
+- **Related:** RAGAS (prompted judges), [UMBRELA](/learning-stack/evals/methods/umbrela/), [AutoNuggetizer](/learning-stack/evals/methods/autonuggetizer/) (TREC RAG nuggets), [Q2D-Web](/learning-stack/ir/eval/q2d-web/) (graded LLM judgments at web scale).
+- See also **Benchmarks & Evaluation → Methodology**: [LLM-as-a-judge](/learning-stack/evals/methods/llm-as-judge/), [Statistics & judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/) and the [RAG evaluation map](/learning-stack/evals/methods/rag-evaluation-map/).

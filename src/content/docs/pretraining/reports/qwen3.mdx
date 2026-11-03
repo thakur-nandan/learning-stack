@@ -1,0 +1,67 @@
+---
+title: 'Qwen3 Technical Report'
+description: Alibaba's dense (0.6B–32B) and MoE (30B-A3B, 235B-A22B) models on 36T tokens in 119 languages, with thinking and non-thinking modes in one model, a thinking budget, and strong-to-weak distillation for the small models.
+sidebar:
+  label: Qwen3
+  order: 17
+paper:
+  kind: paper
+  authors: An Yang, Anfeng Li, Baosong Yang, et al. (Qwen Team)
+  year: 2025
+  arxiv: '2505.09388'
+  links:
+    paper: https://arxiv.org/abs/2505.09388
+    code: https://github.com/QwenLM/Qwen3
+  track: pretraining
+  tier: extended
+  era: frontier
+  tags: [moe, thinking-modes, distillation, multilingual, grpo]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: mechanism
+    q: 'Qwen3 puts thinking and non-thinking modes in one model and lets users cap thinking with a budget. Explain how the training produces this behavior and how the budget is enforced at inference.'
+    covers:
+      - 'Stages 1–2 build thinking: long chain-of-thought cold-start SFT, then reasoning RL with GRPO on 3,995 query–verifier pairs.'
+      - 'Stage 3 (thinking mode fusion) does SFT on a mix of thinking and non-thinking data, marked with /think and /no_think flags in the chat template; non-thinking answers keep an empty think block.'
+      - 'Stage 4 (general RL) improves broad abilities and format following across both modes.'
+      - 'The budget is enforced from outside: when thinking reaches the user''s limit, the system stops it, inserts a fixed "give the solution now" instruction and </think>, and the model answers from its partial reasoning.'
+      - 'The paper reports that models trained on both modes handle different budgets well, though this ability is not explicitly trained.'
+  - type: ablation
+    q: 'Table 21 compares RL and on-policy distillation from the same off-policy-distilled Qwen3-8B checkpoint. Summarize the result, and say what it implies for training small reasoning models.'
+    covers:
+      - 'RL: AIME''24 55.0 → 67.6 and AIME''25 42.8 → 55.5 using 17,920 GPU-hours. pass@64 does not move (90.0 and 83.3).'
+      - 'On-policy distillation (match the teacher''s logits on student samples): AIME''24 74.4, AIME''25 65.5 using 1,800 GPU-hours, about 1/10 the cost.'
+      - 'Distillation also raises pass@64 (93.3 and 86.7), so it widens what the student can solve, while RL mostly sharpens what it already could.'
+      - 'Implication: when a strong teacher exists, distill small models; save RL for the frontier model.'
+  - type: critique
+    q: 'Qwen3''s MoE drops shared experts and uses a global-batch load-balancing loss. Compare this with DeepSeek-V3''s shared expert and loss-free balancing. What evidence does the Qwen3 report give for its choices, and what is missing?'
+    covers:
+      - 'Qwen3 MoE: 128 experts, 8 active, fine-grained segmentation, no shared expert; 235B-A22B has 94 layers and GQA with 64 query / 4 KV heads.'
+      - 'Global-batch balancing, like DeepSeek-V3''s batch-wise view, lets experts specialize by domain instead of balancing within each sequence.'
+      - 'The report claims MoE bases match dense bases with 1/5 of the activated parameters, and that the 235B base beats DeepSeek-V3 Base on 14 of 15 benchmarks.'
+      - 'Missing: direct ablations of shared vs. no shared experts, and of the balancing loss, at scale. Optimizer and precision settings are also not reported.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Qwen3 releases six dense models (0.6B to 32B) and two MoE models (30B-A3B and 235B-A22B), all pretrained on about 36T tokens in 119 languages and dialects. One model supports both a thinking mode and a fast non-thinking mode, plus a user-set thinking budget. The flagship goes through a four-stage post-training pipeline; smaller models are distilled from it.
+
+## Key idea
+
+**Three pretraining stages, four post-training stages, and distillation for the rest.** Pretraining runs a general stage (over 30T tokens at 4,096 context), a reasoning stage (about 5T tokens with more STEM, code and synthetic data, and faster LR decay) and a long-context stage (hundreds of billions of tokens at 32,768 context; RoPE base raised from 10,000 to 1,000,000). The flagship then gets long-CoT cold start → reasoning RL → thinking-mode fusion → general RL. Small models are distilled from Qwen3-32B or 235B-A22B, first off-policy and then on-policy (matching teacher logits on student samples).
+
+<KeyPoints>
+- **Architecture.** GQA, SwiGLU, RoPE, pre-RMSNorm; QKV bias removed and QK-Norm added for stability. MoE: 128 experts, 8 active, no shared experts, global-batch load-balancing loss. Byte-level BPE with 151,669 tokens.
+- **Data.** About twice Qwen2.5's tokens and three times more languages (29 → 119). Qwen2.5-VL extracts text from PDFs; Qwen2.5-Math and Qwen2.5-Coder generate synthetic data; a labeling system annotates over 30T tokens for filtering and mixing.
+- **Hyperparameters.** Learning rate and batch size come from scaling laws fitted per stage; the report does not give optimizer or precision details.
+- **What transferred.** Hybrid thinking modes with a budget and on-policy distillation for small models became common. The Qwen MoE line continues in [Qwen3.8-Flash-Next](/learning-stack/pretraining/reports/qwen3-8-flash-next/), which adds sparse attention.
+</KeyPoints>
+
+**Results and discussion.** Qwen3-235B-A22B-Base beats DeepSeek-V3 Base on 14 of 15 benchmarks with about 1/3 of the total and 2/3 of the activated parameters. During reasoning RL, the flagship's AIME'24 score rises from 70.1 to 85.1 in 170 steps with no manual hyperparameter changes. On-policy distillation beats RL for the 8B model at about 1/10 the GPU-hours (Table 21). YaRN and Dual Chunk Attention give a 4× context increase at inference.
+
+## Connections
+
+- [DeepSeek-V3](/learning-stack/pretraining/reports/deepseek-v3/), whose MoE uses shared experts and loss-free balancing.
+- [Qwen3.8-Flash-Next](/learning-stack/pretraining/reports/qwen3-8-flash-next/), the later Qwen MoE with sparse attention.
+- [Knowledge distillation](/learning-stack/llm/adaptation/knowledge-distillation/) and [test-time compute](/learning-stack/llm/reasoning/test-time-compute/) for thinking budgets.
+- [GQA](/learning-stack/llm/efficiency/gqa/), [YaRN](/learning-stack/llm/long-context/yarn/), [Mixtral](/learning-stack/pretraining/architecture/mixtral/).

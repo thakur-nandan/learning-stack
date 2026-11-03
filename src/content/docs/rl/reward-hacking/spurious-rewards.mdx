@@ -1,0 +1,116 @@
+---
+title: 'Spurious Rewards: Rethinking Training Signals in RLVR'
+description: GRPO on Qwen2.5-Math gains almost as much from random or wrong rewards as from correct ones, which says more about the base model and the clipped objective than about the reward.
+sidebar:
+  label: Spurious Rewards
+  order: 33
+paper:
+  kind: paper
+  authors: Rulin Shao, Shuyue Stella Li, Rui Xin, … Luke Zettlemoyer
+  year: 2025
+  arxiv: '2506.10947'
+  links:
+    paper: https://arxiv.org/abs/2506.10947
+  track: rl
+  tier: core
+  era: frontier
+  tags: [rlvr, grpo, clipping-bias, spurious-rewards, evaluation-controls]
+  minutes: 45
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Random rewards r ~ Bernoulli(γ), drawn independently of the response, with group size G and the GRPO advantage Â = (r − mean)/std (population std, Â = 0 when std = 0). (a) Show E[Â] = 0. (b) What is the chance a group has zero advantage for G = 8, γ = 0.5? (c) With k = 2 rewarded samples out of 8, what advantages do the two kinds of sample get? (d) Compute μ = E[max(Â, 0)] for G = 2, γ = 0.5.'
+    covers:
+      - '(a) Within any group with std > 0 the advantages sum to zero by construction. Zero-std groups contribute 0. Rewards are i.i.d., so every position has the same expectation, and G·E[Â] = 0 gives E[Â] = 0 (the paper''s App. B.1.1 argument).'
+      - '(b) All rewards equal: γ^G + (1 − γ)^G = 2/256 ≈ 0.78%. So almost every group carries a non-zero (but meaningless) advantage.'
+      - '(c) p̂ = 2/8 = 0.25, std = √(0.25·0.75) ≈ 0.433. Rewarded: (1 − 0.25)/0.433 ≈ +1.73. Unrewarded: −0.25/0.433 ≈ −0.58. Check: 2·1.73 − 6·0.58 ≈ 0.'
+      - '(d) Only the mixed group {1, 0} (probability 0.5) gives non-zero advantages, ±1. A given sample is the positive one with probability 0.25, so μ = 0.25. In general μ = E[√(p̂(1 − p̂))], ≈ 0.46 for G = 8, γ = 0.5.'
+      - 'Because the reward is independent of the response, E[Â·∇log π] = E[Â]·E[∇log π] = 0 for the unclipped on-policy gradient. Any systematic drift must come from something that depends on θ, which is the clip.'
+  - type: mechanism
+    q: 'Explain, at the level of the clipped GRPO gradient, how random rewards can still raise Qwen2.5-Math-7B''s accuracy. Why does a token with π_old = 0.85 get only a non-negative bias while one with π_old = 0.02 can be pushed down, and at what π_old does upper clipping become impossible for ε = 0.2?'
+    covers:
+      - 'The paper''s Eq. 2 (derived in App. B.1.2): with zero-mean advantages, the expected gradient is μ·(+∇ when the ratio fell below 1 − ε, 0 inside the band, −∇ when it rose above 1 + ε). The clip turns zero-mean noise into a pull back towards the band.'
+      - 'The band is relative, so its absolute width is proportional to π_old. Upper clipping needs π_θ > π_old·(1 + ε), which exceeds 1 whenever π_old > 1/(1 + ε) ≈ 0.833. The paper''s 0.85 example gives a threshold of 1.02, which cannot be reached.'
+      - 'For π_old = 0.02 the upper bound is 0.024, so tiny increases trigger the negative branch. Net effect: high-probability tokens drift up, rare tokens get suppressed.'
+      - 'This concentrates mass on behaviours the base model already prefers. For Qwen2.5-Math that is code-style reasoning, which is more accurate for it (Table 1: 60.9% with code vs 35.0% without).'
+      - 'The paper labels this a conjecture (App. B.1). The evidence is Fig. 4 (no-clip variants give no consistent gain) and Fig. 9 (token probability rises only with clipping).'
+  - type: ablation
+    q: 'The paper removes the clipping effect three ways: disabling the clip, setting mini-batch size equal to rollout size, and shrinking the rollout so there is one update per rollout. Why does each remove the bias, what happened with random rewards, and what does the stochasticity of the no-clip runs tell you?'
+    covers:
+      - 'The bias only exists when the ratio leaves [1 − ε, 1 + ε]. With exactly one gradient step per batch of rollouts the policy equals π_old when the gradient is taken, so the ratio is 1 and the clip never fires.'
+      - 'Disabling the clip removes the asymmetric term directly. The other two variants keep the code but make the clip inactive.'
+      - 'Result (Fig. 4): with clipping removed, random rewards no longer give a consistent improvement; with clipping, they do.'
+      - 'App. B.2 notes some no-clip runs still improve by chance. Random-reward training is a random walk, and the clip gives it a direction. Conclusions need several seeds.'
+  - type: critique
+    q: 'An RLVR paper reports +15 points on MATH-500 for Qwen2.5-Math-7B from a new reward model and calls it evidence that the reward teaches reasoning. Using this paper, list the controls that should be required before you believe the claim, and the result that would falsify it.'
+    covers:
+      - 'Spurious-reward baselines on the same model and recipe: random reward, format-only reward and incorrect-label reward. On MATH-500 random and incorrect rewards gave +21.4 and +24.1 points against +29.1 for ground truth.'
+      - 'Other model families. Gains vanished or reversed for Llama3 and OLMo2 (§3, Fig. 3), so a Qwen-only result proves little.'
+      - 'A clipping or on-policy ablation, prompt-sensitivity checks (App. I), and benchmarks unlikely to overlap pretraining. On AIME25 ground truth clearly beat the spurious rewards.'
+      - 'Supporting evidence (not a falsifier): the new reward beats random and format rewards by a clear margin on a non-Qwen family and on post-cutoff benchmarks, across seeds.'
+      - 'Falsifier: the gain largely disappears against matched random or format-only controls on the same model and recipe, fails to transfer to other families or post-cutoff benchmarks, or is reproduced by a prompt or recipe change with no new reward.'
+  - type: design
+    q: 'You train a search agent with GRPO where reward = 1 if an LLM judge says the final answer matches the gold answer. Design the control suite that tells you how much of the gain comes from the reward signal versus from amplifying behaviours the base model already has.'
+    covers:
+      - 'Run the same recipe with random Bernoulli(γ) rewards and a format-only reward (for example, emits a citation and an answer span). The real gain is the gap above these, not above the base model.'
+      - 'Repeat on a second base family with a different pretraining mix. Track a behaviour frequency, analogous to the paper''s code-reasoning rate: number of searches, query rewriting style, answer length.'
+      - 'Check whether simply prompting for that behaviour (like "Let''s solve this using Python.") already gives the gain. Table 2 shows prompting alone moved Qwen2.5-Math-7B from 49.4 to 64.4.'
+      - 'Use an on-policy setting (one update per rollout) as an ablation, plus several seeds, and evaluate on queries collected after the base model''s cutoff.'
+  - type: research
+    q: 'If clipping bias amplifies high-prior behaviours, propose a follow-up that separates "RL elicits latent skills" from "RL teaches new skills" in RLVR, and say what result would support each side.'
+    covers:
+      - 'Construct tasks whose solution strategy is rare under the base model (low prior) but checkable. Compare ground-truth vs random rewards there.'
+      - 'If ground truth helps and random does not, the reward teaches. If both help equally, the gain is elicitation of a pre-existing mode.'
+      - 'Measure pass@k of the base model at large k. If RL only raises pass@1 towards the base pass@k, it is reweighting existing samples.'
+      - 'Vary ε, including asymmetric clip ranges, and test whether the random-reward gain scales with the predicted bias.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**Read first:** [DeepSeekMath / GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) and [Tülu 3 (RLVR)](/learning-stack/rl/reasoning/tulu-3/). This page assumes the GRPO loss and clipped ratio.
+
+**TL;DR.** With GRPO, Qwen2.5-Math-7B gains 21.4 points on MATH-500 from *random* rewards and 24.1 from deliberately *incorrect* labels, against 29.1 from ground truth. The same spurious rewards do little or harm on Llama3 and OLMo2. The authors trace part of the effect to a bias in GRPO's clipped objective that amplifies behaviours the base model already prefers, such as reasoning in Python-style code.
+
+**Why it matters now.** Many 2025 RLVR papers reported big gains on Qwen math models and credited their reward design. This paper shows that a reward with no information can produce most of that gain. Any RL-trained search or reasoning agent you build or review needs random and format reward baselines before its reward design gets the credit. Once a weak signal can move the model this much, "the reward went up" tells you little about *why* it went up.
+
+## Key idea
+
+GRPO samples $G$ responses per prompt and uses $\hat A_i = (r_i - \bar r)/\sigma_r$. If rewards are random, $\mathbb{E}[\hat A] = 0$, so the plain policy gradient has zero mean. The clipped surrogate is different. With ratio $R_\theta = \pi_\theta(y_t)/\pi_\text{old}(y_t)$, the paper derives (Eq. 2, App. B.1.2) a bias term
+
+$$
+\text{Bias} = \mu\,\mathbb{E}\Big[\begin{cases}+\nabla R_\theta & R_\theta < 1-\epsilon\\ 0 & |R_\theta-1|\le\epsilon\\ -\nabla R_\theta & R_\theta > 1+\epsilon\end{cases}\Big],\qquad \mu = P(\hat A\ge 0)\,\mathbb{E}[\hat A\mid \hat A\ge 0] > 0.
+$$
+
+The band is relative, so a token with $\pi_\text{old} = 0.85$ would need $\pi_\theta > 1.02$ to clip upwards. That is impossible, so its bias is never negative. A token with $\pi_\text{old} = 0.02$ clips at 0.024, so it is easily pushed down. Net effect: mass flows to what the model already likes.
+
+<KeyPoints>
+- **Spurious rewards studied:** random Bernoulli(γ), format-only (`\boxed{}`), incorrect (majority-voted wrong labels), majority vote and ground truth. 300 GRPO steps on DeepScaleR data, KL off, ε = 0.2.
+- **Strongly model-dependent:** gains on Qwen2.5-Math; little or negative for Llama3 and OLMo2 (§3, Fig. 3).
+- **Code reasoning is the amplified behaviour:** Qwen2.5-Math-7B writes code-style reasoning in 65.0% of answers and is far more accurate when it does (60.9% vs 35.0%, Table 1). Under random reward this rises to about 90% within 15 steps.
+- **Clipping is necessary for the random-reward gain:** three no-clip variants give no consistent gain (Fig. 4). The paper calls the mechanism a conjecture.
+- **γ barely matters** as long as it is non-zero: γ ∈ `{0.7, 0.5, 0.3, 0.001}` all reach 15–20 point gains eventually, at different speeds. γ = 0 does nothing (App. B, Fig. 8).
+</KeyPoints>
+
+<Diagram name="grpo-clip-bias" caption="Original sketch, with ε = 0.2. Because the clip band is relative to the old probability, a likely token can never be clipped from above, while a rare one is clipped after a tiny rise. The paper conjectures this bias is why random rewards amplify behaviour the base model already prefers." />
+
+## Key results
+
+- **MATH-500, Qwen2.5-Math-7B:** ground truth +29.1, incorrect +24.1, random +21.4. Format reward also helps (§2).
+- **AIME24:** ground truth +15.3, format +10.3, incorrect and random +10.2. **AIME25** (likely after the pretraining cutoff): ground truth is clearly ahead, and the other rewards give between −0.4 and +4.5.
+- **Prompting alone** for Python reasoning moves Qwen2.5-Math-7B from 49.4 to 64.4 but drops Llama3.1-8B-Instruct from 36.8 to 15.2 (Table 2). The behaviour that helps is model-specific.
+- Models that have already been RL-trained gain little from spurious rewards (App. J). The authors also re-check test-time RL and one-shot RL claims (App. E).
+- Recommendation (§7): validate RLVR claims on several model families and report random and format reward baselines.
+
+## Limitations & open questions
+
+- The clipping-bias account is labelled a *conjecture*. It explains why a direction appears, not why that direction improves accuracy for this model. The code-reasoning story fills that gap only for Qwen-Math.
+- Most experiments are on math with short answers. Whether the effect matters for long-horizon agentic RL, where rewards are sparse, is open.
+- Data contamination of Qwen on MATH-500 may make "eliciting" easy. The weaker AIME25 results point that way.
+
+## Connections
+
+- The clip in question is PPO's: [PPO](/learning-stack/rl/fundamentals/ppo/).
+- The algorithm being trained and its fixes: [DeepSeekMath / GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/), [Dr. GRPO](/learning-stack/rl/reasoning/dr-grpo/). Whether RLVR adds capability or reweights existing behaviour: [RL reasoning boundary](/learning-stack/rl/reasoning/rl-reasoning-boundary/).
+- Rewards that teach the wrong lesson: [Rule- vs model-based verifiers](/learning-stack/rl/reward-hacking/verifier-robustness/) and [Noisy verifiers](/learning-stack/rl/reward-hacking/noisy-verifiers/).
+- When the proxy *is* informative but imperfect: [RM over-optimization scaling](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/) and [Goodhart variants](/learning-stack/rl/reward-hacking/goodhart-variants/).

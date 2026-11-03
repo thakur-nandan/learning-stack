@@ -1,0 +1,81 @@
+---
+title: 'Privileged Information Distillation for Language Models (π-Distill)'
+description: When a frontier agent's chain-of-thought is hidden, condition a teacher copy of the student on privileged information (its actions or hints) and train teacher and student jointly in one shared model, so the student learns behaviour it can reproduce without that information.
+sidebar:
+  label: π-Distill (privileged info)
+  order: 40
+paper:
+  kind: paper
+  authors: Emiliano Penaloza, Dheeraj Vattikonda, Nicolas Gontier, … Massimo Caccia
+  year: 2026
+  arxiv: '2602.04942'
+  links:
+    paper: https://arxiv.org/abs/2602.04942
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [distillation, privileged-information, agents, tool-use, self-distillation]
+  minutes: 25
+  rubric: {F: 1, S: 1, L: 2, T: 1, Q: 1, R: 1}
+questions:
+  - type: mechanism
+    q: 'π-Distill''s student term samples trajectories from the PI-conditioned teacher and reweights the reward by π^S/sg(π^T), while the teacher term adds a KL that pulls the teacher toward the (stop-gradient) student. Explain what each half prevents, and why pure teacher training (α = 1) or pure student training (α = 0) can each fail.'
+    covers:
+      - 'Teacher term: E over T of R minus β·KL(π^T ‖ sg π^S). The teacher learns to use PI to succeed while staying close to what the student would do, so its trajectories remain learnable without PI.'
+      - 'Student term: the importance ratio π^S/π^T corrects for off-policy sampling from the teacher, so the student is trained toward rewarded teacher behaviour weighted by its own likelihood, plus a KL to the teacher.'
+      - 'α = 1 optimises only the teacher (the student improves only through shared weights). The paper observes an early KL collapse: teacher and student become identical, so the teacher learns to ignore PI and underperforms even the RL baseline. α = 0 trains only the student on teacher samples, which needs low KL and positive PI utility.'
+      - 'α = 0.5 was the most robust: best in 7 of 16 scenarios and worst only once.'
+  - type: design
+    q: 'You have successful traces from a closed deep-research agent showing only its search queries and final answers, not its reasoning. Using the π-Distill framing, choose the form of privileged information, the shared model, and the base-model diagnostics you would compute before training to predict whether distillation will work.'
+    covers:
+      - 'PI options mirror the paper''s: full tool calls with arguments (queries plus retrieved document IDs), tool names only, or a short self-generated hint summarising the trace. Richer PI is more useful but can raise the teacher–student gap.'
+      - 'A single open model plays both roles: the teacher prompt includes PI, the student prompt does not, and both are trained jointly with the α-mixed objective (α = 0.5 as a robust default).'
+      - 'Before training, measure (a) PI utility: success rate with PI minus without, which must be positive; and (b) the initial KL between PI-conditioned and unconditioned action distributions. The paper finds higher initial KL predicts worse final performance.'
+      - 'Evaluate out-of-domain (as the paper uses τ-Bench airline and GEM search-QA datasets), not just on the training environment.'
+  - type: connect
+    q: 'Both π-Distill and the separate OPSD paper by Zhao et al. use a "teacher = same model + privileged context" idea, and π-Distill even names one of its own variants OPSD. Contrast the two OPSDs and π-Distill on: what the privileged information is, which divergence is used, and whether the teacher is trained.'
+    covers:
+      - 'π-Distill''s OPSD variant is RL on the student (E over S of R) with a reverse-KL penalty β·KL(π^S ‖ sg π^T) to the PI-conditioned teacher. Privileged information is agent action traces or hints.'
+      - 'Zhao et al.''s OPSD has no task reward. It minimises a per-token, full-vocabulary divergence between the student and a frozen copy of the initial model conditioned on the reference solution, on math reasoning.'
+      - 'π-Distill trains the PI-conditioned teacher too (α above 0), which the frozen-teacher methods do not; the teacher can learn to use PI in student-transferable ways.'
+      - 'All three share the risk that PI makes the teacher''s behaviour unreachable for the student. π-Distill measures this with the initial KL; Pedagogical RL penalises it with a surprisal-based reward.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Frontier model providers often hide chain-of-thought, so you can see *what* a strong agent did, but not *why*. π-Distill turns the observed actions into **privileged information (PI)** for a teacher that is the student model itself with PI in its prompt. It trains that teacher and the unconditioned student **jointly**, so the teacher learns to use PI in ways the student can copy. On agentic tool-use benchmarks it matches or beats the industry standard of SFT on full CoT followed by RL.
+
+## Key idea
+
+One model $\pi$ plays two roles: teacher $\pi^T(\cdot\mid x, \text{PI})$ and student $\pi^S(\cdot\mid x)$. PI comes from DeepSeek-chat-v3.1 trajectories in three forms: full tool calls, tool calls only, or a self-generated hint. With $\mathrm{sg}$ denoting stop-gradient:
+
+$$
+J_T = \mathbb{E}_{o\sim\pi^T}[R(o)] - \beta\,\mathrm{KL}(\pi^T\,\|\,\mathrm{sg}\,\pi^S),
+$$
+
+$$
+J_S = \mathbb{E}_{o\sim\pi^T}\Big[\tfrac{\pi^S(o)}{\mathrm{sg}\,\pi^T(o)}\,R(o)\Big] - \beta\,\mathrm{KL}(\mathrm{sg}\,\pi^T\,\|\,\pi^S),
+$$
+
+$$
+J = \alpha J_T + (1-\alpha) J_S.
+$$
+
+The teacher term is RL *with* PI, kept close to the student. The student term learns from rewarded teacher samples, importance-weighted. The authors connect the objective to variational EM. They also define an **OPSD** variant: student RL with a reverse-KL penalty $\beta\,\mathrm{KL}(\pi^S\,\|\,\mathrm{sg}\,\pi^T)$. This is *not* the same as [Zhao et al.'s OPSD](/learning-stack/rl/pedagogy/opsd/), which has no task reward.
+
+<KeyPoints>
+- **Actions without reasoning are still useful.** Hidden-CoT traces become privileged context rather than SFT targets.
+- **Train the teacher too.** A jointly trained teacher learns to use PI in ways that transfer to the PI-free student.
+- **α = 0.5 is the safe default.** Teacher-only training can collapse the teacher onto the student, so PI gets ignored; student-only training needs PI that actually helps and a small teacher–student gap.
+- **Predictable from base statistics.** Higher initial teacher–student KL, or PI with low utility, predicts worse outcomes.
+</KeyPoints>
+
+## Key results
+
+The paper reports results for Qwen3-4B, Qwen3-8B and R1-Distill-Llama-8B; the Llama model needed an SFT warm start because it never succeeded even with PI. Benchmarks are TravelPlanner and τ-Bench retail, with τ-Bench airline and seven GEM search/QA environments as out-of-domain tests. π-Distill variants beat the baselines in all but one setting. With Qwen3-8B it beats SFT-with-CoT + RL at every α, with best-case gains of 11.8% on TravelPlanner and 2.08% and 6.00% on τ-Bench retail and airline (Table 1). It also needs a single training run, rather than a sweep over SFT checkpoints. α = 0.5 was best in 7 of 16 scenarios and worst only once.
+
+## Connections
+
+- **Same idea, frozen teacher:** [OPSD](/learning-stack/rl/pedagogy/opsd/) and [SDFT](/learning-stack/rl/pedagogy/sdft/) condition the same model on a solution or demonstration but never train the teacher.
+- **Trained privileged teachers:** [RLT](/learning-stack/rl/pedagogy/rlt/) (explanations for a separate student) and [Pedagogical RL](/learning-stack/rl/pedagogy/pedagogical-rl/) (joint teacher–student training with a surprisal penalty instead of a KL).
+- **Background:** [On-Policy Distillation](/learning-stack/rl/pedagogy/on-policy-distillation/) for the reverse-KL view, and [Deep research is a retrieval problem](/learning-stack/agents/deep-research/deep-research-is-a-retrieval-problem/) for why tool-trace distillation matters for search agents.

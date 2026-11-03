@@ -1,0 +1,123 @@
+---
+title: In-context Learning and Induction Heads
+description: Six lines of evidence, from 34 models and over 50,000 head ablations, that induction heads (prefix-matching, copying attention heads) form in a sudden phase change and may be the main source of in-context learning.
+sidebar:
+  label: Induction heads
+  order: 11
+paper:
+  kind: paper
+  authors: Catherine Olsson, Nelson Elhage, Neel Nanda, …, Chris Olah
+  year: 2022
+  arxiv: '2209.11895'
+  links:
+    paper: https://arxiv.org/abs/2209.11895
+    blog: https://transformer-circuits.pub/2022/in-context-learning-and-induction-heads/index.html
+  track: interp
+  tier: core
+  era: fundamental
+  prereqs: [interp/mechanistic/transformer-circuits-framework]
+  tags: [mechanistic, induction-heads, in-context-learning, phase-change, qk-ov, ablation]
+  minutes: 60
+  rubric: {F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2}
+questions:
+  - type: derive
+    q: 'For the sequence "… A B … A", trace an induction head''s computation step by step through the QK and OV circuits, naming which head writes what into the residual stream at which position. Then explain why a one-layer attention-only model cannot implement it.'
+    covers:
+      - 'Layer 1: a previous-token head at the position of B attends to A and, through its OV circuit, writes "previous token = A" into B''s residual stream.'
+      - 'Layer 2, QK: at the second A (the query), the induction head''s key at each earlier position reads that layer-1 output (K-composition). Its QK circuit matches "current token = A" with "previous token = A", so it attends to B. This is prefix matching.'
+      - 'Layer 2, OV: the head copies the attended token, raising the logit of B (copying OV circuit with positive eigenvalues).'
+      - 'In one layer, keys contain only each position''s own token (plus position). Nothing has moved "previous token" information into the key yet, so the head cannot condition on what preceded the source token.'
+  - type: mechanism
+    q: 'The paper measures in-context learning as the gap between loss at token 50 and loss at token 500 (loss₅₀ − loss₅₀₀, so that improvement is positive) and finds it jumps from under 0.15 nats to about 0.4 nats in a window of roughly 2.5–5 billion training tokens. Explain why this measure captures in-context learning, why the jump appears as a bump in the training loss curve, and what alternative explanation for the coincidence with induction head formation the paper must rule out.'
+    covers:
+      - 'If later tokens are predicted better than earlier ones, the model is using its context. The difference isolates that gain from overall loss, which falls everywhere over training.'
+      - 'During the phase change the model quickly gains a new capability (copying from context), so loss drops faster for a short time; plotted against tokens, this looks like a bump or bend in the loss curve.'
+      - 'The ICL score then stays roughly constant for the rest of training, across model sizes.'
+      - 'Alternatives: a hyperparameter schedule change (for example learning-rate warm-up or weight-decay changes) or another mechanism forming at the same time. Co-occurrence alone is correlational, which is why the paper adds co-perturbation and ablation arguments.'
+  - type: ablation
+    q: 'The "smeared key" architecture sets k_j = σ(α)·k_j + (1 − σ(α))·k_{j−1} with a learned α per head. Explain what this change is designed to test, what the results were for one-layer and two-layer models, and why this counts as stronger evidence than the phase-change co-occurrence.'
+    covers:
+      - 'The smear lets a head''s key directly contain information about the previous token, so an induction head can form without a separate layer-1 previous-token head.'
+      - 'Prediction: if induction heads drive in-context learning, the smear should let one-layer models learn in-context and move the phase change earlier for deeper models.'
+      - 'Result: one-layer smeared models develop in-context learning they otherwise lack, and it forms earlier in two-layer models.'
+      - 'This is a co-perturbation: changing whether and when induction heads can form shifts the in-context-learning change in the same way, which is harder to explain by coincidence than co-occurrence.'
+  - type: critique
+    q: 'The paper is careful to grade its evidence. Explain which claims are strong for small attention-only models but only suggestive for large models, and what experiment would most directly close the gap for a 13B-parameter model.'
+    covers:
+      - 'Ablation evidence (removing heads at test time) exists only for small models; the authors note full ablations for their large models were not run because cost grows superlinearly with model size.'
+      - 'For small attention-only models, almost all in-context learning is attributable to induction heads by ablation, so the claim is strong there.'
+      - 'For large models with MLPs, the evidence is co-occurrence, continuity of trends and anecdotal examples (for example translation and pattern-matching heads in a 13B model), so it is circumstantial.'
+      - 'Closing the gap: targeted ablation or activation patching of heads with high prefix-matching and copying scores in the large model, measuring the ICL score and few-shot accuracy, against random head ablations of matched size.'
+  - type: design
+    q: 'In retrieval-augmented generation, the model often copies a span from a retrieved passage. Design an experiment to test whether induction-style heads mediate this copying in an open LLM, and how you would distinguish copying from genuine reasoning over the passage.'
+    covers:
+      - 'Find candidate heads with the paper''s operational test: on repeated random token sequences, measure prefix-matching (attention to the token after an earlier copy) and copying (logit increase of the attended token).'
+      - 'Build RAG prompts where the answer appears verbatim in a passage, and variants where it must be paraphrased or combined from two sentences.'
+      - 'Ablate or patch the candidate heads and measure the drop in exact-copy answers versus paraphrase or synthesis answers, against random-head ablations.'
+      - 'Prediction if heads mediate copying: large drop for verbatim answers, small drop for synthesised ones. Check also whether fuzzy-matching heads (matching on meaning, not tokens) are involved.'
+  - type: research
+    q: 'Search agents and deep-research systems put very long tool outputs into the context. Propose a research question about how induction heads behave in this regime (long, noisy, repetitive contexts), a minimal experiment and a result that would change how you build such agents.'
+    covers:
+      - 'Question example: do induction heads cause the model to repeat earlier tool outputs or earlier reasoning loops when the context contains near-duplicate passages?'
+      - 'Minimal experiment: insert controlled near-duplicate passages at different positions in a long context and measure repetition rate and attention of prefix-matching heads to the duplicates.'
+      - 'Intervention: down-weight or ablate the top induction heads at late positions and check repetition and task accuracy.'
+      - 'Actionable result: if induction heads drive the loops, deduplicating tool outputs before insertion or position-aware context packing should reduce them; if not, look elsewhere (for example sampling settings).'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** An *induction head* is an attention head that, at the second occurrence of a token A, attends to the token that followed the first A and copies it. Given "A B … A", it predicts B. This paper argues that such heads may be the mechanism behind most in-context learning. The argument has six parts. Induction heads and in-context learning appear together in a sudden "phase change" early in training. Architecture changes move both together. Ablations in small models remove most in-context learning. And the same heads do more abstract matching in large models.
+
+**Why it matters now.** RAG and search agents depend on the model using its context: copying an answer span, following a demonstrated format, reusing an entity from a tool output. Induction heads are the best-understood circuit for "look back and copy". They help explain why repeated or near-duplicate retrieved content can dominate outputs. The paper is also a model of how to grade evidence, from strong for small models to circumstantial for large ones.
+
+## Key idea
+
+**Operational definition (§Key Concepts).** On a sequence of repeated random tokens, a head is an induction head if it shows:
+- **Prefix matching.** It attends to the token right after an earlier copy of the current token.
+- **Copying.** Its output raises the logit of the attended token.
+
+**Minimal circuit (from the framework paper).** A layer-1 previous-token head writes "previous = A" at position B. A layer-2 head uses K-composition to match its query "current = A" against that key. Its OV circuit then copies B. In the standard attention-only architecture this needs at least two layers; the smeared-key variant below supplies previous-token information within one layer.
+
+**In-context learning score.** Loss at token 50 minus loss at token 500, averaged over evaluation contexts of 512 tokens. A larger positive score means later tokens benefit more from context. (The paper's Key Concepts box writes the difference in the opposite order, loss₅₀₀ − loss₅₀; Argument 1 and the reported 0.15 → 0.4 nat gains use the positive orientation adopted here.)
+
+**Smeared key (Argument 2).** One learned scalar per head mixes in the previous position's key:
+
+$$
+k_j \leftarrow \sigma(\alpha)\,k_j + \big(1-\sigma(\alpha)\big)\,k_{j-1}.
+$$
+
+This gives even one-layer models access to the previous token.
+
+<Diagram name="induction-heads" caption="Original sketch. A layer-1 previous-token head writes “prev = A” into position B. The layer-2 induction head's query at the second A matches that key (QK), then copies B (OV)." />
+
+<KeyPoints>
+- **Phase change.** Across models with more than one layer, in-context learning jumps from under 0.15 nats to about 0.4 nats in a window of about 2.5–5 billion tokens, then stays flat. Induction heads form in the same window, and the training loss shows a visible bump (Argument 1).
+- **Co-perturbation.** With smeared keys, one-layer models gain in-context learning, and the phase change comes earlier in two-layer models (Argument 2).
+- **Ablation.** In small attention-only models, knocking out induction heads at test time removes almost all in-context learning. There are no ablations for the full-scale models (Argument 3).
+- **Generality.** In a 40-layer, 13B-parameter model, heads that pass the literal copying test also do translation (attending to the matching word in another language) and fuzzy pattern matching (Argument 4).
+- **Graded evidence.** Strong for small attention-only models, suggestive for large models with MLPs. The case rests on continuity across 34 models (Arguments 5–6).
+</KeyPoints>
+
+## Key results
+
+- **Scale of evidence.** 34 decoder-only models from four series: small attention-only, small with MLPs (1–6 layers), full-scale models from 4 layers/13M to 40 layers/13B parameters, and smeared-key models. The study includes more than 50,000 attention-head ablations.
+- **Phase change.** In-context learning goes from under 0.15 nats to about 0.4 nats during roughly 2.5–5B tokens of training, which is about 1–2% of training for the large models. It then stays roughly constant (Argument 1).
+- **Per-token view.** On the first paragraph of *Harry Potter*, the last token of " The Dursleys", which recurs several times, gets much easier to predict across the phase change. The first " Mrs Potter" gets *harder*, because both earlier " Mrs" tokens were followed by " Dursley".
+- **Ablation.** For small attention-only models, almost all in-context learning comes from induction heads, from the start of the phase change to the end of training (Argument 3).
+- **Large-model anecdotes.** Literal copying, translation and pattern-matching heads in the 13B model (Argument 4).
+
+## Limitations & open questions
+
+- **Circumstantial for large models.** Without ablations at scale, the large-model claim relies on co-occurrence and continuity.
+- **One training run per model** and a single data distribution. Hyperparameter changes near the phase-change window are a possible confound, which the authors discuss.
+- **ICL defined as token-index loss gain.** This is broader than few-shot task learning and may mix several mechanisms.
+- **Mechanism in large models.** It is open how fuzzy or abstract induction heads match, since they likely compose with MLP features in superposition.
+
+## Connections
+
+- [A Mathematical Framework for Transformer Circuits](/learning-stack/interp/mechanistic/transformer-circuits-framework/): the QK/OV and K-composition analysis this paper builds on.
+- [Interpretability in the Wild (IOI)](/learning-stack/interp/mechanistic/ioi-circuit/): induction and duplicate-token heads inside a larger circuit.
+- [Eliciting Latent Predictions with the Tuned Lens](/learning-stack/interp/mechanistic/tuned-lens/): watching predictions form layer by layer.
+- [Influence functions](/learning-stack/interp/classical/influence-functions/): a top-down, data-level view of generalisation that cites induction heads as the bottom-up counterpart.
+- [Language Models are Few-Shot Learners (GPT-3)](/learning-stack/llm/basics/gpt-3/): the in-context learning phenomenon this paper tries to explain.

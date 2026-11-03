@@ -1,0 +1,69 @@
+---
+title: Learning to Summarize from Human Feedback
+description: OpenAI's TL;DR summarisation study, with Ziegler et al. (2019) as its precursor. Train a reward model on 64k human comparisons, optimise it with PPO plus a KL penalty to the SFT model, beat 10× larger supervised models, and watch the reward model become anti-correlated with humans when optimised too hard.
+sidebar:
+  label: Summarize from feedback
+  order: 20
+paper:
+  kind: paper
+  authors: Nisan Stiennon, Long Ouyang, Jeff Wu, …, Paul Christiano
+  year: 2020
+  venue: NeurIPS 2020
+  arxiv: '2009.01325'
+  links:
+    paper: https://arxiv.org/abs/2009.01325
+    code: https://github.com/openai/summarize-from-feedback
+  track: rl
+  tier: extended
+  era: fundamental
+  tags: [rlhf, summarization, reward-model, ppo, kl-penalty, overoptimization, best-of-n]
+  minutes: 30
+  rubric: {F: 2, S: 1, L: 1, T: 2, Q: 2, R: 0}
+questions:
+  - type: derive
+    q: 'The paper measures how far a policy has moved from the supervised baseline by KL, and for best-of-N sampling uses the closed form KL = log N − (N − 1)/N. Evaluate it for N = 4, 16 and 64. Then explain why best-of-N is a useful yardstick for comparing ROUGE with a learned reward model.'
+    covers:
+      - 'N = 4: log 4 − 0.75 ≈ 0.64 nats. N = 16: ≈ 1.84 nats. N = 64: ≈ 3.17 nats. KL grows only like log N, so best-of-N is a mild optimiser.'
+      - 'Best-of-N needs no training and is invariant to monotone transforms of the metric, so ROUGE and RMs can be compared at equal KL.'
+      - 'In the paper (up to best-of-2048), optimising ROUGE gives much lower human preference than optimising an RM, and ROUGE degrades with optimisation much sooner.'
+      - 'At equal average reward, PPO and best-of-N had similar human-judged quality, but PPO had moved further from the baseline in KL.'
+  - type: mechanism
+    q: 'Figure 5 trains PPO against an earlier reward model at several KL coefficients. Describe what happens to the RM''s predicted preference and to the actual labeller preference as optimisation increases, and explain the mechanism.'
+    covers:
+      - 'With light optimisation (large β) both rise together, so the RM is a good proxy near the SFT distribution.'
+      - 'With more optimisation, labeller preference falls below the RM''s prediction and eventually the RM becomes anti-correlated with humans.'
+      - 'Mechanism: the RM was trained on samples near the SFT and baseline policies. The policy moves into regions it never saw and finds outputs the RM overrates (Goodhart).'
+      - 'The KL penalty to the SFT model is the knob that keeps optimisation in the region where the RM is valid. The same over-optimisation also happens with ROUGE.'
+  - type: critique
+    q: 'Ziegler et al. (2019) got "smart copiers" from online human feedback, and this paper notes that length explains about a third of the gap between human-feedback and supervised models at 6.7B. Critique how the labelling setup shapes what the reward model learns, and give two changes the 2020 paper made in response.'
+    covers:
+      - 'In 2019, labellers were told to penalise inaccuracy but not copying, and some used copying as a quick accuracy check. The RM therefore rewarded extractive summaries, which still lost to a lead-3 baseline.'
+      - 'Longer summaries cover more, so a preference for length can look like a preference for quality. Length-controlled analysis is needed (Appendix F).'
+      - 'The 2020 changes: batch rather than fully online collection, close work with labellers (77 ± 2% labeller–researcher agreement vs 73 ± 4% between researchers), and keeping only posts whose reference summaries are 24–48 tokens long, so that length matters less.'
+      - 'A lesson for IR: an LLM judge''s shortcuts (copying, length, citation counting) become the policy''s target unless the rubric names them.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Summarise Reddit TL;DR posts. Collect pairwise human comparisons in batches, train a reward model, and fine-tune with PPO on reward $R=r_\theta(x,y)-\beta\log[\pi^{\text{RL}}(y\mid x)/\pi^{\text{SFT}}(y\mid x)]$. The resulting 1.3B and 6.7B models are preferred to the human reference summaries and to supervised models 10× larger. Optimising the RM too hard makes things worse. This is the direct template for [InstructGPT](/learning-stack/rl/rlhf/instructgpt/).
+
+## Key idea
+- **Precursor: Ziegler et al., 2019** ([Fine-Tuning Language Models from Human Preferences](https://arxiv.org/abs/1909.08593)). It applied [Christiano et al.](/learning-stack/rl/rlhf/christiano-preferences/) to GPT-2 774M, with labellers picking the best of 4 samples.
+  - Stylistic continuation: 5,000 comparisons were enough, and the model was preferred 86% of the time vs zero-shot.
+  - Summarisation: 60,000 labels produced "smart copiers" that copy whole sentences, preferred to references but not to lead-3.
+  - A refactor bug flipped the sign of both the reward and the KL penalty, producing fluent text that was as bad as possible according to the labelling instructions.
+- **This paper (2020)** changes the process more than the algorithm: collect comparisons in batches, work closely with labellers, use larger models, and keep a per-token KL penalty to the SFT model. RM outputs are normalised so that the reference summaries average 0.
+
+<KeyPoints>
+- **Human feedback beats imitation.** The 1.3B RLHF model beats a supervised model 10× its size, with 61% vs 43% preference against reference summaries.
+- **RMs transfer.** TL;DR-trained models summarise CNN/DM news almost as well as a 6.7B model fine-tuned on CNN/DM, without news-specific training.
+- **Overoptimisation is real.** Beyond a point the RM becomes anti-correlated with humans (Fig. 5); KL to SFT is the control.
+- **Scaling.** Doubling RM data adds about 1.1% validation accuracy; doubling RM size adds about 1.8% (Fig. 6).
+</KeyPoints>
+
+**Results.** The 6.7B PPO model gets a perfect 7/7 overall Likert score 45% of the time, against 20% for the 6.7B supervised baseline and 23% for reference summaries. Labellers agreed with researchers 77 ± 2% of the time, while researchers agreed with each other 73 ± 4%. Length explains about a third of the RLHF vs supervised gap at 6.7B. RL fine-tuning of the 6.7B model took about 320 GPU-days. The paper released 64,832 TL;DR comparisons, which later became a standard benchmark for DPO and RLOO.
+
+## Connections
+- [Christiano et al.](/learning-stack/rl/rlhf/christiano-preferences/) → **this** → [InstructGPT](/learning-stack/rl/rlhf/instructgpt/).
+- [Reward modelling hub](/learning-stack/rl/rlhf/reward-modeling/), [RM overoptimisation scaling](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/), [length correlations](/learning-stack/rl/reward-hacking/length-correlations/).
+- Later TL;DR comparisons: [DPO](/learning-stack/rl/rlhf/dpo/), [RLOO](/learning-stack/rl/rlhf/rloo/).

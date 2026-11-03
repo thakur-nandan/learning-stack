@@ -1,0 +1,86 @@
+---
+title: 'pplx-embed-v2-late Technical Report'
+description: 'Perplexity''s 0.6B and 9B multilingual, multimodal late-interaction retrievers, distilled token by token from an 18B teacher into one shared 128-d space, so a small query encoder can search a big model''s index.'
+sidebar:
+  label: pplx-embed-v2-late
+  order: 70
+paper:
+  kind: paper
+  authors: Markus Krimmel, Louis Milliken, Ekaterina Glazkova, … Bo Wang
+  year: 2026
+  venue: arXiv technical report (Perplexity)
+  arxiv: '2610.29523'
+  links:
+    paper: https://arxiv.org/abs/2610.29523
+    site: https://huggingface.co/collections/perplexity-ai/pplx-embed-v2
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/late-sparse/colbert, ir/late-sparse/colpali]
+  tags: [late-interaction, distillation, multimodal-retrieval, shared-embedding-space, qwen3.5]
+  minutes: 15
+  rubric: { F: 1, S: 2, L: 1, T: 1, Q: 1, R: 2 }
+questions:
+  - type: mechanism
+    q: 'The students are trained to minimise, for every unmasked query and document position, the Euclidean distance between their ℓ2-normalised token embedding and the frozen 18B teacher''s, averaged separately over query and document tokens and summed with equal weight. Explain why this objective (rather than contrastive training of each student) produces a space in which a 0.6B query encoder can search a 9B index, why it lets batches mix sub-datasets, and why it makes the model card''s warning that PyLate puts the Q/D marker token in the wrong position more than a cosmetic bug.'
+    covers:
+      - 'Both students regress onto the same fixed targets token by token. If each matches the teacher closely, they match each other, so a 0.6B query vector and a 9B document vector are comparable under MaxSim. Separate contrastive training only fixes relative scores within each model, and each model''s space is free up to rotation.'
+      - 'The loss is pointwise: no in-batch negatives and no softmax over the batch. Mixing sub-datasets cannot create easy negatives or false negatives, which is why pair training needed single-sub-dataset batches and distillation does not.'
+      - 'Position-wise matching needs a one-to-one token alignment between student and teacher. The shared Qwen3.5 tokeniser provides it for text.'
+      - 'The embeddings are contextual and position-dependent (bidirectional attention). The model learned to expect the marker first. A wrapper that inserts it second shifts every position and changes the context the model sees, so query and document vectors drift from the trained space. Retrieval quality drops silently, with no error.'
+      - 'Limitation: the students can be at most as good as the teacher''s geometry, except where students generalise better. The 9B → 9B score (81.3) is the ceiling for the asymmetric setting.'
+  - type: derive
+    q: 'On the six-domain benchmark (nDCG@10), 0.6B → 0.6B scores 78.0, 9B → 9B scores 81.3, and 0.6B queries against a 9B index score 1.6 pp above 0.6B → 0.6B. The 0.6B model has about 240M active parameters for text; the model card lists the 9B at 7.4B. Estimate query-encoding FLOPs for a 30-token query with each encoder (about 2 FLOPs per parameter per token), the share of the 9B-vs-0.6B quality gap the asymmetric setup recovers, and the fp16 index size of 10M documents of 300 tokens each at 128-d per token, against a single 4,096-d vector per document.'
+    covers:
+      - 'Query FLOPs: 0.6B ≈ 2 × 240M × 30 ≈ 14 GFLOP; 9B ≈ 2 × 7.4B × 30 ≈ 444 GFLOP, about 30× more per query. This matters when an agent issues many queries per task.'
+      - 'Gap 81.3 − 78.0 = 3.3 pp. Asymmetric gives ≈ 79.6, so it recovers 1.6 / 3.3 ≈ 48% of the gap at the small model''s query cost.'
+      - 'Index (late interaction): 10M × 300 × 128 × 2 B = 768 GB before compression. Single 4,096-d fp16: 10M × 8,192 B ≈ 82 GB. Multi-vector is about 9× larger here, which is why ColBERTv2-style residual compression or pooling is usually needed.'
+      - 'The document side is encoded once offline with the 9B model, so its cost is amortised over all queries. The asymmetric design puts the expensive model where cost is paid once.'
+  - type: critique
+    q: 'Every headline number here is vendor-reported: a 72-task domain benchmark whose individual tasks are not listed, Q2D-Web (Perplexity''s own benchmark, with one judgment set coming from Perplexity''s production retriever), PPLX-Q2I (production image-search logs), ViDoRe-V3 and BrowseComp-Plus with one agent. Which results would you trust most and least, what bias does each carry, and what independent experiment would test the claim that the 9B model is the best text retriever in its size class?'
+    covers:
+      - 'Most trustworthy: public benchmarks with fixed qrels (ViDoRe-V3, MIRACL-Vision, BrowseComp-Plus), where the 9B model is not uniformly best (EVIE-8B 66.4 vs 65.2 on ViDoRe-V3 images, gemini-embedding-2 ahead on MIRACL-Vision and PPLX-Q2I).'
+      - 'Q2D-Web Web judgments favour models that rank like Perplexity''s production system, possibly including its own retrievers. The authors focus on Combined (citations plus Web plus LLM judgments) to reduce this, but the queries and the corpus are still Perplexity''s.'
+      - 'Domain benchmark: without the task list the 81.3 vs 79.7 (nemotron-3-embed-8b) result is not reproducible, and task selection could favour the training mixture (28 sources, 981 sub-datasets).'
+      - 'BrowseComp-Plus with one agent (GPT-OSS-120B): accuracy 64.0% vs 59.1% for Reason-ModernColBERT is end-to-end and agent-dependent. Recall of gold evidence and multiple agents would separate retriever from agent effects.'
+      - 'Independent test: MTEB/MMTEB retrieval and BRIGHT (reasoning-heavy queries) with public qrels and matched index budgets (bytes per document), comparing against single-vector models at equal storage.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Perplexity released two late-interaction retrievers, 0.6B and 9B, built on Qwen3.5 with bidirectional attention. They produce one 128-d vector per token for text, natural images and visual documents, scored with MaxSim. Both are distilled token by token from an 18B teacher, so they share one embedding space: you can index documents with the 9B model and query with the 0.6B model. The weights are MIT-licensed according to the model card.
+
+## Key idea
+
+**Teacher.** The 18B teacher is Qwen3.5-27B with its last 20 layers pruned and the causal mask disabled in its full-attention layers (its Gated DeltaNet layers stay recurrent). It is trained contrastively in two stages:
+- **Pairs.** 186M query–document pairs from 28 sources, split by language and domain into 981 sub-datasets so in-batch negatives are hard. 88.3% are text–text, 8.3% text–image and 3.4% text–visual-document. Each batch comes from one sub-dataset, and sub-datasets are scheduled with a golden-ratio low-discrepancy sequence. InfoNCE with batch 16,384, LoRA rank 128 and false-negative masking.
+- **Triplets.** Text only, with up to 4 hard negatives.
+
+**Students.** They copy the teacher's token representations. For unmasked query positions $\mathcal{Q}$ and document positions $\mathcal{D}$, with ℓ2-normalised student vectors $s$ and teacher vectors $t$:
+
+$$
+\mathcal{L} = \frac{1}{|\mathcal{Q}|}\sum_{i \in \mathcal{Q}} \lVert s_i - t_i \rVert_2 + \frac{1}{|\mathcal{D}|}\sum_{j \in \mathcal{D}} \lVert s_j - t_j \rVert_2
+$$
+
+The report calls this a pointwise, LEAF-like objective. It has no negatives, so batches can mix sub-datasets.
+
+<KeyPoints>
+- **9B student:** Qwen3.5-9B made bidirectional. The last eight layers are fully fine-tuned and LoRA is applied elsewhere, because LoRA alone lacked capacity under distillation.
+- **0.6B student:** Qwen3.5-0.8B with two of every three GDN layers pruned. It has 594M parameters, but only about 240M are active for text, since 254M sit in the embedding table and 100M in the image encoder. Fully fine-tuned.
+- **Shared space, asymmetric deployment:** a 0.6B query against a 9B index beats 0.6B → 0.6B on every domain (+1.6 pp on average). 9B → 9B scores 81.3.
+- **Interop gotcha (model card):** PyLate inserts the Q/D marker token at the second position, but these models expect it first. Use the provided loading code, or vectors will silently drift from the trained space.
+</KeyPoints>
+
+**Results (all vendor-reported).**
+- **Six-domain benchmark** (72 tasks across finance, legal, health, conversational, tech and multilingual; nDCG@10): 9B 81.3, 0.6B 78.0, nemotron-3-embed-8b 79.7.
+- **[Q2D-Web](/learning-stack/ir/eval/q2d-web/)** (Recall@1000, Combined judgments): 9B 74.8, 0.6B 73.6, best baseline 69.3.
+- **ViDoRe-V3:**
+  - Pages converted to Markdown: 9B 64.7, 0.6B 61.2.
+  - Images: 9B 65.2 and 0.6B 62.3. EVIE-8B (66.4) and EVIE-4.5B (65.9) score higher, using 4,096- and 2,048-d vectors per token against 128.
+- **Image retrieval:** gemini-embedding-2 leads on MIRACL-Vision (77.5 vs 75.7) and on Perplexity's PPLX-Q2I image-search set (67.0 vs 65.0).
+- **[BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/)** (GPT-OSS-120B agent): the 9B model reaches 64.0% accuracy with fewer searches. That is 4.9 pp above Reason-ModernColBERT and 8.7 pp above voyage-4-large.
+
+## Connections
+- **Lineage:** [ColBERT](/learning-stack/ir/late-sparse/colbert/) scoring and [ColPali](/learning-stack/ir/late-sparse/colpali/)'s use of VLM outputs as multi-vector page representations. This report merges text and visual documents in one model.
+- **Same team:** [Contextual embeddings beyond the gold chunk](/learning-stack/ir/contextual/beyond-gold-chunk/) (pplx-embed-v2-context) and the [Q2D-Web](/learning-stack/ir/eval/q2d-web/) benchmark.
+- **Cost of multi-vector at scale:** [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/), [PLAID](/learning-stack/ir/late-sparse/plaid/) and [FLINT](/learning-stack/ir/late-sparse/flint/). For single-vector recipes to compare against, see the [embedding recipes hub](/learning-stack/ir/embeddings/recipes/).

@@ -1,0 +1,83 @@
+---
+title: 'Beyond Ten Turns: Unlocking Long-Horizon Agentic Search with Large-Scale Asynchronous RL'
+description: ASearcher trains search-and-browse agents with fully asynchronous RL built on AReaL, so trajectories of dozens of tool calls do not stall training, and pairs this with a pipeline that filters and synthesises hard, tool-requiring QA data.
+sidebar:
+  label: ASearcher (async search RL)
+  order: 60
+paper:
+  kind: paper
+  authors: Jiaxuan Gao, Wei Fu, Minyang Xie, …, Yi Wu
+  year: 2025
+  arxiv: '2508.07976'
+  links:
+    paper: https://arxiv.org/abs/2508.07976
+    code: https://github.com/inclusionAI/ASearcher
+  track: agents
+  tier: extended
+  era: frontier
+  prereqs: [rl/frontier/async-rlhf, rl/frontier/areal]
+  tags: [agentic-rl, search-agents, asynchronous-rl, areal, long-horizon, data-synthesis]
+  minutes: 30
+  rubric: {F: 1, S: 1, L: 2, T: 2, Q: 1, R: 1}
+questions:
+  - type: derive
+    q: 'A batch-generation RL system collects 64 search trajectories per step. 63 of them finish in 10 tool calls and one needs 100; assume each call takes the same time and every trajectory occupies one generation slot. Estimate the fraction of slot-time doing useful work while the batch waits, and contrast this with a fully asynchronous system. Then interpret the gap between ASearcher-Web-QwQ''s Avg@4 (58.7) and Pass@4 (74.7) on GAIA.'
+    covers:
+      - 'The batch finishes only when the 100-call trajectory does, so slots are reserved for 64 × 100 = 6,400 call-times but only 63 × 10 + 100 = 730 are used: about 11% utilisation.'
+      - 'A fully asynchronous system starts a new trajectory in a slot as soon as one finishes and starts a training step once enough finished trajectories form a batch, so the long trajectory no longer blocks the others.'
+      - 'Avg@4 is the mean accuracy over 4 independent runs; Pass@4 counts a question as solved if any of the 4 runs succeeds. A 16-point gap means many questions are solved in some runs and missed in others.'
+      - 'That variance is what test-time scaling exploits: the paper''s K = 16 test-time search raises GAIA to 71.8 pass@1 (Table 5).'
+  - type: mechanism
+    q: 'In ASearcher''s fully asynchronous training a single long trajectory "can span multiple versions" of the policy. Explain how this arises, why it makes the training data partly off-policy, and what the system relies on to keep that safe given that the paper builds on AReaL rather than restating a staleness rule.'
+    covers:
+      - 'Rollout workers keep generating while the trainer updates weights; when new weights are loaded, an in-flight trajectory continues under the new policy, so its early turns came from an older version than its later turns.'
+      - 'The gradient is computed under the current policy from tokens sampled by older ones, so the update is off-policy by however many versions the trajectory spans.'
+      - 'AReaL handles this with a bound on how stale data may be and a decoupled PPO objective that corrects for the behaviour policy; ASearcher inherits that machinery and does not state a separate staleness bound in its main text.'
+      - 'Trade-off: higher throughput and the ability to allow 32 or 128 turns, in exchange for importance-weighting noise when trajectories are very stale.'
+  - type: critique
+    q: 'ASearcher filters 304k HotpotQA and 2WikiMultiHopQA questions down to 16k by dropping questions the model never solves in 16 tries, solves at 50% or more, or solves within one turn. Critique these filters as a recipe for building training data for a BrowseComp-Plus-style corpus agent, and point out the two places where the paper''s own reported numbers disagree.'
+    covers:
+      - 'The filters keep questions that are solvable but hard and that need tools, which concentrates GRPO groups where rewards disagree (the same reason dynamic filtering drops all-equal groups).'
+      - 'Risks: dropping 0-of-16 questions removes both unsolvable noise and the hardest valid questions; difficulty is defined relative to one model, so the set must be re-filtered as the policy improves; and noisy gold answers survive if the model happens to match them.'
+      - 'For a fixed corpus like BrowseComp-Plus, also require that the evidence for each training answer exists in the training corpus and keep training questions disjoint from evaluation queries.'
+      - 'Inconsistencies: the Frames gain is +15.6 in the abstract figure but +14.6 in §4.2; the abstract claims over 100 turns and 400k output tokens, while §4.3 reports about 40 calls at step 200, peaks near 70, and a maximum above 150k tokens.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Most RL-trained search agents before ASearcher used turn limits of about ten. ASearcher argues that hard questions need many more tool calls, and that batch-synchronous RL makes long trajectories expensive because every batch waits for its slowest trajectory. Built on [AReaL](/learning-stack/rl/frontier/areal/), it runs **fully asynchronous** RL: trajectories run independently, a training step starts as soon as enough have finished, and long trajectories can continue across policy updates. Together with filtered and synthesised hard QA data, this trains a QwQ-32B agent that uses tens of tool calls per question.
+
+## Key idea
+
+**Why batches stall.** In batch-generation RL, even the one-step-off variant that overlaps generation of step N+1 with training of step N, a batch is complete only when its longest trajectory ends. Agent trajectories vary widely in length and tool latency, so GPUs sit idle (Fig. 7). ASearcher makes two things asynchronous:
+- **Rollouts.** Each trajectory sends its own LLM and tool requests, so it never waits for other trajectories.
+- **Training.** Rollout and training are decoupled: a training step launches once enough trajectories are collected. A long trajectory can span several policy versions, so part of the training data is off-policy (generated by an older policy version than the one being updated; how many versions old is its *staleness*). AReaL's staleness control and decoupled objective handle this.
+
+This lets the authors relax turn limits to 32 for 7B and 14B models and 128 for QwQ-32B.
+
+**Agent and training.** The agent has only search and browse tools, and it summarises web pages itself, with every generated token trained end to end. For the QwQ-32B reasoning model, earlier thinking is dropped from the history and only the most recent 25k characters are kept, so inputs stay under about 10k tokens. Training uses GRPO with per-trajectory token normalisation and drops groups whose rewards are all equal. The reward is F1 times a format check for base models, and an LLM judge for QwQ. A two-stage curriculum for QwQ keeps only questions needing at least five tool calls in stage 2. Training the QwQ agent took about 16k H800 GPU-hours.
+
+**Data.** Open QA sets (HotpotQA and 2WikiMultiHopQA, 304k pairs) are filtered to 16k hard-but-solvable questions. A question is dropped if it is solved in 0 of 16 attempts, at 50% or higher, or within one turn. A synthesis agent then rewrites 14,107 seed questions. It **injects** extra facts (6.3 per question on average) and **fuzzes** key entities (3.2 per question). Each candidate is checked for quality, for difficulty (it must not be answerable by QwQ without tools) and for answer uniqueness. The result is 25,624 entries; the introduction describes 134k generated samples, of which 25.6k require tools.
+
+<KeyPoints>
+- **The slowest trajectory sets the pace.** In batch RL every step waits for the longest rollout; asynchronous rollout and training remove that wait.
+- **Asynchrony costs freshness.** Trajectories that span policy versions are partly off-policy and rely on AReaL-style staleness control.
+- **Hard data is engineered.** Filtering by solve rate and turn count, plus fact injection and fuzzing, creates questions that need tools.
+- **Watch the interaction budget.** Turn limits (32 or 128) and context truncation (25k characters) are part of the method, not just settings.
+</KeyPoints>
+
+## Key results
+
+All results are paper-reported.
+- **Table 4 (Avg@4 / Pass@4).** ASearcher-Web-QwQ v2 scores 58.7 / 74.7 on GAIA, 51.1 / 75.0 on xBench-DeepSearch and 74.5 / 85.5 on Frames. Its Avg@4 is above Search-o1 (QwQ) at 48.1, 40.3 and 63.6 and WebDancer-QwQ at 47.4, 40.0 and 63.8.
+- **Gains from RL (Fig. 8, §4.2).** +15.0 GAIA and +22.4 xBench; Frames is +14.6 in §4.2 but +15.6 in Fig. 1.
+- **Extra tools at test time (Table 5).** With a DeepSeek-V3 summariser the agent reaches 60.3 GAIA and 56.4 xBench; with K = 16 test-time search, 71.8 and 75.0.
+- **Smaller models.** The 14B model learned to use the browser while the 7B did not; ASearcher-Web-14B averages 61.5 F1 on the multi-hop QA suite (Table 3).
+- **Trajectory length.** The abstract reports over 100 tool calls and 400k output tokens during training. §4.3's curves show about 40 calls at step 200, peaks near 70, and a maximum above 150k tokens.
+
+## Connections
+
+- **The system it builds on:** [AReaL](/learning-stack/rl/frontier/areal/), with the general case for off-policy speedups in [asynchronous RLHF](/learning-stack/rl/frontier/async-rlhf/) and [missing old logits](/learning-stack/rl/frontier/missing-old-logits/).
+- **The opposite freshness finding at small scale:** [RAGEN](/learning-stack/agents/agentic-rl/ragen/), where fresh rollouts beat reused ones. **Synchronous infrastructure:** [HybridFlow / verl](/learning-stack/agents/agentic-rl/verl-hybridflow/).
+- **Evaluation:** [GAIA](/learning-stack/evals/benchmarks/gaia/), [FRAMES](/learning-stack/evals/benchmarks/frames/), [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/), [classic multi-hop QA](/learning-stack/evals/benchmarks/classic-multihop-qa/).
+- **Map:** [the agentic RL survey](/learning-stack/agents/agentic-rl/landscape/), which lists ASearcher among external-search agents (Table 4).

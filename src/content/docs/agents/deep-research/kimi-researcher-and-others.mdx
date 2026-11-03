@@ -1,0 +1,137 @@
+---
+title: 'Kimi-Researcher, MiroThinker, Step-DeepResearch and WebWeaver: other trained deep-research agents'
+description: A comparison hub for the deep-research agents not covered on their own pages. Kimi-Researcher (end-to-end REINFORCE with a gamma-decayed reward), MiroThinker (SFT, then DPO, then GRPO, with recency-based context retention), Step-DeepResearch (mid-training, then SFT, then PPO with a trained rubric judge) and WebWeaver (an outline-driven planner and writer). For each, it covers what is trained, how the reward is built, how context is kept small, and which numbers are vendor-reported.
+sidebar:
+  label: Kimi-Researcher and others (hub)
+  order: 70
+questions:
+  - type: derive
+    q: 'Kimi-Researcher gives step i of a correct trajectory the reward r·γ^(T−i), where T is the number of steps. Take r = 1 and γ = 0.95. Compute the weight on the first step for a correct 8-step run and a correct 24-step run, and the average weight per step in each run. A wrong run gets 0. What behaviour does this push the policy towards, and what failure could it also reward?'
+    covers:
+      - 'First step: 0.95^7 ≈ 0.698 for T = 8 and 0.95^23 ≈ 0.307 for T = 24. The last step gets the full r = 1 in both runs.'
+      - 'The average weight is (1 − γ^T)/((1 − γ)·T). For T = 8 it is (1 − 0.663)/0.4 ≈ 0.84; for T = 24 it is (1 − 0.292)/1.2 ≈ 0.59. The longer correct run is reinforced roughly 30% less per step.'
+      - 'Only correct runs are decayed. So the pressure is towards the shortest path that still gets the answer right, not towards stopping early in general. A wrong short run still earns 0.'
+      - 'Risk: a short run that guesses correctly by luck earns more than a careful long run that verifies, so the decay can reward premature answering on easy-to-guess questions. The format penalty and the context and iteration limits do not address this; only harder questions or a verification-aware reward would.'
+  - type: mechanism
+    q: 'MiroThinker keeps every thought and action but only the last K tool responses, with K = 5. At step t = 12, which tool responses are visible? Assume a thought plus action costs 300 tokens and a tool response costs 4,000 tokens after extraction. How many steps fit in a 256K window with full ReAct history, and how many with recency retention? Contrast this rule with Kimi-Researcher''s context manager and WebWeaver''s memory bank.'
+    covers:
+      - 'Responses i with t − K ≤ i ≤ t − 1 are kept, so steps 7 to 11 are visible at t = 12. Responses 1 to 6 are replaced by nothing, while their thoughts and actions remain.'
+      - 'Full history costs 4,300 tokens per step: 256,000/4,300 ≈ 59 steps. With retention the cost is 300 per step plus a constant 5 × 4,000 = 20,000, so 300n + 20,000 ≤ 256,000 gives n ≈ 786. The paper''s 600-call budget is in that regime. (The per-step costs here are assumptions for illustration.)'
+      - 'MiroThinker''s rule is fixed and not learned. Facts from old responses survive only if the model wrote them into a thought. It is cheap and the paper reports no degradation, but a fact needed 20 steps later must have been copied forward.'
+      - 'Kimi-Researcher instead trains the model to decide what to retain and what to discard as part of RL; the blog reports that rollouts go from about 10 to over 50 iterations. WebWeaver separates storage from use: the planner files evidence in a memory bank linked to outline citations, and the writer retrieves only the cited evidence for each section.'
+  - type: derive
+    q: 'A Step-DeepResearch report is judged on four rubrics. P1 (weight +4) is partly satisfied and P2 (+2) is fully satisfied. N1 (−3) is a negative rubric that is not triggered, and N2 (−1) is partly triggered. Compute the weighted score under the original ternary mapping (1, 0.5, 0) and under the paper''s strict asymmetric binary mapping. Why did the authors switch, and what does the switch cost?'
+    covers:
+      - 'Ternary: 4·0.5 + 2·1 + (−3)·0 + (−1)·0.5 = 2 + 2 + 0 − 0.5 = 3.5.'
+      - 'Strict binary: a positive rubric counts only if fully satisfied, so P1 gives 0 and P2 gives 2. A negative rubric counts as triggered if partly or fully satisfied, so N1 gives 0 and N2 gives −1. Total: 1. (These are unnormalised weighted sums; the paper does not give its normalisation in the text.)'
+      - 'Reason: agreement between LLM judges, and between judges and human experts, was lowest on the partially satisfied label. That made the middle of the scale a source of noisy reward. The binary mapping also removes partial credit the policy could farm with low-quality text.'
+      - 'Cost: the signal is coarser. Many reports that improve from not satisfied to partly satisfied get no extra reward, so learning on hard rubrics relies on rare full satisfactions. The strict rule also turns any partial trigger of a negative rubric into a full penalty, which can make the policy over-cautious.'
+  - type: connect
+    q: 'The systems on this page and its neighbours use different RL algorithms: Kimi-Researcher (REINFORCE, discarding some negative samples), MiroThinker (DPO, then GRPO), Step-DeepResearch (PPO with a learned critic, GAE with γ = λ = 1), Tongyi DeepResearch and DR Tulu (GRPO). For each choice, what problem was it meant to solve? Which one gives no length preference through the discount factor?'
+    covers:
+      - 'Kimi: REINFORCE on strictly on-policy data, with format enforcers disabled so trajectories come from the model''s own distribution. Some negative samples are dropped because pushing token probabilities down raised the risk of entropy collapse. Length is shaped by the gamma decay instead.'
+      - 'MiroThinker: DPO with an auxiliary SFT loss on chosen trajectories is a cheap offline step that ranks pairs by correctness only. GRPO then trains online with a correctness reward minus a format penalty and needs no critic.'
+      - 'Step-DeepResearch: the authors chose PPO because they argue a learned critic gives token-level value estimates that can down-weight repetitive loops, which critic-free methods struggle to separate from lucky high returns. With γ = λ = 1, the advantage at each token is R − V(s_t): no discounting and so no length preference from γ. Length is controlled by budgets on tool calls and tokens.'
+      - 'GRPO (Tongyi, DR Tulu) replaces the critic with group-normalised rewards over several rollouts of the same question. This is cheap, but every token in a trajectory gets the same advantage, and groups where all rollouts score the same carry no signal.'
+  - type: critique
+    q: 'The table on this page lists Kimi-Researcher 26.9% on HLE, MiroThinker-72B 47.1 on BrowseComp and Step-DeepResearch 61.4 on ResearchRubrics. List at least four reasons these numbers cannot be compared with each other, or with Tongyi or OpenAI numbers, and design an evaluation that would make them comparable.'
+    covers:
+      - 'Different benchmarks: short-answer, ground-truth tasks (HLE, BrowseComp) versus rubric-graded reports (ResearchRubrics, ADR-Bench). They measure different abilities.'
+      - 'Different graders and protocols: Kimi scores were judged by o3-mini with avg@4 on small sets. MiroThinker reports avg@3 or avg@8, judged by gpt-4.1 (o3-mini for HLE). Step-DeepResearch uses a rubric judge plus human Elo. Each lab chose its own judge, which may be biased towards its own outputs.'
+      - 'Live web and dates: Kimi tested on 17 and 18 June 2025, and the search engines and pages change. Leakage (MiroThinker blocks HuggingFace during scraping; OpenAI''s card documents answers that can be found online) differs by setup. The numbers are vendor-reported and none was reproduced independently.'
+      - 'Different budgets: tool-call limits (600 for MiroThinker), context length, and whether test-time scaling or a heavy mode is used. Cost is rarely reported, except for Step-DeepResearch''s RMB plot.'
+      - 'Fix: use a fixed corpus such as BrowseComp-Plus, one shared judge validated against humans, matched budgets for tool calls and tokens, several seeds with confidence intervals, and report cost per task next to accuracy.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** After [OpenAI deep research](/learning-stack/agents/deep-research/openai-deep-research/), many labs released or described *trained* research agents. Four have their own pages: [Tongyi DeepResearch](/learning-stack/agents/deep-research/tongyi-deepresearch/), [DR Tulu](/learning-stack/agents/deep-research/dr-tulu/), [WebThinker](/learning-stack/agents/deep-research/webthinker/) and OpenAI's system card. This hub covers four more:
+- **Kimi-Researcher** (Moonshot AI, blog, June 2025): end-to-end RL with REINFORCE and a gamma-decayed reward.
+- **MiroThinker** (MiroMind, Nov 2025, with later versions): open 8B, 30B and 72B models, trained with SFT, then DPO, then GRPO, using a fixed recency rule to manage context.
+- **Step-DeepResearch** (StepFun, Dec 2025): a 32B model trained with mid-training, then SFT, then PPO, rewarded by a trained rubric judge.
+- **WebWeaver** (Tongyi Lab, Sep 2025): a planner and writer pair built around a dynamic outline.
+
+The useful comparison is not the headline scores, which are vendor-reported on different benchmarks. It is the **design choices**: the reward, the RL algorithm, and how context is kept within the window.
+
+## The systems at a glance
+
+| | Kimi-Researcher | MiroThinker v1.0 | Step-DeepResearch | WebWeaver |
+|---|---|---|---|---|
+| Source | [Blog](https://moonshotai.github.io/Kimi-Researcher/), 20 Jun 2025 | [arXiv 2511.11793](https://arxiv.org/abs/2511.11793), Nov 2025 | [arXiv 2512.20491](https://arxiv.org/abs/2512.20491), Dec 2025 | [arXiv 2509.13312](https://arxiv.org/abs/2509.13312), Sep 2025 |
+| Base model | Internal Kimi k-series model | Qwen2.5 and Qwen3; 8B, 30B, 72B | Qwen2.5-32B-Base | Framework (two agents) |
+| Training | End-to-end agentic RL; no trajectory-SFT stage described | SFT, then DPO with an SFT loss, then GRPO | Mid-training at 32K then 128K context, then SFT, then PPO | Not a training recipe |
+| Reward | Correctness, a format penalty, and gamma decay on correct runs | α_c·correct − α_f·format, with an LLM grader | Trained rubric judge with strict binary mapping | — |
+| Context handling | Learned retain-or-discard; rollouts grow from about 10 to over 50 iterations | Keep the last K = 5 tool responses, truncate long outputs, LLM page extractor; 256K context, up to 600 calls | Budgets on tool calls and tokens; curated retrieval at paragraph level | Evidence memory bank; the writer retrieves only the evidence each section cites |
+| Headline (vendor-reported) | HLE 26.9% pass@1 (8.6% at start of RL); xbench-DeepSearch 69% avg@4 | 72B: HLE 37.7, BrowseComp 47.1, GAIA-text 81.9, FRAMES 87.1 | ResearchRubrics 61.4; leads ADR-Bench expert Elo | State of the art on DeepResearch Bench, DeepConsult, DeepResearchGym (per abstract) |
+| Weights | Not released; the blog says the lab plans to open-source them | [Released](https://huggingface.co/miromind-ai/MiroThinker-v1.0-72B) | [Code](https://github.com/stepfun-ai/StepDeepResearch) and API; no weights found on HuggingFace | — |
+
+MiroThinker has a later report, **MiroThinker-1.7 and H1** ([arXiv 2603.15726](https://arxiv.org/abs/2603.15726), Mar 2026). It adds agentic mid-training, and H1 adds local and global verification. HuggingFace lists v1.5, 1.7 and 1.7-mini checkpoints. The two arXiv IDs are different versions, not duplicates.
+
+## Key idea 1: Kimi-Researcher — RL only, and a reward that prefers short correct runs
+
+The blog says Kimi-Researcher reached its HLE score almost entirely through end-to-end agentic RL. It argues against SFT on agent trajectories: long-horizon demonstrations are hard to label, and the data is tied to particular tool versions. The agent has three tools: parallel internal search, a text browser and a coding tool. The blog reports an average of 23 reasoning steps and over 200 URLs explored per task. The training details that matter:
+
+- **Strictly on-policy data.** Tool-call format enforcers in the inference engine are disabled, so every trajectory comes from the model's own distribution.
+- **Negative-sample control.** Negative samples push token probabilities down, which raises the risk of entropy collapse, so some are discarded on purpose.
+- **Reward.** Correctness against ground truth, plus a format penalty for invalid tool calls or for exceeding the context or iteration limit. On correct trajectories, step i gets **r·γ^(T−i)**, with 0 < γ < 1.
+
+**Worked example (γ = 0.9; the blog does not give its γ).** Two runs are both correct (r = 1). One takes T = 5 steps and the other T = 10. The final step of each gets 1. The first step gets 0.9^4 = 0.656 in the short run but only 0.9^9 = 0.387 in the long run. Both answers are equally right, but the early actions of the shorter run are reinforced about 1.7 times as strongly. That is the blog's point: equal final reward, more credit for the efficient path. Compare Step-DeepResearch below, which sets γ = 1 and controls length with budgets.
+
+**Context management.** The blog reports that a naive agent overflows its context within about 10 iterations. Kimi-Researcher therefore learns to keep important information and drop unneeded documents, which extends rollouts to over 50 iterations. In an early ablation, the context-managed model used 30% more iterations. **Infrastructure:** fully asynchronous rollouts; a **turn-level partial rollout**, where tasks that exceed a time budget go to a replay buffer and finish later under newer weights (reported speedup of at least 1.5×); and an MCP sandbox.
+
+## Key idea 2: MiroThinker — interaction scaling with a fixed recency rule
+
+MiroThinker argues that **interaction depth** is a third axis to scale, alongside model size and context length. RL makes the agent use more tool calls, and accuracy rises with them. The agent is a plain ReAct loop with a sandbox, file tools, search and a scraper. The scraper uses an LLM to extract the relevant part of each page; the paper names Qwen3-14B as an example extractor. HuggingFace is blocked during scraping to prevent answer leakage.
+
+**Recency-based retention.** At step t, the history keeps *every* thought and action. Of the tool responses, it keeps only those from steps t−K to t−1 and replaces the others with nothing. Long tool outputs are also truncated. With K = 5 at step 12, responses 7 to 11 are visible. The paper's evaluation runs at 256K context and up to 600 turns, and it reports that this simple rule caused no performance loss.
+
+**Worked example (token costs assumed).** Say a thought plus action costs 300 tokens and an extracted response 4,000. Full ReAct history then costs 4,300 tokens per step and fills 256K after about 59 steps. With K = 5 the cost is 300n + 20,000, which allows about 786 steps. The tool responses no longer grow with n; only the thoughts do.
+
+**Training.** Three stages:
+1. SFT on trajectories.
+2. DPO with an auxiliary SFT loss on the chosen trajectory. Pairs are ranked by correctness alone, with no structural heuristics.
+3. Online GRPO with reward α_c·R_correct − α_f·R_format, an LLM grader, streaming rollouts and trajectory curation.
+
+## Key idea 3: Step-DeepResearch — atomic capabilities, a trained rubric judge, PPO with a critic
+
+StepFun targets open-ended reports rather than short-answer search. It also built **ADR-Bench**, a Chinese benchmark from real user queries in commercial research, policy analysis and software engineering, with law and finance queries written by experts and scored by expert Elo. Training starts from Qwen2.5-32B-Base:
+- **Mid-training** first at 32K context with no tools (about 150B tokens of knowledge, planning and reading data), then at 128K with tool calls. The authors describe the goal as reshaping the objective from predicting the next token to deciding the next atomic action.
+- **SFT** with a *correct and shortest* filter: among successful trajectories, only those with the fewest steps and the most concise tool use are kept.
+- **RL** on tasks made by two-step reverse synthesis. First, rubrics and a hidden task summary are generated; then the user query is generated from the rubrics.
+
+**The reward.** Scoring every rubric with a large LLM would take dozens of calls per report. Instead, a strong model labels (query, rubrics, report) triples, and a smaller **rubrics judge** is trained on those labels with SFT and then RLVR. The judge's three-way labels are then mapped strictly:
+- **Positive rubrics:** only *fully satisfied* gives 1; *partly* and *not* give 0.
+- **Negative rubrics:** *not satisfied* gives 0; *partly* or *fully* gives 1, and the rubric's negative weight turns that 1 into a penalty.
+
+The authors switched because judges disagreed most, with each other and with human experts, on the *partly satisfied* label.
+
+**Worked example.** P1 (+3) is fully satisfied, P2 (+2) partly, P3 (+1) not, and the negative rubric N1 (−2) partly. Under the ternary mapping (1, 0.5, 0) the score is 3 + 1 + 0 − 1 = 3. Under the strict mapping it is 3 + 0 + 0 − 2 = 1. Partial credit disappears and a partial violation counts in full. (These are unnormalised sums; the paper gives no normalisation.)
+
+**The algorithm.** Step-DeepResearch uses PPO with a learned critic and GAE with γ = λ = 1, following Open-Reasoner-Zero. The advantage at each token is then simply R − V(s_t), with no discount. The authors argue that a critic can spot and down-weight patterns such as repetitive loops, which critic-free methods confuse with lucky high returns. Web results are cached for repeated queries, and tool calls and tokens have explicit budgets. The runtime agent is a single ReAct agent with batch web search, todo, file and shell tools. Retrieval uses curated authority indexes: over 600 authoritative sites and a library of more than 20 million documents indexed at paragraph level.
+
+## Key idea 4: WebWeaver — plan the outline while searching
+
+WebWeaver (from Alibaba's Tongyi Lab) is a framework, not a training recipe. Its abstract names two problems: static pipelines that separate planning from evidence gathering, and one-shot report generation over too much evidence. A **planner** alternates between searching and revising an outline. Each outline section cites evidence stored in a **memory bank**. A **writer** then writes section by section, retrieving only the evidence that section cites. This is the same idea as [STORM](/learning-stack/agents/deep-research/storm/)'s outline-first writing, but the outline now changes as evidence arrives. Like WebThinker's drafting tools, it keeps the context for each section small.
+
+<KeyPoints>
+- **Reward shape sets length behaviour.** Kimi-Researcher decays the reward on correct runs (γ < 1). Step-DeepResearch uses γ = λ = 1 and hard budgets. GRPO-based agents (Tongyi, DR Tulu, MiroThinker) rely on limits and format penalties.
+- **Context is managed in three ways.** It can be learned (Kimi-Researcher), set by a fixed rule (MiroThinker keeps the last 5 responses), or structured into a memory or outline (WebWeaver, WebThinker). All three exist to fit hundreds of tool calls into a fixed window.
+- **Rubric rewards need judges you can trust.** Step-DeepResearch trains its own judge and removes partial credit; [DR Tulu](/learning-stack/agents/deep-research/dr-tulu/) evolves its rubrics instead. Both respond to judge noise and to reward hacking.
+- **Headline numbers are vendor-reported** and use different benchmarks, judges, dates and budgets, so they cannot be ranked against each other.
+</KeyPoints>
+
+## Results, read carefully
+
+All figures are vendor-reported:
+- **Kimi-Researcher:** HLE 26.9% pass@1 and 40.17% pass@4, up from 8.6% at the start of RL; xbench-DeepSearch 69% (avg@4). All scores were judged by o3-mini on 17–18 June 2025 live web.
+- **MiroThinker-v1.0-72B:** HLE 37.7, BrowseComp 47.1, BrowseComp-ZH 55.6, GAIA-text 81.9, xbench-DeepSearch 77.8, WebWalkerQA 62.1, FRAMES 87.1 and SEAL-0 51.0, reported as avg@3 or avg@8 and judged by gpt-4.1 (o3-mini for HLE). The 30B model scores 33.4 on HLE and 41.2 on BrowseComp.
+- **Step-DeepResearch:** 61.42 on Scale AI's ResearchRubrics, which the authors place near the top at much lower cost (their figure plots cost in RMB), and the top expert Elo on its own ADR-Bench. Its README later reports Step 3.5 Flash at 65.27 on ResearchRubrics.
+
+None of these has been reproduced independently on a fixed corpus. For why that matters, see [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) and [live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/).
+
+## Connections
+
+- **Sibling pages:** [Tongyi DeepResearch](/learning-stack/agents/deep-research/tongyi-deepresearch/), [DR Tulu](/learning-stack/agents/deep-research/dr-tulu/), [WebThinker](/learning-stack/agents/deep-research/webthinker/), [OpenAI deep research](/learning-stack/agents/deep-research/openai-deep-research/) and [STORM](/learning-stack/agents/deep-research/storm/).
+- **Algorithms:** [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/), [DPO](/learning-stack/rl/rlhf/dpo/), [actor-critic and advantages](/learning-stack/rl/fundamentals/actor-critic-advantage/) (GAE, for Step-DeepResearch), [Kimi k1.5](/learning-stack/rl/reasoning/kimi-k1-5/) (the earlier Kimi RL recipe), and [long-horizon tool agents](/learning-stack/rl/frontier/long-horizon-tool-agents/).
+- **Context and memory:** [ReSum](/learning-stack/agents/memory/resum/) and [MemGPT](/learning-stack/agents/memory/memgpt/).
+- **Rewards and evaluation:** [rubrics as rewards](/learning-stack/rl/rewards/rubrics-as-rewards/), [ResearchRubrics and DRACO](/learning-stack/evals/benchmarks/researchrubrics-draco/), [HLE](/learning-stack/evals/benchmarks/hle/), [BrowseComp](/learning-stack/evals/benchmarks/browsecomp/), [DeepResearch Bench](/learning-stack/evals/benchmarks/deepresearch-bench/) and [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/).

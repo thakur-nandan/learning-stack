@@ -1,0 +1,129 @@
+---
+title: Introducing System One Models and Jev
+description: TypeSafe's Jev, the first "System One" decision model. It reads a state and returns probabilities over typed answers (Noul, Choice, Score) instead of text; calibration is claimed by the vendor and must be measured on the target task.
+sidebar:
+  label: Jev (TypeSafe)
+  order: 10
+paper:
+  kind: blog
+  authors: Diogo Almeida (TypeSafe AI)
+  year: 2026
+  links:
+    blog: https://typesafe.ai/blog/introducing-system-one-models-and-jev
+    site: https://docs.typesafe.ai
+  track: decisions
+  tier: core
+  era: frontier
+  tags: [decision-models, system-one, calibration, noul, choice, score, typesafe]
+  minutes: 35
+  rubric: {F: 1, S: 1, L: 2, T: 2, Q: 1, R: 2}
+questions:
+  - type: derive
+    q: 'Using the TypeSafe confidence formulas from this page, compute by hand: (a) the Choice confidence for probabilities (0.6, 0.3, 0.1) and for (0.6, 0.2, 0.2); (b) the Score value and Score confidence for three levels with probabilities (0, 0.57, 0.43); (c) the Noul confidence for p = 0.85 and p = 0.65. What does (c) tell you about the suggested 0.7 / 0.3 starting thresholds?'
+    covers:
+      - '(a) n = 3, so the even split is 1/3. Confidence = (0.6 − 1/3)/(1 − 1/3) = 0.267/0.667 = 0.40 for both distributions. Only the top probability counts, so the formula ignores how the remaining mass is spread.'
+      - '(b) Score value = 0·0 + 1·0.57 + 2·0.43 = 1.43. The most likely level is m = 1; spread = 0.43·|2 − 1| = 0.43. MAD_unif for three levels = (1 + 0 + 1)/3 = 2/3. Confidence = 1 − 0.43/(2/3) ≈ 0.35.'
+      - '(c) |2·0.85 − 1| = 0.70 and |2·0.65 − 1| = 0.30. The suggested starting thresholds act directly on p (yes above 0.7, no below 0.3), which corresponds to a confidence of 0.4 on either side; p between 0.3 and 0.7 is the abstain band.'
+      - 'These are summary statistics of the returned distribution, not separate estimates. They are only as good as the calibration of the probabilities themselves, which has to be checked on your own labelled data.'
+  - type: mechanism
+    q: 'Jev answers every question in a request from the same state, in parallel and in isolation from the other questions, and it never generates a string. Explain what this design buys (latency, cost, type safety) and what it gives up compared with an LLM that answers a checklist of 13 questions in one generated response.'
+    covers:
+      - 'The state is ingested once and each question is a separate readout over a fixed answer set. Adding questions barely changes wall-clock time, and the price is input tokens only because there is no output to decode.'
+      - 'Because answers are distributions over predefined options, an answer can never be out of type: no parse errors, no invented labels. That is the sense of the vendor''s "can''t hallucinate" claim. The answer can still be wrong.'
+      - 'Isolation means question 7 cannot see the answer to question 3. Logical consistency between answers (for example "refund requested" = no but "refund policy applies" = yes) must be enforced in the caller''s code.'
+      - 'An LLM writing a joint answer can reason across items and explain itself, at the price of generated tokens, latency, and parse risk. The TypeSafe docs recommend splitting a complex judgment into several simple questions and combining them in code, which is the opposite habit.'
+      - 'Contrast with Perplexity Decider v1.2, which reads all questions jointly in one sequence and finds that grouping helps some tasks and hurts others.'
+  - type: critique
+    q: 'TypeSafe''s headline claim is that Jev is 193.6× faster and 444.6× cheaper on its workflow evals, where the reference probabilities are the average predictions of two frontier models. Identify the weakest assumption behind using that number to choose Jev as the relevance judge for a new RAG evaluation, and design the experiment that would replace it.'
+    covers:
+      - 'The reference is agreement with other models, not human labels. A model can match the frontier average and still be wrong where the frontier models are wrong; ground truth never enters.'
+      - 'Speed and cost ratios depend on the frontier model setup (reasoning on or off, prompt length). The vendor itself says these numbers are at the high end of real-world gains, and the workflows are TypeSafe''s own.'
+      - 'Independent numbers are weaker: about 36.7 on the sealed JevBench split (chance about 29.3) vs 86.6 on public items, and in the Hamel study a tuned F1 of 0.78 with precision below the 0.80 floor.'
+      - 'Replacement experiment: a few hundred human-labelled (query, passage) pairs from the target corpus; measure precision and recall at a cross-validated threshold, calibration (Brier, reliability bins), cost per 1,000 judgments, and system-ranking agreement with the human qrels.'
+  - type: design
+    q: 'You run BM25 over a legal corpus and want to rerank the top 30 with Jev, one Noul per (query, passage) pair, as in TypeSafe''s CLERC cookbook. Each pair is about 600 input tokens. Estimate the Jev cost for 1,000 queries and decide how you would use the returned probability: as a ranking score only, or also as a cutoff for which passages reach the generator.'
+    covers:
+      - 'Cost: 1,000 × 30 × 600 = 18M input tokens × 0.042 USD per million ≈ 0.76 USD. Output is free, so the question wording, not the answer, drives cost.'
+      - 'Ranking only needs the order of p across the 30 candidates, so calibration matters little. A cutoff needs p to mean the same thing across queries, which is a calibration claim.'
+      - 'For a cutoff, follow the Hamel procedure: label a few hundred pairs, tune the threshold with cross-validation for the precision/recall floor you need, and check reliability bins. Do not assume 0.5 is the right cut.'
+      - 'The cookbook''s gains (top-1 from 5% to 18%, top-10 from 38% to 62% on 40 queries) are vendor-reported and small-sample. The paper "System One models Are Not Better Rerankers" finds a dedicated reranker fine-tune wins at small and medium sizes, so compare against monoT5 or a cross-encoder at matched cost.'
+      - 'Check option-order and long-state jaggedness: shuffle the passage/query fields and look at accuracy as passages get longer.'
+  - type: ablation
+    q: 'The TypeSafe docs list "Choice option order" among Jev''s failure modes: Jev leans toward the option that comes first. Suppose you use a 20-way Choice to route support tickets. Predict what happens to accuracy and to calibration if you always list options in the same order, and describe a cheap test-time fix and how you would check that it worked.'
+    covers:
+      - 'With a fixed order, the bias towards option 1 adds probability mass to one label regardless of content. Accuracy drops on items whose gold label is elsewhere, and probabilities for option 1 are overconfident.'
+      - 'The vendor''s advice is to reorder the options and check that the answer stays the same. A cheap fix is to ask the same Choice under a few permutations (or cyclic rotations, as in AnyJev) and average the probabilities per label.'
+      - 'Cost scales linearly with the number of permutations, but Jev bills only input tokens and evaluates questions in parallel, so latency barely moves.'
+      - 'Check: the order-flip rate (how often the argmax changes under permutation) and per-position accuracy on a labelled set, before and after averaging.'
+  - type: research
+    q: 'TypeSafe describes its training method, RLCD (Reinforcement Learning for Calibrated Decisions), only at the level of an output contract: no text, decisions with probabilities, and higher probability meaning a higher chance of being right. Propose a concrete research project that tests whether RL is needed for this contract, or whether a proper scoring rule with supervised data gives the same calibration.'
+    covers:
+      - 'Hypothesis: a model fine-tuned with log loss or Brier loss on the same labelled decisions matches an RL-trained model on accuracy and ECE. Log loss and Brier are proper scoring rules, so minimising them already rewards calibrated probabilities.'
+      - 'Minimal experiment: one open backbone, the same decision data, three objectives (cross-entropy, Brier, a policy-gradient reward equal to the log score of the gold answer), plus post-hoc temperature scaling on each.'
+      - 'Metrics: accuracy, ECE and Brier on in-domain and shifted domains (for example the Hamel traces and a retrieval-relevance set), and the threshold drift across domains.'
+      - 'Falsifier: if the RL variant keeps calibration under domain shift where the supervised ones need re-tuning, RL adds something beyond a proper scoring rule.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Jev (TypeSafe AI, Sep 15 2026) is the model that started the "decision model" category. You send a *state* (text or JSON) and a set of typed questions. Jev returns, for each question, a probability distribution over answers you defined in advance: yes/no (**Noul**), one of up to 255 named options (**Choice**), or an ordered level (**Score**). It never writes text. You pay only for input tokens (0.042 USD per million) and get an answer in roughly 70–500 ms (vendor numbers).
+
+**Why it matters now.** Most uses of an LLM in an IR or eval pipeline are really classifications: is this passage relevant, did this agent trace fail, which tool should run next. IR already uses both label-token probabilities, as in monoT5's "true" token, and generated relevance grades, as in UMBRELA's 0–3 labels. Jev offers a typed probability interface rather than generated grades: a product with a contract of typed answers, probabilities over them, and no parsing. Whether those probabilities are calibrated for your task is something to measure, not part of the contract. Within a month Perplexity, Liquid, Cloudflare and Microsoft researchers had released "Jev-style" models, OpenAI now sells a Decisions API, and Hamel Husain and Antaripa Saha wrote a practical guide on [how to evaluate them](/learning-stack/decisions/evaluation/hamel-decision-model-evals/). Their main lesson applies to Jev directly: the returned probability is only useful once you tune a threshold on your own labels.
+
+## Key idea
+
+A request has one state and any number of questions. Jev ingests the state once and answers every question against it **in parallel, each in isolation** from the other questions. The blog calls the inference engine a "parallel sampler". For each question the output is a distribution over the allowed answers, and the API adds a confidence statistic computed from that distribution.
+
+For a Choice with $n$ options, confidence measures how far the top probability sits above an even split:
+
+$$
+\text{conf}_{\text{choice}} = \frac{p_{\max} - 1/n}{1 - 1/n}
+$$
+
+For a Noul with probability $p$ of yes, the docs suggest $|2p - 1|$ if you want the same kind of number (the API does not return it). For a Score with levels $0, \dots, n-1$, the returned score is the mean level $\sum_i i\,p_i$, and confidence penalises probability mass away from the most likely level $m$:
+
+$$
+\text{conf}_{\text{score}} = \max\!\left(0,\; 1 - \frac{\sum_i p_i\,|i - m|}{\text{MAD}_{\text{unif}}}\right), \qquad \text{MAD}_{\text{unif}} = \frac{1}{n}\sum_i \left|i - \tfrac{n-1}{2}\right|
+$$
+
+The docs' worked example has probabilities (0, 0.57, 0.43): the score is 1.43 and the confidence is about 0.35.
+
+<Diagram name="jev" caption="Original sketch. One state, many questions. Each question sees the state but not the other questions, and returns a distribution. Turning that into an action is the caller's job." />
+
+Training is called **RLCD** (Reinforcement Learning for Calibrated Decisions). The docs describe it only as an output contract: no generated text, decisions with probabilities, and a higher probability should mean a higher chance of being right. The backbone, data, and loss are not published, and the weights are closed. Everyone gets the same weights; there is no per-customer fine-tuning.
+
+<KeyPoints>
+- **Typed answers instead of text.** Noul, Choice (up to 255 options; above that a two-stage score-then-choose) and Score; Jev 1.14 adds Box (bounding boxes) and image input.
+- **Parallel and isolated.** Extra questions add little latency, but answers cannot depend on each other. Consistency between questions has to be enforced in your code.
+- **Input-only billing.** 0.042 USD per million input tokens, output free. Context is 64k per request and 32k per question, or 262k for both with a "danger zone" long-context header that is slower and less accurate.
+- **Calibration is claimed, not given.** RLCD targets calibrated probabilities. Independent tests (Hamel's Brier scores, Benchmark Heaven's calibration column) mostly agree for Jev, but the right threshold still differs by task.
+- **Known jagged edges.** The docs list nine: literal reading, math and counting, dates, indirection, large irrelevant state, adversarial input, contradictory criteria, Choice option order (leans toward the first option), and generation-like tasks.
+</KeyPoints>
+
+## Key results
+
+Most of the numbers below come from TypeSafe itself; independent results follow.
+
+- **Vendor workflow evals (blog).** The reference probabilities are the average of two frontier models (GPT-6 Astra and Fable 5.1), and Jev is compared with them on TypeSafe's own workflows. This is the source of the "193.6× faster, 444.6× cheaper" claim. The blog itself expects these to be "on the higher end of real world gains".
+- **Vendor rerank cookbook.** CLERC legal retrieval, 40 queries, BM25 top-30 reranked by one Noul per pair: top-1 rises from 5% to 18%, top-5 from 15% to 35%, top-10 from 38% to 62%.
+- **Hamel Husain and Antaripa Saha (Oct 20, independent).** 98 labelled agent traces, failure detection. Jev 1.13 scores F1 0.788 at the default 0.5 threshold and 0.781 at the cross-validated threshold (precision 0.711, recall 0.867), so it misses the 0.80 precision floor. Its mean tuned threshold is 0.48, the closest of all six systems to 0.5. Its Brier score barely moves after Platt scaling (0.187 → 0.188), so it was already well calibrated. A checklist-style prompt raised F1 from 0.78 to 0.80. Cost: about 1.9 US cents per 100 traces.
+- **Perplexity's 11-benchmark panel (competitor-reported).** Jev 84.51 overall vs Decider v1 85.71, although Jev wins 6 of the 11 rows (WinoGrande, BBH, JudgeBench, JevBench hard, Belebele, TruthfulQA). See [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/).
+- **Public vs sealed JevBench (LLM-as-Jev, Table 15).** Jev 1.13 scores 86.6 on the 231 public items but 36.7 on the 308 sealed items (chance is about 29.3). Every model shows a similar drop, so treat public JevBench numbers with care. See [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/).
+- **Agent controller (arXiv 2610.24649, independent).** Using Jev 1.13 to decide when a coding agent should stop raised cost by 19% with no change in pass rate (73.0%). Its AUROC was 0.78, yet mean P(complete) was 0.50 on runs that passed 87% of the time.
+
+## Limitations and open questions
+
+- **No method disclosure.** Without the backbone, data, or loss, nobody outside TypeSafe can tell how much of the result is RLCD and how much is scale. LLM-as-Jev and the Perplexity cards show that open backbones with a label readout get close.
+- **Calibration is domain-dependent.** The agent-controller paper found good ranking (AUROC) but probabilities that were far too low for its domain. Calibration in aggregate does not mean the 0.5 point is meaningful for your task.
+- **Isolation is a choice, not a law.** Perplexity v1.2 shows that reading questions jointly helps some tasks (SATA +11.3) and hurts others (ToolRet −4.8). Jev offers no joint mode.
+- **Order bias.** The vendor's own docs admit a first-option lean. Averaging over permutations of the options (AnyJev uses cyclic rotations) fixes it at extra input cost.
+- **Reranking is not its sweet spot.** "System One models Are Not Better Rerankers" (arXiv 2610.32318) finds that a dedicated reranker fine-tune beats a decision fine-tune of the same backbone by 5–29 nDCG@10 points up to 9B parameters. Compare against monoT5 or a cross-encoder before switching.
+- **Benchmark contamination.** The public JevBench items appear in community training data; sealed-split numbers are much lower for everyone.
+
+## Connections
+
+- **Evaluation anchor:** [Hamel Husain and Antaripa Saha's decision-model evals](/learning-stack/decisions/evaluation/hamel-decision-model-evals/) (threshold tuning, precision/recall floors, calibration), with the general method in [thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/).
+- **Where it comes from:** label-logit classification with LMs ([LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/)); monoT5's true/false relevance readout ([monoT5](/learning-stack/ir/rerankers/monot5/)); temperature scaling and proper scoring rules ([calibration](/learning-stack/decisions/foundations/calibration/)).
+- **Successors and rivals:** [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/), [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/), and [Liquid d1, Clef, OpenAI Decisions and others](/learning-stack/decisions/models/other-decision-models/). The [landscape](/learning-stack/decisions/models/landscape/) page compares all of them.
+- **Uses:** [decision models as judges](/learning-stack/decisions/uses/decision-models-as-judges/) (vs [LLM-as-judge](/learning-stack/evals/methods/llm-as-judge/) and [UMBRELA](/learning-stack/evals/methods/umbrela/)); [routing and agents](/learning-stack/decisions/uses/routing-and-agents/).

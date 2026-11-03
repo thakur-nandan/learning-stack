@@ -1,0 +1,82 @@
+---
+title: 'Self-Adapting Language Models (SEAL)'
+description: The model writes its own fine-tuning data and update directives (a "self-edit"), is fine-tuned on them, and is rewarded with RL by how well the updated model then performs. It learns how to teach itself through weight updates.
+sidebar:
+  label: SEAL (self-edits)
+  order: 71
+paper:
+  kind: paper
+  authors: Adam Zweiger, Jyothish Pari, Han Guo, … Pulkit Agrawal
+  year: 2025
+  arxiv: '2506.10943'
+  links:
+    paper: https://arxiv.org/abs/2506.10943
+    site: https://jyopari.github.io/posts/seal
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [self-adaptation, synthetic-data, meta-learning, continual-learning, test-time-training]
+  minutes: 20
+  rubric: {F: 1, S: 1, L: 2, T: 1, Q: 2, R: 1}
+questions:
+  - type: mechanism
+    q: 'In SEAL the "action" is a self-edit SE generated from context C, the environment applies θ′ = SFT(θ, SE), and the reward is the updated model''s performance on a downstream task τ. Explain why the state must include θ, and why the authors used ReST-EM (filtered behaviour cloning) instead of GRPO or PPO.'
+    covers:
+      - 'The same self-edit has different effects on different weights, so the reward depends on the current parameters, not just C. The RL state is (C, θ), and as the policy changes, the reward function itself shifts.'
+      - 'ReST-EM: sample several self-edits per context, run the inner SFT for each, keep those whose updated model improves (binary reward), then SFT the policy on the kept self-edits. It is an EM-style "rejection sampling + SFT" loop.'
+      - 'The authors report that on-policy methods (GRPO, PPO) were unstable here. Each reward requires a full inner fine-tune plus evaluation (30–45 s), so rewards are noisy and expensive, and filtered imitation is simpler and more robust.'
+      - 'Concretely: 2 ReST-EM iterations, each with 50 contexts × 5 sampled self-edits, keeping the best per context.'
+  - type: design
+    q: 'You want a search system''s LLM answerer to absorb newly crawled documents into its weights each night instead of relying only on retrieval. Sketch a SEAL-style loop: what the self-edit is, what reward you compute, and what evaluation data you need. Name the two biggest risks the SEAL paper itself flags.'
+    covers:
+      - 'Self-edit: the model rewrites each new document as implications, QA pairs or restatements, the format SEAL uses for knowledge incorporation. Then it LoRA-fine-tunes on them.'
+      - 'Reward: accuracy of the updated model on held-out questions about the document without the document in context (closed-book), as in SEAL''s no-context SQuAD setting.'
+      - 'This requires paired evaluation QA per document at training time, which the paper flags as context-dependent evaluation: you need labelled questions, or a generated proxy, to compute rewards.'
+      - 'Flagged risks: catastrophic forgetting under sequential self-edits (earlier knowledge degrades as edits accumulate) and compute cost (30–45 s per reward, an inner fine-tune each).'
+  - type: connect
+    q: 'Compare SEAL with SOAR and SDFT. All three use a model''s own generations to update itself. What is generated, what reward or target is used, and which of them directly addresses catastrophic forgetting?'
+    covers:
+      - 'SEAL generates fine-tuning data (implications) or update configurations (ARC augmentations and hyperparameters). The reward is downstream performance after SFT on them, trained with ReST-EM.'
+      - 'SOAR generates practice questions for a separate student copy. The reward is the student''s accuracy gain on real hard problems, trained with RLOO meta-RL.'
+      - 'SDFT does not generate training data for SFT. It samples on-policy answers and distils toward a demonstration-conditioned teacher, so updates stay close to the base model.'
+      - 'Only SDFT targets forgetting directly (Pareto gains over SFT and accumulating skills sequentially). SEAL lists forgetting under sequential edits as a limitation, and SOAR does not study it.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Instead of simply fine-tuning on new data, SEAL lets the model decide **how** to learn it. Given new context, it writes a **self-edit**: restructured training data (such as implications of a passage), and for few-shot tasks, which augmentations and hyperparameters to use. The model is fine-tuned on that self-edit (LoRA), the updated model is evaluated, and RL reinforces self-edits that led to good updates.
+
+## Key idea
+
+Two nested loops. **Inner loop:** given context $C$, generate self-edit $SE$, then update $\theta' = \mathrm{SFT}(\theta, SE)$. **Outer loop:** reward the self-edit by the updated model's performance on a task $\tau$ associated with $C$, a binary "did it improve?" (Eq. 2). Because the reward depends on the weights, the state is $(C, \theta)$.
+
+The outer optimiser is **ReST-EM** (filtered behaviour cloning). For each context, sample several self-edits, keep those whose updates helped, and SFT the policy on the kept self-edits. GRPO and PPO were tried and found unstable.
+
+<KeyPoints>
+- **Learning to write your own training data.** The policy is rewarded for producing data that is effective *as gradient updates*, not as text.
+- **Measured, not proxied.** The reward is real post-update performance, which is faithful but slow (30–45 s per evaluation).
+- **Small models can out-teach GPT-4.1.** After 2 ReST-EM rounds, a 7B model's own implications beat GPT-4.1-generated ones for single-passage knowledge incorporation.
+- **Not yet continual.** Sequential self-edits still cause catastrophic forgetting.
+</KeyPoints>
+
+## Key results
+
+**Few-shot ARC.** Using Llama-3.2-1B-Instruct on a curated subset of ARC tasks, adaptation success is 72.5% with SEAL, vs 20% with untrained self-edits, 0% for in-context learning, and 100% for a hand-tuned oracle test-time-training configuration.
+
+**Knowledge incorporation.** Qwen2.5-7B answers SQuAD questions without the passage after training on it. Single-passage accuracy:
+
+| Training data | Accuracy |
+|---|---|
+| Base | 32.7% |
+| Passage only | 33.5% |
+| + base model's own synthetic implications | 39.7% |
+| + GPT-4.1 implications | 46.3% |
+| SEAL | 47.0% |
+
+In continued pre-training with 200 passages, SEAL reaches 58.2%, slightly below GPT-4.1 data at 59.4%. Each RL round uses 50 contexts × 5 self-edits.
+
+## Connections
+
+- **Siblings:** [SOAR](/learning-stack/rl/pedagogy/soar/) (rewarded by a student's real improvement after training on generated questions) and [SDFT](/learning-stack/rl/pedagogy/sdft/) (continual learning via on-policy self-distillation rather than self-generated SFT data).
+- **Background:** [STaR](/learning-stack/rl/reasoning/star/) uses the same rejection-sampling + SFT loop, for rationales. For IR readers, the natural contrast is retrieval-augmented generation: SEAL tries to move fresh knowledge into the weights instead of retrieving it at query time.
+- **Pedagogy framing:** [Pedagogical RL](/learning-stack/rl/pedagogy/pedagogical-rl/) and [RLT](/learning-stack/rl/pedagogy/rlt/) train *a teacher for a student*; SEAL collapses both roles into one model that teaches its future self.

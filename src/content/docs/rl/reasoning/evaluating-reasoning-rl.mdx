@@ -1,0 +1,130 @@
+---
+title: 'Evaluating reasoning RL: pass@1, pass@k, voting, verifiers and budgets'
+description: A concept hub on how to measure and compare RL-trained reasoning models fairly, covering pass@1, the unbiased pass@k estimator, best-of-N, majority voting, verifier-selected success, token and wall-clock budgets, zero-variance groups and what finite samples can and cannot show.
+sidebar:
+  label: Evaluating reasoning RL (hub)
+  order: 5
+questions:
+  - type: derive
+    q: 'For one problem you draw n = 10 samples and c = 2 are correct. Compute pass@5 with the unbiased estimator 1 − C(n−c, k)/C(n, k) and with the plug-in formula 1 − (1 − c/n)^k. Explain why they differ, which direction the plug-in is biased, and what assumptions the unbiased estimator needs.'
+    covers:
+      - 'Unbiased: 1 − C(8,5)/C(10,5) = 1 − 56/252 ≈ 0.778. Plug-in: 1 − 0.8^5 ≈ 0.672.'
+      - 'The unbiased estimate is the fraction of size-5 subsets of the 10 samples that contain at least one correct answer, i.e. sampling without replacement from what was observed.'
+      - 'The plug-in is biased low: (1 − p)^k is convex in p, so averaging it over the noise in c/n overestimates the failure probability (Jensen).'
+      - 'Assumptions: the n samples are independent draws with the same prompt and decoding settings, the checker is correct, and k ≤ n. It says nothing about k greater than n.'
+  - type: derive
+    q: 'In GRPO-style training with G = 8 samples per prompt, compute the chance that a group has zero reward variance (all right or all wrong) when the policy''s success rate on the prompt is 0.9, 0.5 and 0.05. What does this imply for the training curves you should log, and for a training set that is mostly too easy or too hard?'
+    covers:
+      - 'p = 0.9: all right 0.9^8 ≈ 0.43. p = 0.5: 2·0.5^8 ≈ 0.008. p = 0.05: all wrong 0.95^8 ≈ 0.66.'
+      - 'A zero-variance group has std 0 and advantage 0 for every sample (or undefined if std is not guarded), so it adds no gradient.'
+      - 'Log the fraction of zero-variance groups per step; a rising all-correct fraction means the effective batch is shrinking, and a large all-wrong fraction means many prompts give no signal at all.'
+      - 'Remedies: filter or resample (DAPO''s dynamic sampling), a curriculum toward medium difficulty, or larger G for hard prompts; report how much extra generation this costs.'
+  - type: mechanism
+    q: 'A problem has true per-sample success rate 0.001. What is the chance that 128 samples contain no success, what is its pass@1024, and what upper bound can you state after seeing 0 of 128? Use this to explain why "no success in n samples" is not "probability zero".'
+    covers:
+      - 'P(no success in 128) = 0.999^128 ≈ 0.88, so it usually looks unsolved at n = 128.'
+      - 'pass@1024 = 1 − 0.999^1024 ≈ 0.64, so with more samples it is solved most of the time.'
+      - 'After 0 of 128, the exact 95% upper bound is 1 − 0.05^(1/128) ≈ 0.023 (rule of three: 3/n). You can only say p is probably below about 2%.'
+      - 'Statements such as "RL made this problem unsolvable" need large n on both models, and are about the sampling setup (temperature, length limit, prompt) used.'
+  - type: critique
+    q: 'Paper A reports that its RL model improves AIME24 pass@1 from 30 to 40 over the base model, decoding the RL model with a 32K-token limit and the base model with 8K, from one training run. Paper B reports that the base model beats the RL model at pass@1024. List what is missing from each comparison and what you would ask the authors to add.'
+    covers:
+      - 'A: the token limits differ, so part of the gain may be budget; ask for matched limits, the average tokens used per problem, and accuracy at matched total tokens (for example RL pass@1 against base maj@4 or pass@4).'
+      - 'A: AIME24 has 30 problems (3.3 points each); with one run and one test set the 10-point gain has a wide interval. Ask for several seeds, avg@n with n ≥ 16 and a second benchmark.'
+      - 'B: at k = 1024 short answers can be guessed; ask for chain-of-thought checks or a domain with unit tests, and for the same temperature, top-p and prompt for both models.'
+      - 'B: the crossover is evidence about that training recipe and scale, not a theorem; ask whether it persists with longer training, entropy control or other base models.'
+  - type: design
+    q: 'Design the evaluation section for a paper that RL-trains a deep-research agent on BrowseComp-Plus. Specify the metrics, the comparison settings, and the costs you will report so that a reviewer can judge both accuracy and coverage.'
+    covers:
+      - 'pass@1 as avg@n (n ≥ 8) with per-question bootstrap intervals; pass@k curves up to k = n for base and RL agents at identical prompts, tools, temperature and call limits.'
+      - 'Selection metrics that a deployed system could use: majority vote over final answers and judge- or verifier-selected answer, reported next to oracle pass@k.'
+      - 'Cost: search calls, generated tokens and wall-clock per question; plot accuracy against each budget rather than one number.'
+      - 'Training diagnostics: zero-variance group rate, entropy, and strategy diversity (distinct queries or visited documents per group), noting that higher entropy alone is not better exploration.'
+      - 'The base-only / RL-only / both / neither table, with inspection of RL-only and base-only cases.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+
+**TL;DR.** RL-trained reasoning models are judged by a handful of numbers that answer different questions. *pass@1* asks how often one sample is right. *pass@k* asks whether any of $k$ samples is right, which needs a perfect checker and measures coverage. *Majority vote* and *verifier-selected* accuracy ask what a real system can pick out of $k$ samples. None of them is meaningful without the sampling settings and the token budget behind it. This hub collects the definitions, the unbiased pass@k estimator, worked numbers, and the traps that the papers in this section keep running into.
+
+**Why it matters for you.** You already know this problem from IR: precision at 1 and recall at depth can move in opposite directions, results on 50 topics have wide intervals, and a system that retrieves more per query is not comparable at equal cutoff. Reasoning RL has the same structure. "Does RL teach new reasoning?" is a recall question ([RL boundary](/learning-stack/rl/reasoning/rl-reasoning-boundary/)), while most leaderboards report a precision question.
+
+## The metrics, side by side
+
+| Metric | Question it answers | Needs at test time | Typical failure when misread |
+|---|---|---|---|
+| **pass@1** (avg@n) | How often is one sample correct? | One sample; checker only for scoring | Hides lost coverage; greedy and sampled pass@1 differ |
+| **pass@k** | Can the model solve it within $k$ tries? | $n\ge k$ samples and an oracle checker | Not deployable without a checker; inflated by guessing at large $k$ |
+| **Majority vote** (maj@k) | Which answer is most common across $k$ samples? | $k$ samples, extractable final answers | Fails when the right answer is rare; no help for open-ended outputs |
+| **Best-of-N / verifier-selected** | Can a scorer pick the right one out of $N$? | $N$ samples and a reward model or verifier | Measures the verifier too; can be hacked by outputs the scorer likes |
+| **Token budget** | How many tokens per problem did it cost? | Token counts | Long-CoT models look better at unmatched length limits |
+| **Wall-clock / calls** | How long and how many tool calls? | Timing, call logs | Long-tail samples dominate latency in batched generation |
+
+Watch the suffix: **avg@32** is an *average single-sample* success rate, estimated from 32 samples per problem (a pass@1 estimate), whereas **pass@32** asks whether *at least one* of 32 samples is correct. The same 32 samples can give avg@32 = 0.2 and pass@32 = 1.
+
+pass@k with an oracle is an *upper bound* on what any selector (vote, verifier, judge) can achieve with the same $k$ samples. The gap between pass@k and verifier-selected accuracy is the verifier's error.
+
+## Worked example: estimating pass@k
+
+Draw $n$ samples for a problem and count $c$ correct. For $k\le n$:
+
+$$
+\widehat{\text{pass@}k}=1-\frac{\binom{n-c}{k}}{\binom{n}{k}} .
+$$
+
+The fraction is the probability that a random size-$k$ subset of your $n$ samples has no correct answer. Average this over problems. With $n=10$, $c=2$, $k=5$:
+
+$$
+1-\frac{\binom{8}{5}}{\binom{10}{5}}=1-\frac{56}{252}\approx0.778 .
+$$
+
+The tempting plug-in $1-(1-c/n)^k=1-0.8^5\approx0.672$ is biased low, because $(1-p)^k$ is convex and the noise in $c/n$ pushes its average up. The estimator assumes independent samples from one fixed setting (prompt, temperature, top-p, length limit) and an exact checker. It cannot say anything about $k\gt n$.
+
+The same 10 samples, read three ways: suppose the final answers are A ×2 (correct), B ×5 and C ×3. Then pass@1 is 0.2, pass@10 is 1, and majority vote picks B, so maj@10 is 0. A verifier that scores A highest would give 1. These are four honest numbers for the same samples, answering four different questions.
+
+## Matched settings and compute
+
+- **Same sampling settings.** Compare models at the same prompt, temperature, top-p and maximum length. Base models often need a different prompt to produce parseable answers; say which you used. The [RL boundary](/learning-stack/rl/reasoning/rl-reasoning-boundary/) paper uses the same zero-shot prompt for both.
+- **Same budget.** If the RL model averages 8,000 tokens per sample and the base model 2,000, then at equal tokens the fair comparison is RL pass@1 against base maj@4 or pass@4, not pass@1 against pass@1. Plot accuracy against tokens or calls, not one point.
+- **Enough samples and problems.** AIME has 30 problems a year, so one problem is 3.3 points. avg@32 removes most sampling noise *within* a problem, but not the noise from *which* 30 problems were chosen: with accuracy near 0.5, the standard error over problems is about $\sqrt{0.25/30}\approx0.09$, i.e. ±18 points at 95%. Use several benchmarks, paired comparisons per problem, and seeds for training runs. (This is the same topic-variance issue as a 50-topic TREC track.)
+- **Report the costs.** Tokens generated per problem, tool calls and wall-clock, and the number of training rollouts.
+
+## Training-time signals
+
+**Zero-variance groups.** GRPO-style training ([GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/)) normalizes rewards within a group of $G$ samples. If every sample gets the same reward, the std is 0, every advantage is 0 and the prompt gives no gradient. With $G=8$, a prompt the policy solves 90% of the time is all-correct with probability $0.9^8\approx0.43$; one it solves 5% of the time is all-wrong with probability $0.95^8\approx0.66$; at 50% the chance is under 1%. Log the zero-variance fraction per step: if it grows, your effective batch is shrinking. [DAPO](/learning-stack/rl/reasoning/dapo/)'s dynamic sampling removes these groups at the cost of extra generation.
+
+**Entropy is not diversity.** Token entropy measures uncertainty over the next token. A policy can stay high-entropy by varying wording while always following one plan, or be low-entropy per token yet produce several distinct plans. The [Entropy Mechanism](/learning-stack/rl/reasoning/entropy-mechanism/) paper shows entropy can be controlled; it also finds no simple link between the entropy level and final score. Measure strategy diversity directly: distinct final answers, distinct solution methods, distinct queries or documents for an agent, and pass@k.
+
+## What finite samples can and cannot show
+
+**No success in $n$ samples is not probability zero.** After 0 of $n$ successes, the 95% upper bound on the success rate is about $3/n$ (exactly $1-0.05^{1/n}$, so 2.3% for $n=128$). A problem with true rate 0.001 shows no success in 128 samples 88% of the time ($0.999^{128}$), yet its pass@1024 is $1-0.999^{1024}\approx0.64$. Claims that a model "cannot" solve a problem are claims about $n$ and the sampling setup.
+
+**A pass@k crossover is evidence, not a theorem.** When RL raises pass@1 but lowers pass@k at large $k$, that is a real and useful finding about that recipe, base model, data and training length. It does not prove that RL cannot learn new strategies; it says these runs did not, as measured. Check whether it survives larger $n$, other temperatures, longer training, entropy control and code tasks (where guessing is hard).
+
+**Large k invites guessing.** With short numeric answers, thousands of samples can hit the right number by luck. Check the reasoning of rare successes, or prefer domains with strong checks such as unit tests.
+
+<KeyPoints>
+- pass@1 is "how often", pass@k is "how many problems are reachable"; report both, as curves over k.
+- Use the unbiased estimator 1 − C(n−c,k)/C(n,k) with n ≥ k samples at one fixed setting; the plug-in is biased low.
+- Compare at matched prompts, decoding settings and token or call budgets; plot accuracy against cost.
+- Small benchmarks need intervals over problems and seeds over training runs, not just avg@n.
+- Zero successes in n samples only bounds the rate below about 3/n.
+- Log zero-variance groups, entropy and strategy diversity during training; they are not interchangeable.
+</KeyPoints>
+
+## A reporting checklist
+
+1. Sampling: prompt, temperature, top-p, maximum tokens, $n$ per problem, for every model.
+2. Metrics: pass@1 (avg@n), pass@k curve up to $n$, and any deployable selector (maj@k, verifier) next to oracle pass@k.
+3. Cost: average and tail tokens per problem, tool calls, wall-clock; accuracy against budget.
+4. Uncertainty: per-problem paired comparison, bootstrap intervals over problems, seeds for training.
+5. Training diagnostics: reward, zero-variance group rate, entropy, response length, and a diversity measure.
+6. For coverage claims: the both / base-only / RL-only / neither table, and checks for lucky guesses.
+
+## Connections
+
+- The paper that made pass@k at large $k$ central: [Does RL really incentivize reasoning beyond the base model?](/learning-stack/rl/reasoning/rl-reasoning-boundary/)
+- Group advantages and why all-equal groups give no gradient: [DeepSeekMath / GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/), [Dr. GRPO](/learning-stack/rl/reasoning/dr-grpo/), [DAPO](/learning-stack/rl/reasoning/dapo/).
+- Entropy as a training signal and its limits: [The Entropy Mechanism](/learning-stack/rl/reasoning/entropy-mechanism/).
+- Length budgets and long chains of thought: [DeepSeek-R1](/learning-stack/rl/reasoning/deepseek-r1/), [Kimi k1.5](/learning-stack/rl/reasoning/kimi-k1-5/).
+- When the checker itself is imperfect: [Reward hacking with noisy verifiers](/learning-stack/rl/reward-hacking/noisy-verifiers/).

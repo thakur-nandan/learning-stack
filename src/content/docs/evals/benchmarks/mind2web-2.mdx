@@ -1,0 +1,118 @@
+---
+title: 'Mind2Web 2: Evaluating Agentic Search with Agent-as-a-Judge'
+description: 130 long-horizon, often time-varying web research tasks graded by task-specific judge agents that walk a rubric tree and check every claim against its cited page.
+sidebar:
+  label: Mind2Web 2
+  order: 27
+paper:
+  kind: benchmark
+  authors: Boyu Gou, Zanming Huang, Yuting Ning, … Yu Su
+  year: 2025
+  arxiv: '2506.21506'
+  links:
+    paper: https://arxiv.org/abs/2506.21506
+    site: https://osu-nlp-group.github.io/Mind2Web-2/
+  track: evals
+  tier: core
+  era: frontier
+  tags: [agentic-search, agent-as-a-judge, rubric-tree, attribution, live-web]
+  minutes: 30
+  rubric: {F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2}
+questions:
+  - type: derive
+    q: 'Mind2Web 2 aggregates its rubric tree "gate-then-average": a node scores 0 if any critical child scores below 1, otherwise the mean of its non-critical children (or 1 if it has no non-critical children). Take a root with one critical child C (must cite a source for the main claim) and three non-critical children scoring 1, 1 and 0. Compute the root score when C = 1 and when C = 0, then explain how this rule makes partial completion and success rate diverge.'
+    covers:
+      - 'C = 1: root = mean(1, 1, 0) ≈ 0.67. C = 0: root = 0, whatever the other children score.'
+      - 'Success rate counts only root = 1, which here needs all three non-critical children to be 1 as well.'
+      - 'Partial completion averages root scores over tasks, so many 0.6–0.9 roots give a moderate PC even when SR is low. OpenAI Deep Research shows 0.54 PC against 0.28 SR.'
+      - 'Critical gates turn missing attribution or a violated hard constraint into a total failure. Choosing which nodes are critical is a design decision that controls the score distribution.'
+  - type: mechanism
+    q: 'Each Mind2Web 2 task ships with its own judge agent: an extractor pulls structured items from the answer, and a verifier checks each leaf against the answer text and against the cited URL (page text plus screenshot). Explain why this handles time-varying answers when a single reference answer cannot.'
+    covers:
+      - 'A reference string fixes the answer at annotation time. If a product catalogue or schedule changes, a correct new answer would be marked wrong.'
+      - 'The judge instead checks whether the claims hold on the cited live page at evaluation time and whether they satisfy the task constraints, so any answer that is currently correct and supported can pass.'
+      - 'Attribution leaves turn citations into checked evidence, so a system cannot pass on fluent but unsupported claims.'
+      - 'The cost: evaluation itself depends on the live web, so scores can change if pages change between the run and the grading.'
+  - type: critique
+    q: 'The paper reports that the verifier was wrong on 7 of 720 checked nodes (99.03% correct). Explain why that number alone may overstate how reliable the end-to-end task scores are, using the aggregation rule and the structure of the trees.'
+    covers:
+      - 'Node-level accuracy is averaged over many easy leaves. Errors may concentrate on the hard leaves that decide success.'
+      - 'With critical gating, one wrong critical-leaf verdict flips a whole task to 0, so task-level error can be much larger than 1%.'
+      - 'Trees average about 34 leaves (up to 357). Even at 1% independent error per leaf, the chance that at least one leaf is wrong is about 1 − 0.99^34 ≈ 29%. Most such errors will not flip success, but some will.'
+      - 'Better report: agreement at the task level (SR and PC) with humans on held-out answers, plus the extractor''s errors as a separate figure.'
+  - type: ablation
+    q: 'Humans (on a 30-task subset) reach 0.79 partial completion and 0.54 success taking about 18.4 minutes, while OpenAI Deep Research reaches 0.54 and 0.28 taking 8.4 minutes. Design the analyses that would tell whether the agent''s gap is due to search coverage, to attribution, or to synthesis.'
+    covers:
+      - 'Split the leaves into types (constraint satisfaction, factual correctness, citation support) and compare per-type pass rates between agents and humans.'
+      - 'Re-score with attribution leaves removed, or made non-critical. If SR rises sharply, missing or wrong citations are the main failure.'
+      - 'Record trajectory statistics (pages and sites visited) and compare them with human effort (8 sites and 110 pages per task on average) to test whether agents simply search less.'
+      - 'Match the subset: human numbers are on 30 tasks, so recompute agent numbers on the same subset before comparing.'
+  - type: design
+    q: 'The authors keep 120 tasks private behind a leaderboard and explicitly warn against using judge agents as RL reward models. You want to train a search agent with rubric-tree rewards anyway. Design a setup that uses the Mind2Web 2 idea without contaminating the benchmark or rewarding hacks.'
+    covers:
+      - 'Build your own training tasks and rubric trees with the same recipe (generation automated by an LLM, then human checks), and never train on the 10 public development tasks used to tune the judge.'
+      - 'Use the leaf scores as dense shaping, but keep critical gates so that unsupported claims still give 0.'
+      - 'Guard against judge exploitation: rotate verifier models, audit high-reward trajectories by hand, and keep a held-out judge for evaluation.'
+      - 'Freeze page snapshots for training rewards, so that reward noise from page changes does not dominate the learning signal.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Mind2Web 2 is 130 realistic, long-horizon web research tasks, many with **time-varying** answers, built with over 1,000 hours of human labour. Each task comes with its own *judge agent* that walks a rubric tree. Leaves are binary checks on the answer and on the pages it cites, critical nodes gate their parents, and the tree aggregates into partial completion and full success. 10 tasks are public for development and 120 are a private test set.
+
+**Why it matters now.** Mind2Web 2 is the main example of evaluating open-ended, citation-backed answers on the live web *without* a fixed reference answer. Against BrowseComp, it argues that restricting benchmarks to unique, time-invariant answers "systematically deviates" from what real users ask. For an IR researcher, it makes attribution (does the cited page support the claim?) a first-class part of the score.
+
+## Key idea
+
+**Tasks (§3.2).** Tasks must be realistic, long-horizon, objectively verifiable from the answer and its cited pages, and preferably time-varying. Three groups of annotators handled them: proposers, refinement experts and validation experts. An example in that style: find products currently on sale that meet several specification and budget constraints, with a link to each one.
+
+**Rubric tree (§3.3).**
+- **Leaves** are binary checks, such as "the claim is supported by the cited page" or "the item meets the budget".
+- **Critical nodes** fail their parent if they fail.
+- **Gate-then-average:**
+
+$$s(v)=\begin{cases}0 & \text{if some critical child } c \text{ has } s(c)<1\\ \operatorname{mean}_{u\in\text{non-crit}(v)} s(u) & \text{if all critical children pass and non-crit}(v)\neq\emptyset\\ 1 & \text{otherwise (all children critical and passing)}\end{cases}$$
+
+For an internal node: score 0 if any critical child scores below 1; otherwise average the non-critical children if any exist; otherwise score 1. Leaves receive their binary verification score.
+
+**Judge agents (§3.4).** An LLM, guided by a shared toolkit, largely writes each task's judge script, and humans then check it. At run time, an extractor pulls structured items from the answer, and a verifier (o4-mini) checks each leaf against the answer text and against the cited page's text and screenshot.
+
+<Diagram name="mind2web-2" caption="Original sketch. A task-specific judge extracts items from the answer, verifies leaves against cited live pages, and aggregates with critical gates." />
+
+<KeyPoints>
+- **Task:** a natural-language research request in; a long answer with cited URLs out.
+- **Corpus:** the live web, with real-time information required for many tasks.
+- **Grading:** agent-as-a-judge with rubric trees averaging 34 leaves, 50 nodes and depth 4 (up to 603 nodes). The verifier was correct on 713 of 720 audited nodes.
+- **Metrics:** partial completion (mean root score), success rate (root = 1), Pass@3, time taken and answer length.
+- **Contamination control:** a private test set behind a leaderboard, and an explicit warning against using the judges as RL reward models.
+</KeyPoints>
+
+## Key results
+
+*Paper-reported: Gou et al., June 2025, Table 3, three runs per task on the private test set, systems as available in mid-2025. Human numbers are on a 30-task subset of the test set.*
+
+| System | Partial completion | Success rate | Pass@3 | Time (min) |
+|---|---|---|---|---|
+| OpenAI Deep Research | 0.54 | 0.28 | 0.40 | 8.40 |
+| Grok DeeperSearch | 0.52 | 0.27 | 0.40 | 5.72 |
+| Gemini Deep Research | 0.45 | 0.18 | 0.30 | 7.38 |
+| Human (30-task subset) | 0.79 | 0.54 | 0.83 | 18.40 |
+
+- **Even humans struggle.** People take up to an hour on some tasks, visiting as many as 31 websites and 375 pages.
+- **Common agent failures.** Agents hallucinate widely. Some systems, Gemini Deep Research among them, sometimes ignored the instruction to cite sources.
+- **Real-time information** remains a weakness for agents on the tasks whose answers change over time.
+
+## Limitations & open questions
+- **Grading on the live web.** Judges check live pages, so scores can drift with the web even for a fixed answer. See [live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/).
+- **Source truthfulness is out of scope.** A claim "supported" by an unreliable page passes, and the design assumes that claims can be attributed to single pages.
+- **Small test set.** 120 private tasks over many domains gives wide confidence intervals for each domain.
+- **Judge validation is at the node level.** Task-level agreement with humans is the more decisive number. See [rubric evaluation](/learning-stack/evals/methods/rubric-evaluation/) and [citation and attribution](/learning-stack/evals/methods/citation-attribution/).
+- **No cost normalisation.** The paper reports time and answer length but not tokens or money.
+
+## Connections
+- **Single-string counterpart it argues against:** [BrowseComp](/learning-stack/evals/benchmarks/browsecomp/).
+- **Report-level rubrics without live verification:** [ResearchRubrics and DRACO](/learning-stack/evals/benchmarks/researchrubrics-draco/).
+- **Reference-relative report scoring:** [DeepResearch Bench](/learning-stack/evals/benchmarks/deepresearch-bench/).
+- **Breadth-heavy table tasks:** [WideSearch](/learning-stack/evals/benchmarks/widesearch/).
+- **Judges as reward models, and the hacking risk:** [reward hacking in agents](/learning-stack/agents/safety/reward-hacking/).

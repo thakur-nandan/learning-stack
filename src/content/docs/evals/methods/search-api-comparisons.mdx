@@ -1,0 +1,99 @@
+---
+title: 'Comparing search APIs and agent providers: reading vendor-run tables'
+description: How to read head-to-head tables of web-search agent APIs, using Perplexity's open search_evals runner (BrowseComp, DeepSearchQA, HLE, WideSearch over five providers) as the worked example. Covers what the harness makes reproducible, what remains vendor-controlled, and how to run a neutral comparison.
+sidebar:
+  label: Search API comparisons
+  order: 32
+questions:
+  - type: derive
+    q: 'In the search_evals results table, Perplexity scores 0.805 and OpenAI 0.720 on BrowseComp (1,266 tasks), and OpenAI 0.614 vs Perplexity 0.612 on the HLE subset (2,158 tasks). Treat each score as a binomial accuracy and compute an approximate 95% interval for each difference. Then say why a paired analysis would be tighter, and what the table does not let you compute.'
+    covers:
+      - 'BrowseComp: SEs ≈ 0.0111 and 0.0126, unpaired SE of the difference ≈ 0.0168, 95% half-width ≈ 0.033; the 0.085 gap is about 5 SEs.'
+      - 'HLE subset: SE of the difference ≈ 0.0148, half-width ≈ 0.029; a 0.002 gap is noise.'
+      - 'A paired analysis on the same tasks removes between-task variance, so the true interval is narrower; it needs per-task outcomes, which the runner stores but the table does not publish.'
+      - 'The table reports one run per cell with no repeat runs, so run-to-run variance from live search and sampling is not included in either interval.'
+      - 'WideSearch reports mean row-level F1, not a binomial accuracy, so its interval needs the per-task F1 variance.'
+  - type: critique
+    q: 'A search-API vendor publishes an open-source harness and a table where its own product wins three of four benchmarks. List the ways the comparison can be tilted even if every line of the harness is honest, and say which of them the search_evals design mitigates.'
+    covers:
+      - 'Configuration choice: the vendor picks each competitor''s model, reasoning effort, tool set and step limits in systems.toml; a weaker setting for a competitor is not a bug in the code.'
+      - 'Benchmark choice and subsets (e.g. a text-only IR subset of HLE) and the order in which benchmarks were added can follow the vendor''s strengths.'
+      - 'Grader: one fixed LLM grader (gpt-4.1 in the code) for all systems; answer format and verbosity interact with the grader.'
+      - 'Failure accounting: failed-as-zero vs failed-excluded can reorder systems with different error or timeout rates; the README does not say which the headline table uses.'
+      - 'Timing: live web indices and APIs change; a single dated run is a snapshot.'
+      - 'Mitigated: open code, pinned dataset versions, a config hash per run directory, and per-task traces with cost records make every number auditable and re-runnable by others.'
+  - type: design
+    q: 'Design a neutral comparison of five commercial search-agent APIs that a skeptical reviewer would accept. Specify who configures each system, the benchmarks and controls, the grading, the number of runs, and what you publish.'
+    covers:
+      - 'Each vendor supplies (or approves) its own best configuration under a shared budget cap on cost, calls and wall-clock time; the configs are frozen and published before the run.'
+      - 'Benchmarks include at least one fixed-corpus task (e.g. BrowseComp-Plus) so retrieval and reasoning can be separated, plus live-web tasks for freshness.'
+      - 'Two or more graders from different model families, plus a human-graded random sample to estimate grader error.'
+      - 'At least three runs per system on the same dates, interleaved in time, with paired per-task analysis and intervals.'
+      - 'Publish per-task outputs, cited URLs, failure logs, costs, and both failed-as-zero and failed-excluded scores.'
+  - type: mechanism
+    q: 'search_evals writes both a "failed-as-zero" and a "failed-excluded" metric to summary.json. Explain how the two can rank two systems differently, and which one answers which user question.'
+    covers:
+      - 'Failed-as-zero counts timeouts, API errors and malformed outputs as wrong; it measures what a user gets per request.'
+      - 'Failed-excluded scores only completed tasks; it measures answer quality conditional on completion, and can favour a system that fails on the hardest tasks.'
+      - 'Example: A completes 100% with 70% accuracy; B completes 85% with 80% accuracy on completions; B is better excluded (0.80 vs 0.70) but worse as zero (0.68 vs 0.70).'
+      - 'Failure rates depend on provider load and rate limits on the run date, so they are partly infrastructure, not capability.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Commercial search-agent APIs are now compared in vendor-published tables. Perplexity's `search_evals` (MIT licence, 2026) is a good example, because the runner is open:
+
+- It ships harnesses for five providers: Perplexity Agent API, OpenAI Responses, Anthropic Managed Agents, Exa and Parallel.
+- It pins benchmark data versions.
+- It stores per-task traces, grader traces and cost records.
+
+The headline table is still a **vendor-run comparison**. The vendor chose the configurations, benchmarks and grader, and its own system wins three of the four rows. Treat it as an auditable claim, not neutral evidence.
+
+**Why it matters now.** Deep-research products differ in both the model and the search stack. Practitioners pick a search API by these tables. Researchers cite them as baselines. Neither use is safe without the context below.
+
+## The example table
+
+The table below is from the [`search_evals` README at commit cab4c5d](https://github.com/perplexityai/search_evals/blob/cab4c5df36e5660dc73f5580352eb52962587f01/README.md), read 2026-11-03. Perplexity is the vendor. It leads three rows, and OpenAI leads HLE by 0.002.
+
+| Benchmark (tasks) | Metric | Perplexity | OpenAI | Anthropic | Exa | Parallel |
+|---|---|---|---|---|---|---|
+| DeepSearchQA (900) | accuracy | 0.871 | 0.733 | 0.815 | 0.53 | 0.81 |
+| [BrowseComp](/learning-stack/evals/benchmarks/browsecomp/) (1,266) | accuracy | 0.805 | 0.720 | 0.598 | 0.38 | 0.56 |
+| [HLE](/learning-stack/evals/benchmarks/hle/), text-only IR subset (2,158) | accuracy | 0.612 | 0.614 | 0.566 | 0.387 | 0.515 |
+| [WideSearch](/learning-stack/evals/benchmarks/widesearch/) (200) | mean `f1_by_row` | 0.651 | 0.522 | 0.590 | 0.471 | 0.584 |
+
+**What the harness fixes.**
+
+- Each run directory is keyed by a hash that includes the dataset-contract fingerprint, so changing a pinned dataset starts a new run.
+- Each task directory keeps the normalised task, the attempt history, provider requests and responses, grader traces, cost records and the final score.
+- `summary.json` reports both failed-as-zero and failed-excluded metrics, plus separate agent and grader costs.
+- Grading needs `OPENAI_API_KEY`. In the current code the grader model is `gpt-4.1`.
+
+**What the harness does not fix.**
+
+- **Configurations are the vendor's choice.** The current `systems.toml` sets the OpenAI system to `gpt-5.5` with high reasoning effort and up to 100 tool calls. It sets the Perplexity system to `openai/gpt-5.5` with high effort and up to 100 steps, Anthropic to `claude-opus-4-7`, Parallel to `ultra4x` and Exa to `high`. The README does not say whether the published table used exactly this file. If it did, the Perplexity–OpenAI comparison is largely a comparison of search stacks and harnesses on the same base model.
+- **Live web.** Results depend on the run date, and the table gives no dates or repeat runs. See [live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/).
+- **One grader.** A single LLM grader may treat answer formats differently. Its error is not in the numbers.
+- **Failure accounting.** The README does not say which of the two failure metrics the headline table reports.
+- **Subsets.** The HLE row is a text-only IR subset, so it is not comparable to full-HLE leaderboards.
+
+**Is a gap real?** Treating each cell as a binomial accuracy, the BrowseComp gap between Perplexity and OpenAI (0.085) has an unpaired 95% half-width of about 0.033. The HLE gap (0.002) is well inside about 0.029. Paired per-task analysis would be tighter, but it needs the per-task outputs. Neither interval includes run-to-run variance.
+
+<KeyPoints>
+- An open harness makes a vendor table auditable, not neutral: configurations, benchmark choice and grader remain the vendor's.
+- Read every comparison with: run date, per-system config, grader, failure accounting, task subset and number of runs.
+- Small gaps (e.g. 0.612 vs 0.614 on 2,158 items) are noise; large ones (0.805 vs 0.720 on 1,266) survive sampling error but not necessarily config choices.
+- For model research, prefer a fixed corpus (BrowseComp-Plus) or a frozen search API (DeepResearchGym), where the retriever is a controlled factor.
+</KeyPoints>
+
+## Limitations & open questions
+
+- **A neutral protocol.** Shared budgets, vendor-approved configs, several graders and repeated dated runs would make these tables useful evidence. In the evidence I reviewed (as of 2026-11), no such cross-vendor study existed.
+- **Decomposing provider gains.** When two providers run the same base model, the gap is search stack plus harness. A [crossed design](/learning-stack/evals/methods/retrieval-vs-reasoning/) on a fixed corpus is the closest controlled analogue.
+- **Cost-aware ranking.** The runner records cost, but the headline table ignores it. See [trajectory and cost evaluation](/learning-stack/evals/methods/trajectory-cost-eval/).
+
+## Connections
+
+- [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) is the fixed-corpus alternative to live-web comparisons.
+- [Statistics and judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/) covers paired tests and grader error.
+- [Open problems](/learning-stack/evals/open/open-problems/) has live-web variance decomposition as a project.

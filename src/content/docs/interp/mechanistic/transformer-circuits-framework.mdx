@@ -1,0 +1,120 @@
+---
+title: A Mathematical Framework for Transformer Circuits
+description: Reverse-engineers attention-only transformers of zero to two layers by treating the residual stream as a linear channel, splitting each head into a QK circuit and an OV circuit, and showing how heads compose into induction heads.
+sidebar:
+  label: Transformer circuits framework
+  order: 10
+paper:
+  kind: blog
+  authors: Nelson Elhage, Neel Nanda, Catherine Olsson, …, Chris Olah
+  year: 2021
+  links:
+    blog: https://transformer-circuits.pub/2021/framework/index.html
+  track: interp
+  tier: core
+  era: fundamental
+  tags: [mechanistic, circuits, attention, qk-ov, composition, residual-stream]
+  minutes: 60
+  rubric: {F: 2, S: 2, L: 2, T: 2, Q: 2, R: 1}
+questions:
+  - type: derive
+    q: 'For a one-layer attention-only transformer with no biases, write the logits as a sum of end-to-end paths. Identify the bigram term, the per-head terms, and the two vocab × vocab matrices that describe each head. State which part decides where a head attends and which decides what it writes.'
+    covers:
+      - 'T = Id ⊗ W_U W_E + Σ_h A^h ⊗ (W_U W_OV^h W_E), where W_OV^h = W_O^h W_V^h and A^h is the attention pattern.'
+      - 'The first term is the direct path: embedding then unembedding, which can only learn bigram statistics (next token given current token).'
+      - 'A^h = softmax(tᵀ W_Eᵀ W_QK^h W_E t) with W_QK^h = W_Q^hᵀ W_K^h. The QK circuit W_Eᵀ W_QK^h W_E scores each (query token, key token) pair: where to look.'
+      - 'The OV circuit W_U W_OV^h W_E maps an attended token to its effect on the output logits: what to write.'
+      - 'Each head is therefore a set of skip-trigrams "A … B → C": B is the current token, A an earlier token the head attends to, and C the token whose logit rises.'
+  - type: mechanism
+    q: 'The framework says a one-layer head that raises both "keep … in mind" and "keep … at bay" must also raise "keep … in bay" and "keep … at mind". Explain this "skip-trigram bug" from the factored QK/OV form, and why a second layer can fix it.'
+    covers:
+      - 'A head''s contribution factors into f₁(query token, key token) for attention and f₂(key token, output token) for the OV effect, like f(a, b, c) = f₁(a, b) f₂(a, c).'
+      - 'If "keep" is the attended token for current tokens "in" and "at", the OV circuit maps "keep" to raised logits for both "mind" and "bay", regardless of which current token triggered the attention.'
+      - 'The head cannot express the three-way interaction (current token × attended token × output), so it raises all four combinations.'
+      - 'With two layers, Q- or K-composition lets attention depend on information moved by earlier heads, and different heads can specialise on different contexts, so the model can represent conditional patterns.'
+  - type: derive
+    q: 'Show how K-composition with a previous-token head produces the induction QK term Id ⊗ A^{h−1} ⊗ W. Then explain how the authors check from the weights alone that a head is an induction head.'
+    covers:
+      - 'A layer-1 previous-token head (pattern A^{h−1}) writes, at position j, information about the token at j − 1 into the residual stream through its OV circuit.'
+      - 'A layer-2 head''s key at j reads that output, so its QK circuit gains a term comparing the destination token with the token before each source position: Id ⊗ A^{h−1} ⊗ W.'
+      - 'If W is a "same token" matching matrix, attention goes to positions whose previous token equals the current token: prefix matching.'
+      - 'Check: the head''s OV circuit should be copying (large positive eigenvalues) and the K-composition QK term should be a matching matrix (also positive eigenvalues). The induction heads sit in the positive corner on both statistics.'
+  - type: critique
+    q: 'The authors later found that their composition-strength diagram had a bug: a transposition identity was wrongly used to speed up the Frobenius norm. What did the buggy measure compute, why did it still highlight induction heads, and what does this teach about validating weight-based interpretability claims?'
+    covers:
+      - 'Intended: ‖W_QK^{h₂} W_OV^{h₁}‖_F normalised by the individual norms (for K-composition). Computed: a cyclically permuted product, which measures whether the induction head''s query reads the subspace the previous-token head wrote into.'
+      - 'That is exactly what an induction head''s previous-token K-composition needs, so the plot strongly showed it and filtered out other composition.'
+      - 'The corrected plot shows more composition: two induction heads also use a head that attends over the last several tokens.'
+      - 'Lesson: weight-based summary statistics need independent checks (ablations, activation patching, random baselines). Agreement with a prior hypothesis is not evidence the measure is correct.'
+  - type: research
+    q: 'A ColBERT-style late-interaction retriever uses a transformer encoder followed by token-level MaxSim. Propose how to use the framework''s QK/OV decomposition to find heads that implement exact-match behaviour (a query token attending to identical tokens) in a small encoder, and how you would test that they matter for retrieval.'
+    covers:
+      - 'Compute each head''s QK circuit restricted to the vocabulary (W_Eᵀ W_QK W_E, ignoring position) and look for strong diagonals, the "same-token" matching signature; summarise with positive eigenvalues as in the paper.'
+      - 'Compute OV circuits into the final embedding space (replace W_U with the projection used by MaxSim) to see whether heads copy token identity forward.'
+      - 'Caveat: real encoders have MLPs, layer norm and biases, so the clean decomposition is approximate; verify with activations.'
+      - 'Test causally: ablate candidate heads (mean or resample ablation) and measure retrieval quality on queries where exact match matters, against random-head ablations of the same size.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** This Anthropic report starts with the simplest transformers: attention-only, no MLPs, zero to two layers. It shows you can understand them from the weights. The residual stream is a sum of what every component writes. Each attention head splits into a QK circuit, which decides where to look, and an OV circuit, which decides what to write. One-layer models are mostly bigrams plus "skip-trigrams". Two-layer models compose heads, and the key example is the *induction head*, which does in-context copying.
+
+**Why it matters now.** Almost every later mechanistic result uses this vocabulary: residual stream, QK/OV circuits, composition, virtual heads, path expansion. That includes induction heads, the IOI circuit and attribution graphs. If you want to ask how a reranker matches query and document tokens, or how an LLM copies spans from a retrieved passage, the QK/OV split is the first tool to reach for.
+
+## Key idea
+
+The model is linear in the residual stream except for the attention softmax. Each head reads with $W_V$ and writes with $W_O$, so only $W_{OV} = W_O W_V$ matters for content. Likewise only $W_{QK} = W_Q^{\top} W_K$ matters for attention scores. For a one-layer attention-only model with tokens $t$:
+
+$$
+T = \mathrm{Id}\otimes W_U W_E \;+\; \sum_h A^h \otimes \big(W_U W_{OV}^h W_E\big),\qquad
+A^h = \mathrm{softmax}\big(t^{\top} W_E^{\top} W_{QK}^h W_E\, t\big).
+$$
+
+:::note[Worked example: reading the tensor products]
+Take a two-token vocabulary (A, B) and the two-position sequence "A B". Think of the input as a table with a **sequence axis** (positions 1, 2) and a **vocabulary/residual axis** (which token, or which residual direction). In $A^h \otimes W$, the left factor acts only on the sequence axis and the right factor only on the vocabulary axis.
+
+- **QK (where to look).** $W_E^{\top} W_{QK}^h W_E$ is a 2 × 2 table of scores, destination token by source token. Suppose score(B → A) = 1.0 and score(B → B) = 0.15. At destination position 2 (token B), the causal softmax over sources 1 and 2 gives $A^h_{2,1} = e^{1.0}/(e^{1.0}+e^{0.15}) \approx 0.70$ and $A^h_{2,2} \approx 0.30$.
+- **OV (what to write).** $W_U W_{OV}^h W_E$ is another 2 × 2 table, output logit by source token. A copying head has, say, 2 on the diagonal and 0 elsewhere: attending to A writes +2 to the A logit.
+- **Combine.** $(A^h \otimes W)$ at position 2 gives $0.70 \cdot (2, 0) + 0.30 \cdot (0, 2) = (1.4,\ 0.6)$ for the (A, B) logits. The attention pattern mixes positions; the OV table maps each source token to logits independently. That separation is exactly why QK and OV can be studied as separate circuits.
+- **Direct path.** $\mathrm{Id} \otimes W_U W_E$ leaves positions unmixed and adds each position's own bigram logits.
+
+Three-factor terms such as the induction term $\mathrm{Id} \otimes A^{h_{-1}} \otimes W$ below read the same way, with one extra factor for the earlier previous-token head's attention pattern.
+:::
+
+With two layers, heads can read what earlier heads wrote. In **Q-composition** and **K-composition** the query or key reads an earlier head's output, which changes the attention pattern. In **V-composition** the value reads it, which creates "virtual heads" $(A^{h_2}A^{h_1})\otimes(W_{OV}^{h_2}W_{OV}^{h_1})$.
+
+<Diagram name="transformer-circuits-framework" caption="Original sketch. Every head reads from and adds to the residual stream. Each head is two separate vocabulary-by-vocabulary circuits. Later heads can compose with earlier ones." />
+
+<KeyPoints>
+- **Residual stream as a channel.** Components communicate only by adding to and reading from a shared stream. The stream is high-dimensional but heavily used, which hints that some components "clean up" or manage it.
+- **One layer = bigrams + skip-trigrams.** The direct path learns bigram statistics. Each head adds skip-trigrams "A … B → C". Many heads copy: by an eigenvalue summary of the OV circuits, 10 of 12 heads in the studied model are copying.
+- **Factored form has bugs.** Because QK and OV are separate, a head that predicts "keep … in mind" and "keep … at bay" also boosts "keep … in bay" and "keep … at mind".
+- **Two layers = composition.** Most heads in the two-layer model do no substantial composition. The interesting ones use K-composition with a previous-token head to form induction heads. Virtual heads from V-composition play little role in these small models.
+- **Induction heads are visible in the weights.** The minimal mechanism adds a term $\mathrm{Id}\otimes A^{h_{-1}}\otimes W$ to the QK circuit. Induction heads have both a copying OV circuit and a same-token-matching QK term, measured by positive eigenvalues.
+</KeyPoints>
+
+## Key results
+
+This is a theory-and-case-study report, so results are qualitative.
+
+- **Zero layers:** the model is $W_U W_E$, an approximation of bigram statistics.
+- **One layer:** expanded QK and OV tables show skip-trigrams for common phrases. Examples include "keep … [in → mind / at → bay / under → wraps]", copying heads, and heads for words split into two tokens. 10 of 12 heads have strongly positive OV eigenvalues.
+- **Two layers:** composition scores, measured as Frobenius norms of $W_{QK}^{h_2}$ or $W_{OV}^{h_2}$ times $W_{OV}^{h_1}$ normalised by their norms, show K-composition between a previous-token head and induction heads. Interactive patterns on the opening of *Harry Potter* show the off-diagonal "induction stripes".
+- **Correction:** a later note reports a bug in the composition diagram. The corrected plot confirms the previous-token K-composition and adds composition with a head that attends over several recent tokens.
+
+## Limitations & open questions
+
+- **Attention-only toy models.** No MLPs, no layer norm, no biases. Real models put much of their computation in MLPs, which this framework does not cover.
+- **Weight-based statistics can mislead.** Eigenvalue summaries are heuristic, and the composition bug shows how a plausible statistic can be wrong.
+- **Scaling.** Expanding vocab × vocab circuits is feasible for small models. Larger models need tools for superposition and features.
+- **Virtual heads and longer paths** were not important here, and it is open how much they matter in deep models.
+
+## Connections
+
+- [In-context Learning and Induction Heads](/learning-stack/interp/mechanistic/induction-heads/): the follow-up that links induction heads to in-context learning across 34 models.
+- [Interpretability in the Wild (IOI)](/learning-stack/interp/mechanistic/ioi-circuit/): a circuit in GPT-2 small built from the same pieces, including induction and name-mover heads.
+- [Circuit Tracing](/learning-stack/interp/mechanistic/circuit-tracing/): attribution graphs that, unlike this framework, freeze attention and focus on MLP features.
+- [Toy Models of Superposition](/learning-stack/interp/features/toy-models-superposition/): why neurons and residual dimensions are hard to read directly.
+- [Zoom In: An Introduction to Circuits](/learning-stack/interp/mechanistic/zoom-in/): the vision-model origin of the circuits agenda.
+- [ColBERT](/learning-stack/ir/late-sparse/colbert/): token-level interaction that invites QK-style analysis.

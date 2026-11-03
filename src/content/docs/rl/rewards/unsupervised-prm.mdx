@@ -1,0 +1,81 @@
+---
+title: 'Unsupervised Process Reward Models'
+description: Train a process reward model with no step labels and no final-answer checks, by using an LLM's own probabilities for "+"/"−" step labels to score where the first error is, then distilling that score into a PRM with RL.
+sidebar:
+  label: Unsupervised PRMs (uPRM)
+  order: 70
+paper:
+  kind: paper
+  authors: Artyom Gadetsky, Maxim Kodryan, Siba Smarak Panigrahi, …, Maria Brbic
+  year: 2026
+  arxiv: '2605.10158'
+  links:
+    paper: https://arxiv.org/abs/2605.10158
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [process-reward-models, unsupervised, llm-as-judge, reward-hacking, test-time-scaling]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 1, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'A trajectory has T = 3 steps. Given that earlier steps are labelled "+", the LLM''s renormalised probability of "+" after steps 1, 2 and 3 is 0.9, 0.6 and 0.3. Using uPRM''s score for "the first error is at step j" (j = 4 meaning no error), compute the score for all four candidates and find the most plausible first-error position. What does the closeness of the top two say about the training signal?'
+    covers:
+      - 'S(j) = 1[j ≤ T]·log p⁻_j + Σ_(t<j) log p⁺_t. S(1) = log 0.1 ≈ −2.30. S(2) = log 0.9 + log 0.4 ≈ −0.11 − 0.92 = −1.02.'
+      - 'S(3) = log 0.9 + log 0.6 + log 0.7 ≈ −0.11 − 0.51 − 0.36 = −0.97. S(4) = log 0.9 + log 0.6 + log 0.3 ≈ −0.11 − 0.51 − 1.20 = −1.82.'
+      - 'The argmax is j = 3, but j = 2 is within 0.05 nats. The frozen LLM is unsure whether step 2 or step 3 is the first mistake, so one trajectory gives a weak, noisy signal.'
+      - 'This is why uPRM scores N trajectories jointly (earlier ones act as in-context examples) and trains a PRM distribution p_θ(j | τ) with an entropy bonus instead of taking the hard argmax.'
+  - type: mechanism
+    q: 'uPRM scores a batch of trajectories in one concatenated context, so earlier trajectories and their candidate labels act as in-context examples for later ones. Explain why this helps, the degenerate solution it creates, and the two safeguards the paper uses against it.'
+    covers:
+      - 'Benefit: LLM judges are more reliable when they compare several cases together. Seeing other trajectories with labels gives the model a reference for what an error looks like in this problem family.'
+      - 'Failure: in-context copying makes configurations where every trajectory gets the same label (all j = 1, or all j = T + 1) score spuriously high, whatever the real error positions are.'
+      - 'Safeguard 1: a score correction −max(0, S_corner − B) with B = 0.75·S_max, which only applies when more than 75% of a batch collapses to the corner labels.'
+      - 'Safeguard 2: an entropy bonus γ·H(p_θ). With γ = 1 the PRM distribution collapses to near-deterministic predictions by about step 400, while γ = 3 keeps it from collapsing.'
+      - 'Joint scoring is only used to create the training signal. At inference the PRM scores each trajectory on its own.'
+  - type: critique
+    q: 'In RL with PRM-only rewards, a PRM trained by SFT on PRM800K step labels (sPRM) was hacked within 50 iterations on Qwen2.5-Math-7B, while uPRM, the same architecture trained without labels on the same trajectories, finished training with no sign of hacking. Their best-of-8 accuracy is almost the same (60.1 vs 60.0). Critique what this result shows and what it does not.'
+    covers:
+      - 'It supports the paper''s conclusion that a reward model''s static accuracy is an incomplete proxy for its usefulness as an RL reward. Robustness to the policy''s search matters separately.'
+      - 'The hacking modes differ: on Qwen2.5-7B base, sPRM rewarded empty or near-empty outputs ("\n\n") after about 30 iterations, while uPRM was eventually hacked around iteration 100 by a sensible single step followed by stopping.'
+      - 'The paper offers two possible causes without separating them: unsupervised training avoids overfitting to labelling patterns, or RL-style training of the PRM (vs SFT) has a different implicit bias.'
+      - 'Limits: one PRM training set (PRM800K), one PRM backbone (Qwen2.5-14B-Instruct), RL in one framework (PURE), and few seeds. uPRM was still hacked on the Qwen2.5-7B base policy, so "no hacking" is not general.'
+      - 'A useful test: train the PRM with the same RL objective but on supervised labels. That separates "unsupervised" from "RL-trained".'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Process reward models usually need step labels (PRM800K) or answer checks to build them (Math-Shepherd-style rollouts). uPRM needs neither. It asks a capable LLM how plausible each candidate "first error at step $j$" labelling is, using next-token probabilities for "+" and "−" labels. It scores many trajectories jointly in context and trains a PRM to put probability on high-scoring positions. On ProcessBench it beats the same LLM used as a judge by 8.5–13.3 F1. As an RL reward it was harder to hack than a supervised PRM trained on the same trajectories.
+
+## Key idea
+
+For a trajectory $\tau = (x, y_1, \dots, y_T)$ and a candidate first-error position $j \in \{1, \dots, T+1\}$, insert "+" after steps $1..j-1$ and "−" after step $j$ ($j = T+1$ means all "+"). Read off the LLM's renormalised label probabilities and score:
+
+$$
+\mathcal S(j) = \mathbb 1[j \le T]\,\log p^-_j + \sum_{t<j} \log p^+_t .
+$$
+
+This has the same shape as the supervised PRM log-likelihood, but the LLM's own label beliefs replace human labels. The paper then:
+
+- **Scores jointly.** It concatenates $N$ labelled trajectories and averages the scores, so earlier trajectories act as in-context examples.
+- **Trains the PRM.** The PRM is a LoRA adapter on the same LLM, with a trainable [*] token after each step and a 2-layer MLP head giving correct/incorrect logits. It defines a distribution $p_\theta(j\mid\tau)$ over first-error positions. Training maximises $\mathbb E[\mathcal S(j_{1:N})] + \tfrac{\gamma}{N}\sum_n \mathbb H(p_\theta(\cdot\mid\tau_n))$ with a policy-gradient style estimator, plus a correction against all-same-label collapse.
+
+The base model is Qwen2.5-14B-Instruct, trained on PRM800K trajectories with the labels removed. Training takes about 5.5 h on 8 H200 GPUs, against about 4.25 h for the SFT version.
+
+<KeyPoints>
+- **No labels and no verifier.** The training signal is the LLM's own probability that a step is wrong, made more reliable by joint in-context scoring.
+- **Better than prompting the same LLM as a judge.** The trained PRM clearly beats direct LLM-as-judge on ProcessBench and is competitive with supervised PRMs for best-of-N.
+- **More robust as an RL reward.** It resisted hacking where its supervised twin collapsed, which is evidence that static RM accuracy does not predict RL usefulness.
+- **Collapse is the main training risk.** In-context copying invites all-same-label solutions, and an entropy bonus plus a score correction are needed.
+</KeyPoints>
+
+## Key results
+
+On ProcessBench F1, LLM-as-judge → uPRM gives 49.8 → 58.3 on GSM8K, 42.8 → 52.6 on MATH, 29.4 → 42.7 on OlympiadBench and 26.6 → 39.8 on Omni-MATH. For best-of-8 with Qwen2.5-Math-7B, uPRM averages 60.1, against 60.0 for the supervised twin (sPRM) and 60.0–60.8 for other supervised PRMs (pass@8 is 69.1). For PRM-guided search (DVTS), uPRM beats majority voting by +6.9 (Llama-3.2-1B) and +4.4 (Qwen-1.5B), but the advantage shrinks for larger policies. For RL with PRM-only rewards (PURE, RLOO, MATH levels 3–5), Qwen2.5-Math-7B with uPRM reaches 82.9 / 37.9 / 42.1 on MATH500 / Minerva / OlympiadBench, against 80.1 / 35.9 / 41.8 with a verifiable reward. Qwen2.5-Math-1.5B gains about 4 points on average over its verifiable-reward run. sPRM collapsed in fewer than 50 iterations (Math-7B) or after several hundred (1.5B). Limitation: the method needs a capable LLM with a long context to score batches jointly.
+
+## Connections
+- **What uPRM removes the labels from:** [Let's Verify Step by Step](/learning-stack/rl/rewards/lets-verify-step-by-step/) (PRM800K) and [outcome vs process supervision](/learning-stack/rl/rewards/outcome-vs-process/).
+- **Judges as label sources:** the same move as using [UMBRELA](/learning-stack/evals/methods/umbrela/) LLM relevance labels instead of human qrels. Here the LLM's labels are a training signal, and the result is validated against human-labelled ProcessBench, as UMBRELA is validated against TREC qrels.
+- **Self-training:** [STaR](/learning-stack/rl/reasoning/star/) and [self-rewarding LMs](/learning-stack/rl/rewards/self-rewarding/) also let a model supervise itself.
+- **Hacking:** [verifier robustness](/learning-stack/rl/reward-hacking/verifier-robustness/) (static accuracy vs robustness), [length correlations](/learning-stack/rl/reward-hacking/length-correlations/), [reward hacking hub](/learning-stack/rl/reward-hacking/).
+- **Accuracy is not utility:** [RewardBench](/learning-stack/rl/rewards/rewardbench/).

@@ -1,0 +1,72 @@
+---
+title: 'Fantastic (small) Retrievers and How to Train Them: mxbai-edge-colbert-v0 Tech Report'
+description: A full recipe for 17M- and 32M-parameter ColBERT models on Ettin (ModernBERT-style) backbones, with NanoBEIR ablations on optimiser, distillation, projection size and casing. The 17M model beats ColBERTv2 with 48-dimensional token vectors.
+sidebar:
+  label: mxbai-edge-colbert-v0
+  order: 22
+paper:
+  kind: paper
+  authors: Rikiya Takehi, Benjamin Clavié, Sean Lee, Aamir Shakir
+  year: 2025
+  arxiv: '2510.14880'
+  links:
+    paper: https://arxiv.org/abs/2510.14880
+    site: https://huggingface.co/mixedbread-ai/mxbai-edge-colbert-v0-17m
+  track: interp
+  tier: extended
+  era: frontier
+  tags: [colbert, late-interaction, small-models, distillation, modernbert, ettin, pinned]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 1, T: 2, Q: 2, R: 1 }
+questions:
+  - type: mechanism
+    q: 'Describe the training pipeline, from an Ettin checkpoint to the released ColBERT. Why is a dense embedding model trained first, and what does each stage add?'
+    covers:
+      - 'Prior work found ColBERT trains better from a warmed-up dense embedding model than from scratch or from an older ColBERT.'
+      - 'Stage 1: large-batch contrastive pre-training (GradCache, about 197M rows, one dataset at a time); ModernBERT-style backbones needed a higher learning rate.'
+      - 'Stage 2: supervised fine-tuning with mined hard negatives (Qwen3-Embedding-8B, threshold 0.95, mixed with 35% BM25 and 30% random negatives) and the AnglE loss.'
+      - 'Stage 3: Stella-style embedding distillation with a plain L2 loss to StellaV5 1.5B (1024-d), through a 2-layer SiLU projection.'
+      - 'Stage 4: ColBERT training on MS MARCO only, with 16-way tuples (1 positive, 15 negatives), batch 128 and KL-divergence on normalised teacher scores, in PyLate.'
+  - type: critique
+    q: 'The older BGE-Gemma2 reranker was a better distillation teacher than Qwen3-Reranker. What explanation do the authors give, and what does it imply for choosing a teacher in score distillation?'
+    covers:
+      - 'Qwen3-Reranker scores were extremely skewed: positives almost all in the range 0.99 to 1, negatives in 0 to 0.01.'
+      - 'KL distillation learns from the relative score distribution over the 16-way tuple; saturated scores carry almost no ranking signal among negatives.'
+      - 'Min-max normalisation and both large and small temperatures did not fix it, which points at the scores themselves, possibly reranker overfitting.'
+      - 'Pick teachers by how calibrated and graded their scores are on the training data, not only by their leaderboard accuracy.'
+  - type: connect
+    q: 'Lowercasing helped the 17M model but not the 32M one, and the projection dimension can drop to 48 with little loss. What would you probe in the model to explain these two results?'
+    covers:
+      - 'Hypothesis from the paper: limited capacity in the 17M model benefits from the simpler, case-folded input space.'
+      - 'Probe: compare token-vector similarity of cased variants and how much projection capacity is spent separating them.'
+      - 'For dimension: NanoBEIR barely drops down to 48 but degrades at 32 and below, so check the effective rank of the projected token vectors.'
+      - 'Connects to SAE or probing studies of retrievers: which features survive aggressive compression.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+:::tip[Pinned]
+This is pinned from your list (Rikiya Takehi's work, done at Mixedbread). It belongs to the reading path around [Sparks of Weight-Space Programming](/learning-stack/interp/weights/weight-space-programming/). It is pinned related work by Takehi, useful here as an IR comparison, not a mechanistic-interpretability result.
+:::
+
+**TL;DR.** The answerai-colbert-small model was the most-downloaded ColBERT, despite its old MiniLM backbone. mxbai-edge-colbert-v0 replaces it with modern 17M and 32M models on **Ettin** encoders, which reproduce ModernBERT across sizes. The 17M model **outperforms ColBERTv2 with 48-dimensional token vectors** (vs the usual 128), handles long context, and is fast enough for on-device or CPU reranking.
+
+## Key idea
+
+Treat the small ColBERT as a research testbed and document every training decision. The pipeline builds a strong *dense* model first (contrastive pre-training, then hard-negative fine-tuning, then Stella-style L2 distillation). Only then does it run ColBERT training with ablations evaluated on NanoBEIR subsets: MS MARCO in-domain, plus SciFact, FiQA, NQ and NFCorpus out of domain.
+
+<KeyPoints>
+- **Optimiser:** Muon is a strong choice for ColBERT training, even at the small batch sizes typical for late interaction.
+- **Distillation helps ColBERT:** starting from the Stella-distilled backbone beats starting from the fine-tuned one, even with the distillation projection head discarded.
+- **Projection:** NanoBEIR NDCG@10 barely drops down to 48 dimensions but degrades at 32 and below. A 2-layer FFN projection with a residual connection beat the linear one in every seed (by at least 1 NDCG@10).
+- **Casing:** lowercasing clearly helps the 17M model and makes no consistent difference at 32M.
+</KeyPoints>
+
+**Results.** On the BEIR subset average, the 32M model scores 0.521 and the 17M model 0.490, vs ColBERTv2's 0.488. The older answerai-colbert-small-v1 is still ahead on short-context BEIR at 0.534. On long-context tasks the models are beaten only by the larger GTE-ModernColBERT. The 17M model beats the best sub-1B single-vector LongEmbed model by almost 20 NDCG@10 points. The models were trained on documents truncated to 220 tokens, yet they handle 32k-token inputs and gain from them. On the paper's NanoBEIR efficiency table, the 17M model runs in 51 s on GPU and 487 s on CPU, vs ColBERTv2's 81 s and 1540 s.
+
+## Connections
+
+- [ColBERT projection variants](/learning-stack/interp/weights/colbert-projection-variants/) is the companion study behind the 2-layer projection head.
+- [SPARSEUP](/learning-stack/ir/late-sparse/sparseup/) is another late-interaction design point on this site.
+- [Dense retrieval SAEs](/learning-stack/interp/ir/dense-retrieval-saes/) is a way to see which features small retrievers keep.
+- [Sparks of Weight-Space Programming](/learning-stack/interp/weights/weight-space-programming/) is the anchor for Takehi's pinned works.

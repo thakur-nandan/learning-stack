@@ -1,0 +1,120 @@
+---
+title: 'Retrieval vs reasoning: a crossed retriever × agent design'
+description: How to tell whether a deep-research agent failed because it never found the evidence or because it could not use it. Cross retrievers with agents on a fixed corpus, and add no-search, oracle-evidence and failed-retrieval controls.
+sidebar:
+  label: Retrieval vs reasoning (design)
+  order: 30
+questions:
+  - type: derive
+    q: 'On BrowseComp-Plus, gpt-4.1 scores 14.58% with BM25, 35.42% with Qwen3-Embedding-8B and 93.49% when given all labelled evidence; Qwen3-32B scores 3.49%, 10.36% and 83.25% under the same three conditions. For each model, compute the fraction of the BM25-to-oracle gap that the better retriever closes, and explain what this says about where each model is bottlenecked.'
+    covers:
+      - 'gpt-4.1: gap 93.49 − 14.58 = 78.91 points; the dense retriever closes 20.84 of it, about 26%.'
+      - 'Qwen3-32B: gap 83.25 − 3.49 = 79.76 points; the dense retriever closes 6.87 of it, about 9%.'
+      - 'The between-model gap is 10.24 points with oracle evidence but 25.06 points with the dense retriever, so most of the Qwen3-32B deficit is not in reading evidence.'
+      - 'Qwen3-32B averages fewer than one search call per question (0.91–0.94 across retrievers), so a better retriever is rarely called; the bottleneck is search behaviour, which the paper describes as interleaved reasoning with the search tool.'
+  - type: design
+    q: 'Design a crossed retriever × agent experiment on a fixed corpus that separates retrieval quality from reasoning quality. Specify the factors, the per-cell metrics, the three controls (no search, oracle evidence, failed retrieval), and the statistical model you would fit to the per-question outcomes.'
+    covers:
+      - 'Factors: at least three retrievers spanning lexical, dense and reasoning-oriented (e.g. BM25, a dense embedder, ReasonIR) crossed with at least three agents of different search propensity; same prompt, same k, same document truncation, same judge.'
+      - 'Per cell: answer accuracy, session-level evidence recall, gold-document recall, number of search calls, calibration error, tokens and cost.'
+      - 'No search: the agent answers without tools, giving the parametric or contamination floor. Oracle: all labelled evidence in context, giving a reading ceiling under that context budget. Failed retrieval: gold and evidence documents removed (or only hard negatives returned), testing abstention and memorisation.'
+      - 'Analysis: mixed-effects logistic regression with retriever, agent and retriever × agent as fixed effects and question as a random effect; or paired bootstrap over questions for each contrast.'
+      - 'Report the interaction explicitly, since "better retriever helps" can hold on average while being near zero for agents that rarely search.'
+  - type: critique
+    q: 'A paper says: "With oracle evidence our agent reaches 93%, so the remaining 7% is the reasoning ceiling, and everything below 93% is a retrieval failure." Give at least three reasons why this decomposition is too simple.'
+    covers:
+      - 'The oracle condition changes the input as well as the retrieval: all evidence arrives at once, in a fixed order, without the agent having to plan queries; agentic runs may truncate documents (BrowseComp-Plus uses the first 512 tokens per hit).'
+      - 'Context limits interact with the oracle: 50 of Qwen3-32B''s oracle errors (6% of questions) came from evidence exceeding the context window, which is neither retrieval nor reasoning in the usual sense.'
+      - 'Agents that retrieve the evidence can still fail to use it, and agents can answer correctly without retrieving it (parametric memory), so failures are not partitioned by session recall.'
+      - 'Search policy (when to search, when to stop) is itself reasoning; a better retriever can reduce search calls, so the two factors are not independent.'
+      - 'The oracle remainder can include label errors; BrowseComp-Plus had annotators review the 6.51% of gpt-4.1 oracle failures.'
+  - type: research
+    q: 'Propose a falsifiable hypothesis about the retriever × agent interaction on fixed-corpus deep-research benchmarks, and describe the smallest experiment that could reject it.'
+    covers:
+      - 'Example hypothesis: the accuracy gain from a better retriever is proportional to the number of search calls the agent issues, so it vanishes for agents with fewer than one call per question.'
+      - 'Prediction from BrowseComp-Plus: gains of +20.84 (gpt-4.1), +14.22 (gpt-5), +14.21 (o3) and +6.87 (Qwen3-32B) points for BM25 → Qwen3-Embedding-8B; a call-count model must explain why gpt-4.1 gains most with fewer calls than o3 or gpt-5.'
+      - 'Minimal test: hold the agent fixed and force a fixed number of search calls (1, 3, 10, 25) for two retrievers; the hypothesis is rejected if the gain does not grow with calls.'
+      - 'Control for recall saturation: strong agents may already find most evidence with BM25 (gpt-5 recall 61.70%), leaving less headroom for the retriever.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** A single accuracy number on a deep-research benchmark mixes two capabilities: finding the evidence and reasoning over it. To separate them, run every retriever with every agent on a fixed corpus, and add three controls: no search, oracle evidence, and failed retrieval. BrowseComp-Plus (2508.06600) supplies most of the needed pieces: a fixed corpus, human-verified evidence documents, several retrievers × several LLMs, and an oracle condition. Its numbers already show strong interactions between the two factors.
+
+**Why it matters now.** Live-web leaderboards compare whole systems on a given date. They cannot say whether a better search API or a better model caused a gain (see [live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/)). Training work faces the same problem: RL for search agents changes the search policy and the reasoning together.
+
+## Key idea
+
+The design is a factorial experiment in the Cranfield tradition. The fixed collection and relevance labels make the retriever a controlled factor rather than an unknown API.
+
+| Condition | What the agent gets | What it measures |
+|---|---|---|
+| Retriever $r$ × agent $a$ | Search tool over the fixed corpus using $r$ | End-to-end accuracy, session evidence recall, calls, cost |
+| No search | No tools | Parametric knowledge and contamination floor |
+| Oracle evidence | All labelled evidence documents in the prompt | Reading and reasoning given the evidence, under that context budget |
+| Failed retrieval | Corpus with gold/evidence docs removed, or hard negatives only | Abstention and calibration when evidence is absent; memorisation if accuracy stays high |
+| Fixed list (AG-style) | Same ranked list for every agent | Generation quality with retrieval held constant |
+
+The last row is the TREC [AG task](/learning-stack/evals/methods/trec-rag/). In 2024, RAG submissions did not generally outperform AG submissions that used the shared baseline list (2411.09607).
+
+**Analysis, starting from a 2×2.** Take two retrievers and two agents from the BrowseComp-Plus table below (accuracy, %):
+
+| Agent | BM25 | Qwen3-Emb-8B | Retriever gain |
+|---|---|---|---|
+| gpt-4.1 | 14.58 | 35.42 | +20.84 |
+| Qwen3-32B | 3.49 | 10.36 | +6.87 |
+| Agent gap | 11.09 | 25.06 | |
+
+The difference-in-differences is 20.84 − 6.87 = 13.97 points: the better retriever helps gpt-4.1 about 14 points more than it helps Qwen3-32B. That is the retriever × agent interaction. Because every cell answers the same 830 questions, some questions are simply easier than others for every system. A per-question term absorbs that shared difficulty, so the comparisons are made within questions, as in a paired test.
+
+*Optional formalisation.* Let $y_{qra} \in \{0,1\}$ be correctness for question $q$, retriever $r$ and agent $a$. A mixed-effects logistic model is
+
+$$
+\operatorname{logit} P(y_{qra}=1) = \mu + \alpha_r + \beta_a + (\alpha\beta)_{ra} + u_q, \qquad u_q \sim \mathcal{N}(0,\sigma_q^2).
+$$
+
+Here $\alpha_r$ is the retriever effect, $\beta_a$ the agent effect, $(\alpha\beta)_{ra}$ the interaction (the 2×2's difference-in-differences, on the logit scale), and the random effect $u_q$ is the per-question difficulty. All conditions share the same questions, so comparisons should be paired. See [statistics and judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/).
+
+A simpler summary is the share of the gap that a retriever closes:
+
+$$
+\text{gap closed}(r) = \frac{\text{Acc}(r) - \text{Acc}(\text{BM25})}{\text{Acc}(\text{oracle}) - \text{Acc}(\text{BM25})}.
+$$
+
+## Evidence from BrowseComp-Plus
+
+[BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) has 830 queries over a 100,195-document corpus. On average each query has 6.1 evidence documents, 2.9 gold documents and 76.28 hard negatives. The main runs use top-$k = 5$ hits, each truncated to 512 tokens. All numbers below are from Table 1 and §4.8.1.
+
+| LLM | BM25 acc. | Qwen3-Emb-8B acc. | Gain | Oracle acc. | Calls (BM25 → Qwen3-8B) |
+|---|---|---|---|---|---|
+| gpt-4.1 | 14.58% | 35.42% | +20.84 | 93.49% | 10.35 → 8.67 |
+| o3 | 49.28% | 63.49% | +14.21 | — | 25.93 → 23.97 |
+| gpt-5 | 55.90% | 70.12% | +14.22 | — | 23.23 → 21.74 |
+| Qwen3-32B | 3.49% | 10.36% | +6.87 | 83.25% | 0.92 → 0.94 |
+
+Three lessons follow.
+
+- **The interaction is large.** The retriever gain ranges from about 7 to 21 points depending on the agent.
+- **The oracle shrinks model gaps.** gpt-4.1 vs Qwen3-32B is 25.06 points with the dense retriever but 10.24 points with oracle evidence. The paper concludes that the open model's main limitation is "interleaved reasoning with the search tool", not reading.
+- **Better retrieval also means fewer calls.** For every row above, the dense retriever needs fewer search calls than BM25 except for Qwen3-32B, which barely searches.
+
+In the text I checked, the paper reports no no-search condition. That control is what separates "found it" from "already knew it" on BrowseComp-derived questions.
+
+<KeyPoints>
+- Hold the corpus fixed, then cross retrievers with agents; report the interaction, not just the main effects.
+- The oracle is a ceiling only under its context budget: 6% of Qwen3-32B's questions failed because the evidence did not fit.
+- Add a no-search floor and a failed-retrieval condition; together they detect memorisation and over-confident answering.
+- Report search calls and cost per cell, because retrievers change the search policy as well as the evidence.
+</KeyPoints>
+
+## Limitations & open questions
+
+- **Session recall is not causal use.** An agent can retrieve evidence and ignore it, or answer from memory. Counterfactual removal (the failed-retrieval control) is the clean test.
+- **Evidence labels are incomplete.** Unlabelled documents can also support the answer, so "failed retrieval" built by removing labelled documents can leak. This is the pool-bias problem in a new setting.
+- **Fixed corpora age.** A frozen corpus fixes the retriever, but it cannot test freshness. That is the opposite trade-off from live benchmarks.
+
+## Connections
+
+- [Deep research is a retrieval problem](/learning-stack/agents/deep-research/deep-research-is-a-retrieval-problem/) makes the same argument from the agent side.
+- [This is what agentic retrieval looks like](/learning-stack/agents/deep-research/agentic-retrieval-looks-like/) analyses GPT-5's search sessions on the same corpus.
+- [Open problems](/learning-stack/evals/open/open-problems/) has P1, retrieval recall → agent success, as a project.

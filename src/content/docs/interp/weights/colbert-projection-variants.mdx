@@ -1,0 +1,74 @@
+---
+title: 'Simple Projection Variants Improve ColBERT Performance'
+description: ColBERT's single linear projection interacts badly with MaxSim's winner-takes-all gradients. Replacing it with a deeper FFN, ideally with an upscaled intermediate layer and a residual connection, adds over 2 NDCG@10 points on average.
+sidebar:
+  label: ColBERT projection variants
+  order: 23
+paper:
+  kind: paper
+  authors: Benjamin Clavié, Sean Lee, Rikiya Takehi, Aamir Shakir, Makoto P. Kato
+  year: 2025
+  arxiv: '2510.12327'
+  links:
+    paper: https://arxiv.org/abs/2510.12327
+  track: interp
+  tier: extended
+  era: frontier
+  tags: [colbert, maxsim, late-interaction, projection-head, gradient-flow, pinned]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 1, T: 2, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'Derive the gradient of the MaxSim score with respect to a query token vector and a document token vector, and explain the winner-takes-all bottleneck it creates during training.'
+    covers:
+      - 'Score = sum over query tokens i of max over document tokens j of the dot product of normalised q_i and d_j.'
+      - 'With j*(i) the argmax for query token i, the gradient with respect to q_i is d_j*(i).'
+      - 'The gradient with respect to d_j is the sum of q_i over the query tokens it wins; tokens that win for no query token get zero.'
+      - 'So each step updates only a few token pairs, and most document tokens get no learning signal from that example.'
+  - type: mechanism
+    q: 'Why might a single linear projection conflict with MaxSim training, and how are depth and residual connections supposed to help?'
+    covers:
+      - 'A linear head xW induces one fixed metric M = W W-transpose for cosine similarity, shared by every token type.'
+      - 'With a trace budget on M, it must spread weight over all semantic directions, which lowers the peak similarities MaxSim rewards.'
+      - 'Winner tokens pull M towards their directions while it must still support all others, creating a tension.'
+      - 'Depth gives token-dependent sharpening through factorisation; a residual lets the head refine backbone vectors instead of overwriting them.'
+  - type: critique
+    q: 'The paper runs five seeds and reports paired t-tests. Which claims are well supported and which are not, and how did residual connections interact with intermediate upscaling?'
+    covers:
+      - 'Every setting was trained with 5 seeds and indexed 3 times; extra seeds for FFN depth 2 and GLU depth 4 gave p below 0.05 on DL19, TREC-COVID, SciFact and FiQA.'
+      - 'NFCorpus and DL20 differences are not significant; on DL20 the linear head was originally ahead.'
+      - 'Residuals hurt variants without an upscaled intermediate layer but helped in all cases with a 2x intermediate dimension.'
+      - 'Non-linearity (GLU or activation choice) was not a significant driver; one 32M Ettin backbone and a 640k-tuple MS MARCO sample limit generality.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+:::tip[Pinned]
+This is pinned from your list (Rikiya Takehi's work, with Mixedbread). It belongs to the reading path around [Sparks of Weight-Space Programming](/learning-stack/interp/weights/weight-space-programming/). It is a small, careful study of how one architectural component shapes what a retriever learns.
+:::
+
+**TL;DR.** Every ColBERT-style model ends with $h(x) = xW$, a single linear map from backbone dimension $d$ to $k$ (usually 128), followed by L2 normalisation. The paper argues that this head and MaxSim's sparse gradients work against each other. Swapping in small FFN blocks works as a drop-in upgrade: the best variants gain **over 2 NDCG@10 points** on average across DL19/20 and four BEIR sets.
+
+## Key idea
+
+MaxSim keeps only the best-matching document token for each query token:
+
+$$\text{MaxSim}(q,d) = \sum_i \max_j \hat q_i^\top \hat d_j, \qquad \frac{\partial\,\text{score}}{\partial \hat d_j} = \sum_{i:\,j^*(i)=j} \hat q_i .$$
+
+Only "winning" pairs get gradient. A linear head gives one global metric $M = WW^\top$. Under a fixed trace, $M$ must keep some weight on every direction and cannot sharpen per token. Deeper heads factorise the map and can sharpen. Residual connections let them refine backbone vectors instead of replacing them.
+
+<KeyPoints>
+- **Search space:** projection depth, FFN vs GLU, residual on or off, activation (identity, ReLU, GELU, SiLU) and intermediate scale (1x or 2x). Built as an extension of PyLate.
+- **Setup:** an Ettin-32M backbone, 640k 16-way MS MARCO tuples scored by bge-reranker-m3, KL distillation, 5 seeds × 3 indexing runs, and PLAID indexing with 4-bit vectors.
+- **What matters:** an upscaled intermediate layer and residual connections. Non-linearity is not a significant driver.
+- **Interaction:** residuals *hurt* without upscaling (except for a negligible effect in the simplest depth-2 FFN) and *help* in every case with 2x upscaling.
+</KeyPoints>
+
+**Results.** Many variants beat the linear head, and even several suboptimal ones still do. In paired t-tests over extra seeds, FFN depth 2 and GLU depth 4 are significant (p < 0.05) on DL19, TREC-COVID, SciFact and FiQA, but not on NFCorpus or DL20. The best design, a 2-layer FFN with upscaling and a residual connection, was adopted in [mxbai-edge-colbert-v0](/learning-stack/interp/weights/mxbai-edge-colbert/).
+
+## Connections
+
+- [mxbai-edge-colbert-v0](/learning-stack/interp/weights/mxbai-edge-colbert/) confirmed the gain from the 2-layer projection in a production model.
+- [Activation patching](/learning-stack/interp/causal/activation-patching/) could test the sharpening story directly by patching projected token vectors and watching which MaxSim winners change.
+- [SPARSEUP](/learning-stack/ir/late-sparse/sparseup/) is another redesign of the late-interaction output layer.
+- [Sparks of Weight-Space Programming](/learning-stack/interp/weights/weight-space-programming/) is the anchor for Takehi's pinned works.

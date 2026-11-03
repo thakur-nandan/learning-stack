@@ -1,0 +1,113 @@
+---
+title: 'ResearchRubrics: A Benchmark of Prompts and Rubrics For Evaluating Deep Research Agents'
+description: Expert-written, weighted rubrics as an evaluation method for long research reports — the scoring rule, binary vs ternary grading, judge agreement with humans, and what rubric design does to reliability.
+sidebar:
+  label: Rubric evaluation (ResearchRubrics)
+  order: 14
+paper:
+  kind: paper
+  authors: Manasi Sharma, Chen Bo Calvin Zhang, Chaithanya Bandi, …, Bing Liu
+  year: 2025
+  arxiv: '2511.07685'
+  links:
+    paper: https://arxiv.org/abs/2511.07685
+  track: evals
+  tier: core
+  era: frontier
+  tags: [rubrics, deep-research, llm-judge, partial-credit, macro-f1, length-bias]
+  minutes: 40
+  rubric: { F: 2, S: 2, L: 2, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A prompt has four criteria with weights +5 (mandatory), +3, +2 and −4 (a mandatory negative criterion, for example a fabricated statistic). A report fully satisfies the +5 criterion, partially satisfies the +3, misses the +2, and triggers the −4 criterion. Compute the ResearchRubrics score S under ternary grading and under binary grading, and state the score range.'
+    covers:
+      - 'Denominator: the sum of positive weights, 5 + 3 + 2 = 10.'
+      - 'Ternary: (5·1 + 3·0.5 + 2·0 − 4·1)/10 = 2.5/10 = 0.25.'
+      - 'Binary collapses partial to not satisfied: (5 + 0 + 0 − 4)/10 = 0.1.'
+      - 'S is at most 1 (all positives met, no negatives triggered) and can go below 0 when negative criteria are triggered, here as low as −0.4.'
+  - type: mechanism
+    q: 'Human–judge Macro-F1 is 0.72–0.76 with binary grading but only 0.53–0.57 with ternary grading, about 20 points lower. Explain mechanically why adding a "partially satisfied" level lowers agreement so much, and why this matches the partial-support disagreement seen in TREC nugget assignment.'
+    covers:
+      - 'Macro-F1 averages per-class F1, so a rare, poorly defined middle class with low F1 pulls the macro average down even if the extreme classes agree.'
+      - 'Partial is a boundary decision: two graders who agree a criterion is "mostly" met can still split between satisfied and partial. Binary grading merges partial with not satisfied and removes that boundary.'
+      - 'In TREC 2024 nugget assignment, AutoAssign labelled 22.0% of nuggets partial support vs 6.6% for humans; partial support was the main source of disagreement.'
+      - 'Implication: use binary grading when ranking systems, and keep partial credit only with explicit, example-backed definitions.'
+  - type: ablation
+    q: 'ResearchRubrics ablates rubric wording: adding short inline examples to criteria vs having an LLM rewrite and expand the criteria. Report the direction and size of each effect on human–judge agreement, and explain why automated expansion hurts so much.'
+    covers:
+      - 'Adding examples improves alignment by 3–4 points (binary) and 2–3 points (ternary); for Gemini DR binary, 0.733 → 0.760.'
+      - 'LLM augmentation drops alignment by 15–20 points; for Gemini DR binary, 0.760 → 0.564.'
+      - 'Explanation offered: expansion introduces semantic drift and shifts emphasis, so the judge grades against a criterion the human did not write.'
+      - 'Lesson for nugget and rubric pipelines: LLM-generated or LLM-rewritten criteria need human validation; specificity beats verbosity.'
+  - type: critique
+    q: 'Rubric scores correlate with report length (r ≈ 0.24–0.28 for Gemini and OpenAI DR). The authors argue this partly reflects real information density. Give the strongest argument that the correlation is a bias, the strongest that it is legitimate, and an analysis that separates them.'
+    covers:
+      - 'Bias view: positive criteria reward mentions, and the score has no cost for extra words except triggered negative criteria, so longer reports satisfy more criteria by coverage; judges may also prefer longer outputs.'
+      - 'Legitimate view: the score is criterion-based, not holistic, so a longer report that genuinely covers more required facets deserves more credit.'
+      - 'Separating test: compare at fixed length (length-matched pairs or regression with length as a covariate), and inject padding (irrelevant text) or truncation to see whether scores move without content change.'
+      - 'Also compare criterion-level verdicts with humans as a function of length, to see whether judge errors grow with length.'
+  - type: design
+    q: 'Design a rubric-plus-nugget hybrid for evaluating deep-research reports in a TREC-style track. Specify where criteria come from, how weights and mandatory flags are set, how negative criteria and citations are handled, and how you would validate judge agreement.'
+    covers:
+      - 'Criteria: nuggets from a judged pool (facts) plus expert-written criteria for implicit needs, synthesis and communication, which nuggets miss.'
+      - 'Weights: mandatory flags for vital facts and core requirements; negative criteria for fabrication, contradiction and unsupported claims.'
+      - 'Citations: check support per sentence with graded labels (TREC support evaluation), separate from content criteria.'
+      - 'Grading: binary per criterion for ranking; optional partial with examples.'
+      - 'Validation: a stratified human-graded sample, criterion-level Macro-F1 and system-level Kendall τ, and length-controlled analyses.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** ResearchRubrics (Scale AI) evaluates deep-research agents with *expert-written, prompt-specific rubrics*: 101 prompts and 2,593 weighted criteria (about 25.7 per prompt) from more than 2,800 hours of human work. An LLM judge grades each criterion as satisfied, partially satisfied or not satisfied, and the report score is a weighted sum normalised by the positive weights. The best system reaches 67.7% compliance. Judges agree with humans much better under binary grading than ternary.
+
+**Why it matters now.** Rubrics are the deep-research generalisation of [nuggets](/learning-stack/evals/methods/autonuggetizer/): they add weights, negative criteria and non-factual requirements (implicit needs, synthesis, communication). The same structure is being used as an RL reward for research agents, so its reliability limits are also reward-design limits.
+
+## Key idea
+
+**Rubric construction.** Three experts with separate roles: one proposes the prompt and criteria, a second reviews and iterates, and a third does a final check. Each criterion belongs to one of six axes: explicit requirements, implicit requirements, synthesis, references, communication, and instruction following. Weights lie in $[-5, 5]$. A weight of $\pm 4$ or $\pm 5$ marks a mandatory criterion; $[-3, 3]$ marks an optional one. Negative criteria are phrased so that triggering them subtracts.
+
+**Score.** For prompt $P_k$ and response $\text{Res}$, with the judge's verdict $m_{r} \in \{1, 0.5, 0\}$:
+
+$$
+S_k = \frac{\sum_{r \in C} w_r\, m_r}{\sum_{r \in C,\ w_r > 0} w_r}, \qquad m_r = \mathrm{Judge}(P_k, \text{Res}, r).
+$$
+
+Binary grading maps partial to 0. The maximum is 1, and the score can be negative.
+
+**Judge validation.** GPT-5, Claude-Sonnet-4.5 and Gemini-2.5-Pro grade 303 responses that nine expert annotators also graded. Agreement is reported as criterion-level Macro-F1.
+
+<Diagram name="rubric-evaluation" caption="Original sketch. A prompt-specific rubric: weighted positive and negative criteria, each graded by an LLM judge. The score sums weight × verdict and divides by the positive weights only, so triggered negatives push it down and it can fall below zero." />
+
+<KeyPoints>
+- **Weights and negatives** make rubrics more expressive than vital/okay nuggets, and let the score penalise errors, not only reward coverage.
+- **Binary grading is the reliable default.** Macro-F1 is 0.717–0.760 with binary grading and 0.527–0.567 with ternary.
+- **Wording matters.** Inline examples add 3–4 points of agreement; LLM-rewritten criteria lose 15–20 points.
+- **Failures cluster in implicit reasoning and synthesis,** which account for 45–50% of all failures.
+- **Length correlates with score** (r ≈ 0.24–0.28 for Gemini and OpenAI DR); the authors argue this partly reflects information density.
+</KeyPoints>
+
+## Key results
+
+**Compliance (Table 5).** No system exceeds 70% rubric compliance; the per-system ternary and binary scores, alongside DRACO's results, are maintained once on [ResearchRubrics & DRACO](/learning-stack/evals/benchmarks/researchrubrics-draco/). This page focuses on how weighted compliance is computed and how the judge is validated.
+
+**Judge agreement (Table 6, Macro-F1 against humans).** Binary: 0.717–0.760; the best is Gemini-2.5-Pro grading Gemini DR (0.760). Ternary: 0.527–0.567.
+
+**Rubric design (Table 7).** For Gemini DR (binary), examples raise agreement from 0.733 to 0.760 and LLM augmentation drops it to 0.564. For OpenAI DR (ternary), augmentation drops it from 0.557 to 0.387.
+
+**Citations.** Gemini DR produces 111 citations at 81% accuracy and Perplexity 31 at 90%: a breadth–precision trade-off.
+
+## Limitations & open questions
+
+- **101 prompts** is small for system comparisons, and the rubric-writing "experts" are generalists with STEM backgrounds, not domain specialists.
+- **Agreement is criterion-level F1**, not system-ranking agreement. The τ between human-graded and judge-graded system rankings is not reported.
+- **Rubrics are static,** while the facts they check can change (see [live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/)).
+- **Rubrics as rewards.** A policy can learn to satisfy a judge's reading of each criterion rather than the expert's intent; see [noisy verifiers](/learning-stack/rl/reward-hacking/noisy-verifiers/).
+
+## Connections
+
+- **Nuggets as unweighted rubrics:** [AutoNuggetizer](/learning-stack/evals/methods/autonuggetizer/).
+- **Judge biases:** [LLM-as-a-judge](/learning-stack/evals/methods/llm-as-judge/).
+- **Other deep-research benchmarks:** [DeepResearch Bench](/learning-stack/evals/benchmarks/deepresearch-bench/) and [Mind2Web 2](/learning-stack/evals/benchmarks/mind2web-2/).
+- **Length bias:** [length correlations](/learning-stack/rl/reward-hacking/length-correlations/).
+- **Evaluation rubrics ≠ training rewards:** [Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/) uses rubrics as an RL signal, where the policy optimises against the grader; a rubric validated for evaluation is not thereby a safe reward.

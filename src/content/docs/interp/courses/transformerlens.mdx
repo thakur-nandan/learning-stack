@@ -1,0 +1,84 @@
+---
+title: 'TransformerLens: A Library for Mechanistic Interpretability of Generative Language Models'
+description: The field's standard hook library. It names every activation, caches or replaces any of them in one call, and since v4 runs on HuggingFace weights through TransformerBridge, including BERT encoders.
+sidebar:
+  label: TransformerLens
+  order: 12
+paper:
+  kind: tool
+  authors: Neel Nanda (creator); maintained by Bryce Meyer and Jonah Larson
+  year: 2022
+  links:
+    code: https://github.com/TransformerLensOrg/TransformerLens
+    site: https://transformerlensorg.github.io/TransformerLens/
+  track: interp
+  tier: extended
+  era: fundamental
+  tags: [tooling, hooks, activation-patching, transformerbridge, library]
+  minutes: 45
+  rubric: { F: 0, S: 2, L: 1, T: 2, Q: 2, R: 1 }
+questions:
+  - type: mechanism
+    q: 'Implement denoising activation patching of the residual stream at layer 5 with TransformerLens hooks. Which calls do you make, what does the hook function return, and how do you sweep positions without leaking hooks?'
+    covers:
+      - 'Run the clean prompt with run_with_cache (optionally names_filter for blocks.5.hook_resid_post) and keep that tensor.'
+      - 'Define a hook fn(resid, hook) that copies the clean value into the chosen position and returns the tensor; returning None leaves the activation unchanged.'
+      - 'Call run_with_hooks(corrupted_prompt, fwd_hooks=[(name, fn)]) and compute the metric on the logits, e.g. a normalised logit difference.'
+      - 'Hooks passed to run_with_hooks or a with model.hooks(...) block are removed automatically; ones added with add_hook must be cleared with remove_all_hook_fns.'
+      - 'Clean and corrupted prompts must tokenise to the same length so positions line up.'
+  - type: critique
+    q: 'TransformerBridge preserves raw HuggingFace numerics by default, while legacy HookedTransformer folded LayerNorm and centred weights. When does this choice change your interpretability results, and when does it not?'
+    covers:
+      - 'Output probabilities are unchanged either way: folding and centring are reparameterisations, and centring the unembedding only shifts logits by a constant per position.'
+      - 'Per-component quantities change: direct logit attribution, weight-based circuit analysis (QK/OV) and residual norms depend on centring and folded LayerNorm weights.'
+      - 'enable_compatibility_mode() reproduces the HookedTransformer defaults (LayerNorm folding, center_writing_weights, center_unembed), so old tutorial numbers can be matched.'
+      - 'Hook names are not the issue: HookedTransformer-style names such as blocks.5.hook_resid_post resolve as aliases on the bridge.'
+  - type: connect
+    q: 'TransformerLens 4.0 removed HookedEncoder. How would you now load a BERT cross-encoder for patching, and which trap does the migration guide warn about?'
+    covers:
+      - 'Use TransformerBridge.boot_transformers(name) on the BERT model; the bridge replaces HookedEncoder.'
+      - 'Run the encoder through bridge(...) or run_with_cache, not bridge.encoder_output, which is the audio frame-entry method (HuBERT/Wav2Vec2) and refuses BERT.'
+      - 'A name-only migration passes a dir() parity check but fails at runtime.'
+      - 'The legacy stack is kept on the 3.x branch for bug fixes only.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** TransformerLens was created by Neel Nanda and is maintained by Bryce Meyer and Jonah Larson. It wraps a model so that every intermediate activation sits behind a named `HookPoint`. You can then cache, edit, remove or replace any activation without touching model code. The README says it loads 15,000+ open models across 140+ architecture families. Install with `pip install transformer_lens`.
+
+## Key idea
+
+A `HookPoint` is an `nn.Identity` placed at a named position such as `blocks.5.hook_resid_post` or `blocks.0.attn.hook_q`. It passes its input through unchanged, but a registered function can read, modify or replace the tensor. Underneath it is plain PyTorch `register_forward_hook`. The library adds two things: **string names**, so you never traverse the module tree, and **scoped lifetimes**, so hooks added in `with model.hooks(...)` are removed when the block exits.
+
+```python
+from transformer_lens.model_bridge import TransformerBridge
+
+model = TransformerBridge.boot_transformers("gpt2", device="cpu")
+
+_, clean_cache = model.run_with_cache(clean_prompt)
+target = clean_cache["blocks.5.hook_resid_post"]
+
+def patch(resid, hook):
+    return target          # replace the corrupted activation with the clean one
+
+logits = model.run_with_hooks(
+    corrupted_prompt,
+    fwd_hooks=[("blocks.5.hook_resid_post", patch)],
+)
+```
+
+<KeyPoints>
+- **Three entry points:** `run_with_cache` reads everything, with `names_filter` to save memory, `incl_bwd=True` for gradients and `pos_slice`. `run_with_hooks(..., fwd_hooks=[...], bwd_hooks=[...])` intervenes. `add_hook` registers persistent hooks.
+- **Return semantics:** a hook that returns a tensor replaces the activation; one that returns `None` leaves it unchanged. Hooks fire in registration order.
+- **v4 change:** `HookedTransformer.from_pretrained` was removed in 4.0. `TransformerBridge` is now the only path, and `enable_compatibility_mode()` restores the old numerics (LayerNorm folding, `center_writing_weights`, `center_unembed`). Old hook names still resolve as aliases.
+- **Ecosystem:** `transformer_lens/patching.py` wraps patching sweeps over layers and positions. `HookedSAETransformer` moved to SAELens.
+</KeyPoints>
+
+**Why it matters.** Most mech-interp code from 2022–2025, including ARENA 1.2 and 1.4.1 and the IR studies on this site, is written against TransformerLens names. Nanda's guide recommends it for models up to about 9B and for experiments that touch many models. Watch the version: tutorials that call `HookedTransformer.from_pretrained` need the 3.x branch or a one-line switch to the bridge. For a BERT cross-encoder, use `TransformerBridge.boot_transformers` in place of the removed `HookedEncoder`.
+
+## Connections
+
+- [Activation patching](/learning-stack/interp/causal/activation-patching/) explains the method the snippet above implements.
+- [MechIR](/learning-stack/interp/ir/mechir/) extends this hook style to bi-encoders and cross-encoders.
+- [nnsight](/learning-stack/interp/courses/nnsight/) is the alternative for large or remotely hosted models.
+- [ARENA Chapter 1](/learning-stack/interp/courses/arena-transformer-interp/) teaches the library through exercises.

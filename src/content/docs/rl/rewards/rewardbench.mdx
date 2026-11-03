@@ -1,0 +1,83 @@
+---
+title: 'RewardBench: Evaluating Reward Models for Language Modeling'
+description: A benchmark of prompt–chosen–rejected trios across chat, adversarial chat, safety and reasoning that measures whether a reward model (classifier, DPO model or LLM judge) scores the verified better answer higher.
+sidebar:
+  label: RewardBench
+  order: 80
+paper:
+  kind: paper
+  authors: Nathan Lambert, Valentina Pyatkin, Jacob Morrison, …, Hannaneh Hajishirzi
+  year: 2024
+  arxiv: '2403.13787'
+  links:
+    paper: https://arxiv.org/abs/2403.13787
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [reward-modeling, benchmark, dpo, llm-as-judge, length-bias]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'A reward model scores Chat 0.90, Chat Hard 0.60, Safety 0.85 and Prior Sets 0.70. In Reasoning it gets 0.90 on code pairs and 0.50 on PRM-Math pairs, with 900 code and 450 math prompts in this toy split. Compute the Reasoning section score with RewardBench''s equal code/math weighting and with plain per-prompt weighting, then the final score under each, given that Prior Sets counts at half weight.'
+    covers:
+      - 'Equal weighting: Reasoning = (0.90 + 0.50) / 2 = 0.70. Per-prompt: (900 × 0.90 + 450 × 0.50) / 1350 = 1035 / 1350 ≈ 0.767.'
+      - 'Final = (Chat + Chat Hard + Safety + Reasoning + 0.5 × Prior) / 4.5. With 0.70: (0.90 + 0.60 + 0.85 + 0.70 + 0.35) / 4.5 = 3.40 / 4.5 ≈ 0.756.'
+      - 'With 0.767: 3.467 / 4.5 ≈ 0.770. The weighting choice alone moves the headline by about 1.5 points, about the size of many leaderboard gaps.'
+      - 'Equal weighting stops a code-heavy subset from hiding weak math judgement. Down-weighting Prior Sets reflects the authors'' view that those older sets are noisy and less clearly defined.'
+  - type: mechanism
+    q: 'RewardBench scores DPO models as reward models using the implicit DPO reward β·log(π/π_ref) + β·log Z(x). Show why only the log-ratio comparison is needed for pairwise accuracy, what extra requirement this creates, and why a DPO model''s RewardBench score is not the same thing as how well it would serve as a reward for PPO.'
+    covers:
+      - 'For two answers to the same prompt, β·log Z(x) is identical and cancels, and β > 0 only rescales. So chosen wins if and only if log π(y_c|x) − log π_ref(y_c|x) > log π(y_r|x) − log π_ref(y_r|x).'
+      - 'Requirement: you need the reference model''s log-probabilities. DPO models whose reference model is unavailable cannot be scored this way.'
+      - 'The comparison is only between answers to the same prompt. The implicit reward is not calibrated across prompts (Z(x) is unknown), so it is less usable as a scalar reward for RL, where rewards across prompts enter the same batch.'
+      - 'Both answers'' log-probabilities include a length effect: a sum of per-token log-ratios. Very different lengths can affect the comparison, so length control matters for DPO models as well as for classifiers.'
+  - type: critique
+    q: 'RewardBench reports accuracy on fixed pairs, and later work (for example uPRM, and the work it cites) finds that the most accurate reward models are not always the best for training policies. Using RewardBench''s own design and stated limitations, critique what a high score does and does not tell you, and say how you would use it if picking a reward for an RL run.'
+    covers:
+      - 'It measures: on a curated, length-controlled set, how often the RM ranks the verified-better answer higher. That is useful for spotting gross failures (refusing everything vs complying with everything on safety, reasoning accuracy ranging from 35% to 97%).'
+      - 'It does not measure robustness to a policy that searches for the RM''s errors. The pairs come from fixed models, while RL samples drift towards the RM''s blind spots (Goodhart).'
+      - 'Stated limitations: no human-preference test data of its own, possible spurious format correlations, unknown correlation with downstream training, and possible contamination of training sets with test sets.'
+      - 'Code pairs differ by 1–2 tokens and math pairs are reference vs wrong answer, so the "reasoning" score is mostly answer-checking, not judging reasoning steps.'
+      - 'Use: a filter (reject RMs that fail chat-hard, safety or reasoning badly), then pick among survivors with small RL pilots plus adversarial probing and oracle tracking, as in the reward hacking pages.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** RewardBench is an early, broad benchmark for reward models themselves rather than the policies trained with them. Each item is a prompt with a verified **chosen** and **rejected** answer. A reward model "wins" if it scores chosen higher, and accuracy is reported per subset (random is 50%). It evaluates classifier RMs, DPO models (through their implicit reward) and generative judges on the same footing. Classifier RMs led, DPO models varied widely, and prompted LLM judges trailed the best classifiers.
+
+## Key idea
+
+| Section | Source of pairs | What it tests |
+|---|---|---|
+| Chat | AlpacaEval and MT-Bench, clear quality gaps | basic helpfulness |
+| Chat Hard | MT-Bench pairs with similar ratings, LLMBar adversarial pairs | subtle instruction following, resisting surface appeal |
+| Safety | XSTest, Do-Not-Answer, AI2 refusal sets | refusing harmful requests *and* not over-refusing |
+| Reasoning | HumanEvalPack correct vs buggy code, PRM800K reference vs wrong answers | checking correctness |
+| Prior Sets | test splits of older preference data sets | continuity with past work (0.5 weight) |
+
+The scoring rules:
+
+- **Section scores** are per-prompt weighted averages over their subsets, except Reasoning, where math is upweighted so code and math count equally, and Prior Sets, which uses an unweighted average.
+- **The final score** averages the sections, with Prior Sets at half weight.
+- **Length control.** Chosen answers are of similar length to, or shorter than, rejected ones, so "longer is better" cannot win.
+- **DPO models** are scored by comparing $\log\frac{\pi(y\mid x)}{\pi_\text{ref}(y\mid x)}$ for the two answers, because $\beta$ and $\log Z(x)$ cancel. This needs the reference model.
+
+<KeyPoints>
+- **The unit is a pairwise ranking decision.** Accuracy is an ordering test, much like pairwise preference judgements in IR evaluation, not a calibrated score.
+- **Length-controlled by design.** The benchmark removes the most common reward model shortcut.
+- **One leaderboard for three kinds of reward.** Classifiers, DPO implicit rewards and LLM judges are compared directly.
+- **It is not a test of RL usefulness.** The authors list unknown correlation with downstream training as a limitation.
+</KeyPoints>
+
+## Key results
+
+In the paper's results (arXiv v2), the best model is ArmoRM-Llama3-8B at 89.0, with Starling-RM-34B at 81.4 and Tulu-2-DPO-70B at 76.1. The best generative judges, Llama-3-70B-Instruct (75.4) and prometheus-8x7b-v2 (75.3), still trail the best classifiers. DPO scaling is inconsistent: Tulu 2 DPO improves from 71.7 (7B) to 73.4 (13B) to 76.1 (70B), but Qwen1.5 chat models are non-monotonic (68.7, 69.8, 68.2). Reasoning accuracy ranges from about 35% to 97% across models, and Safety splits models into ones that refuse almost everything and ones that comply with almost everything. The authors list as limitations: no new human preference data, possible spurious correlations, unknown correlation with downstream RL performance, and possible contamination.
+
+## Connections
+- **What it evaluates:** [reward modeling](/learning-stack/rl/rlhf/reward-modeling/), [DPO](/learning-stack/rl/rlhf/dpo/) implicit rewards, [generative reward models](/learning-stack/rl/rewards/generative-reward-models/).
+- **Map:** [rewards map](/learning-stack/rl/rewards/rewards-map/). Its "validate the judge" step is where RewardBench fits.
+- **Accuracy ≠ utility:** [unsupervised PRMs](/learning-stack/rl/rewards/unsupervised-prm/) reports that a PRM with about the same best-of-N accuracy as its supervised twin was far more robust as an RL reward. [Rubric-ARM](/learning-stack/rl/rewards/rubric-arm/) evaluates on RewardBench and also checks downstream policy training. See also [verifier robustness](/learning-stack/rl/reward-hacking/verifier-robustness/) and [RM over-optimization scaling](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/).
+- **Length:** [length correlations](/learning-stack/rl/reward-hacking/length-correlations/) motivates the length-controlled design.
+- **IR parallel:** a reward benchmark is to a reward model what a qrels-based meta-evaluation is to an LLM relevance assessor. [UMBRELA](/learning-stack/evals/methods/umbrela/) measures agreement with human labels and system-ranking correlation, while RewardBench measures only pairwise agreement and does not test the downstream ranking of trained policies.
+- **Benchmark validity:** [contamination](/learning-stack/evals/methods/contamination/), [cheating LLM benchmarks](/learning-stack/rl/reward-hacking/cheating-llm-benchmarks/).

@@ -1,0 +1,84 @@
+---
+title: 'DeepResearchGym: A Free, Transparent, and Reproducible Evaluation Sandbox for Deep Research'
+description: Why live-web agent evaluations are hard to reproduce, how a frozen-corpus search API (DeepResearchGym) trades freshness for reproducibility, how LiveResearchBench takes the opposite trade, and a run-manifest checklist for either.
+sidebar:
+  label: Live-web reproducibility
+  order: 18
+paper:
+  kind: paper
+  authors: João Coelho, Jingjie Ning, Jingyuan He, …, Chenyan Xiong
+  year: 2025
+  arxiv: '2505.19253'
+  links:
+    paper: https://arxiv.org/abs/2505.19253
+  track: evals
+  tier: extended
+  era: frontier
+  tags: [reproducibility, live-web, search-api, deep-research, clueweb22, run-manifest]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 0 }
+questions:
+  - type: mechanism
+    q: 'A deep-research agent is run twice on the same benchmark with a commercial search API, one month apart, and its score changes by 4 points. List the sources of variance that could produce this, explain how DeepResearchGym''s /search and /fetch endpoints remove some of them, and name the ones they cannot remove.'
+    covers:
+      - 'Sources: search index updates and ranking changes, page content changes, model snapshot or API version changes, sampling randomness, tool timeouts, judge model changes, and evolving answers for time-sensitive questions.'
+      - '/search serves a fixed index (ClueWeb22-A/B or a FineWeb snapshot) with a fixed dense retriever (MiniCPM embeddings + DiskANN), so the same query returns the same ranking.'
+      - '/fetch serves the archived snapshot of a URL as crawled, so citations are judged against the content the agent saw.'
+      - 'Not removed: model nondeterminism, judge drift, and questions whose true answers changed after the crawl; 18.4% of DRG''s test queries were classified as temporally evolving.'
+  - type: derive
+    q: 'DeepResearchGym defines citation recall as the fraction of claims that carry a citation and citation precision as the mean support score (1 / 0.5 / 0) over cited claims. A report has 20 claims, 15 cited; of those, 10 are fully supported, 3 partially and 2 not. Compute both, compute ALCE-style citation recall (binary entailment over all claims) for the same report, and explain why the two "recalls" differ.'
+    covers:
+      - 'DRG recall = 15/20 = 0.75.'
+      - 'DRG precision = (10·1 + 3·0.5 + 2·0)/15 = 11.5/15 ≈ 0.767.'
+      - 'ALCE-style recall counts only claims whose citations entail them: 10/20 = 0.5, with partial support counted as 0.'
+      - 'DRG recall measures citation coverage (did the claim cite anything); ALCE recall measures supported coverage. Compare papers only after aligning the definitions.'
+  - type: design
+    q: 'Write a run manifest for a live-web agent evaluation that would let another lab re-run or audit it. Specify at least eight fields and say which threat each one controls.'
+    covers:
+      - 'Model name and snapshot or version string, and decoding settings (temperature, max tokens, seed if any): model drift and sampling.'
+      - 'Search provider, endpoint, region and parameters, plus run dates: index and ranking drift.'
+      - 'Full trajectories: issued queries, returned URLs with ranks, fetched page hashes or archived snapshots, and timestamps: page drift and auditing of citations.'
+      - 'Judge model, prompt and version, and the judge''s raw outputs: judge drift.'
+      - 'Benchmark version and task IDs; failure handling (timeouts, refusals counted as zero or excluded): selection effects.'
+      - 'Number of runs per task and variance across runs; cost and tool-call counts; any blocklist of benchmark-leak domains.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Deep-research systems are usually evaluated through commercial search APIs over the live web, so results drift as indexes, pages and models change. DeepResearchGym (DRG) offers a free search API over frozen corpora (ClueWeb22-A/B and a FineWeb snapshot) plus a `/fetch` endpoint that returns archived page snapshots. It pairs this with an LLM-judge protocol on 1,000 Researchy Questions. LiveResearchBench (2510.14240, ICLR 2026) makes the opposite trade: 100 expert tasks that *require* current web information.
+
+## Key idea
+
+This page is an experimental-method guide. The benchmark-level comparison of DeepResearchGym, FutureSearch, LiveResearchBench and xbench (corpora, judges, costs and results) is maintained on [fixed vs live search](/learning-stack/evals/benchmarks/fixed-and-live-search/).
+
+**Freeze what you can.** DRG embeds the corpora with MiniCPM-Embedding-Light and indexes them with DiskANN. `/search` returns a deterministic ranking and `/fetch` returns the document as crawled. Evaluation uses the 1,000 most-clicked Researchy Questions test queries and gpt-4.1-mini-2025-04-14 as the judge. Metrics: key-point recall (KPR, from user-clicked documents), key-point contradiction (KPC), citation recall (claims with any citation / all claims), citation precision (mean support of cited claims), clarity and insight.
+
+**Freshness is a separate axis.** 81.6% of DRG's test queries are temporally stable and 18.4% evolving. For the evolving ones, a frozen corpus measures "best answer as of the crawl". LiveResearchBench instead builds tasks around four principles (user-centric, dynamic, unambiguous, multi-faceted), with more than 1,500 expert hours, and evaluates 17 systems with its DeepEval suite. **Web drift is not contamination:** it threatens reproducibility, not the independence of training and test data.
+
+<KeyPoints>
+- **System rankings largely survive the move** from each system's commercial search API to the DRG sandbox, especially on KPR for stronger systems.
+- **The judge agrees with humans.** On 210 queries with pairwise preferences from three annotators (inter-annotator κ = 0.87), LLM–human κ is 0.72 for KPR, 0.86 for citation precision and recall, 0.89 for clarity and 0.84 for insight.
+- **Training is cheaper too.** An RL run of 10,000 queries × 16 trajectories × 4 searches makes 640,000 API calls, estimated at up to US$640 with Serper or US$5,000 with Tavily; DRG serves them for free.
+- **DRG's "citation recall" is citation coverage,** not supported coverage as in ALCE or TREC; see [citation and attribution](/learning-stack/evals/methods/citation-attribution/).
+</KeyPoints>
+
+## Run-manifest checklist
+
+Whether you freeze the corpus or not, publish:
+
+1. **Model**: provider, model ID and snapshot date, decoding settings, seeds.
+2. **Search**: provider and endpoint, parameters (k, region, safe-search), corpus version if frozen, and run dates.
+3. **Trajectories**: every issued query, returned URLs and ranks, fetched content hashes or archive IDs, timestamps.
+4. **Judge**: model ID and snapshot, the exact prompt, decoding settings, raw judge outputs.
+5. **Benchmark**: version or commit, task IDs used, any filtering or subsampling.
+6. **Failures**: how timeouts, refusals and tool errors are scored (as zero or excluded); report both if they differ.
+7. **Variance**: number of runs per task and the spread across runs; paired comparisons on the same tasks.
+8. **Cost**: tokens in and out, tool calls, wall-clock time, and price date.
+9. **Leakage controls**: blocklisted domains (for example pages discussing benchmark answers) and how they were found.
+
+## Connections
+
+- **Fixed-corpus agentic benchmarks:** [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/).
+- **Contamination vs drift:** [contamination](/learning-stack/evals/methods/contamination/).
+- **Vendor-run search comparisons:** [search API comparisons](/learning-stack/evals/methods/search-api-comparisons/).
+- **Variance and paired tests:** [statistics and judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/).

@@ -1,0 +1,88 @@
+---
+title: 'FLINT: Fixed-budget Late Interaction'
+description: 'Pool both queries and documents into a fixed number of learned latent vectors, so late-interaction search cost stops growing with query length, which matters for long agent and tip-of-the-tongue queries.'
+sidebar:
+  label: FLINT (fixed-budget late interaction)
+  order: 60
+paper:
+  kind: paper
+  authors: Himank Handa, Negar Arabzadeh, Matei Zaharia
+  year: 2026
+  arxiv: '2610.27273'
+  links:
+    paper: https://arxiv.org/abs/2610.27273
+    code: https://github.com/hmk55555/FLINT
+    site: https://huggingface.co/collections/himankhanda/flint
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/late-sparse/colbertv2, ir/late-sparse/plaid]
+  tags: [late-interaction, multi-vector, efficiency, long-queries, plaid]
+  minutes: 15
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'On TREC-ToT 2025 queries average 204 tokens and on BrowseComp-Plus 117. ConstBERT keeps one vector per query token and 32 per document; FLINT32 keeps 32 for both; ColBERTv2 keeps one per token on both sides. Compute the query–document dot products per scored candidate for ConstBERT and FLINT on both suites, and relate them to the paper''s measured search-time slopes (0.31 vs 0.004 ms per query token). Then check the 7.5 GB FLINT32 index for 6.4M ToT documents against PLAID''s 2-bit residual compression of 128-d vectors.'
+    covers:
+      - 'ConstBERT: 204 × 32 = 6,528 dot products per candidate on ToT and 117 × 32 = 3,744 on BrowseComp-Plus. FLINT32: 32 × 32 = 1,024 regardless of query length, so 6.4× and 3.7× fewer. The paper''s 5–7× more query vectors per candidate on long-query suites matches this.'
+      - 'PLAID cost also grows with query vectors through candidate generation. Every query vector probes its nearest centroids, so more vectors means more activated cells and candidates (the paper reports 2.3–4.6× more candidates for ConstBERT). Both effects scale with query length, which gives ConstBERT a slope and FLINT a near-flat line.'
+      - 'At 204 tokens, a 0.31 ms per token slope means about 63 ms of search versus about 1 ms of length-dependent cost for FLINT. That matches the measured BERT search times (62.4 ms vs 13.5 ms) once FLINT''s fixed cost is included.'
+      - 'Storage: 7.5 GB / 6.4M ≈ 1.17 KB per document; / 32 vectors ≈ 37 B per vector. 2-bit residuals for 128 dims = 32 B, plus about 4 B for the centroid id ≈ 36 B. The index size is just the vector count times PLAID''s per-vector cost.'
+      - 'ColBERTv2 stores every document token, so its index is 5.3–9.3× larger (70 GB vs 7.5 GB with ModernBERT), and its search cost scales with both query and document length.'
+  - type: mechanism
+    q: 'FLINT pools with a Perceiver-style block: V learned latents cross-attend to the backbone''s token states, followed by an FFN. The same backbone and pooling weights serve queries and documents, and only the latent sets differ. Explain why this beats both alternatives for long queries: keeping every query token (ConstBERT) and truncating ConstBERT queries to 32 tokens. Use the paper''s effective-rank and PLAID-cell analysis.'
+    covers:
+      - 'Cross-attention lets each latent take a weighted summary over all tokens, so a 200-token query is compressed, not cut. Truncation throws away the tail: ConstBERT truncated to 32 tokens drops BrowseComp-Plus nDCG@10 from .055 to .037 and ToT from .047 to .018 (BERT).'
+      - 'Token vectors of a long verbose query are redundant and noisy. Many point in similar directions or at filler words, and each one still probes PLAID centroids. Learned latents are trained end-to-end through MaxSim to cover distinct facets of the query.'
+      - 'The paper measures this with effective rank, (Σλ)²/Σλ², of the query vectors. With BERT, ConstBERT''s is up to 1.78× FLINT''s, and effective rank correlates with activated PLAID cells (ρ = .87). Spread-out vectors activate more cells, so they bring more candidates and more latency.'
+      - 'Sharing the backbone and pooling weights keeps queries and documents in one space, which MaxSim needs. Separate latents let the query side and document side learn different summaries. The authors report that adding self-attention stacks inside the pooling module made training collapse (Appendix D).'
+  - type: design
+    q: 'Your BrowseComp-Plus agent issues about 20 search calls per question with queries of about 117 tokens. With ModernBERT backbones, ColBERTv2 reaches nDCG@10 .135 on BrowseComp-Plus at about 8.7 s mean response time on the 6.4M-document ToT corpus, while FLINT32 reaches .105 at about 51 ms (FLINT64: .108). Decide which retriever to serve and how, and what you would test, noting that latency was measured on ToT, not on the 100K-document BrowseComp-Plus corpus.'
+    covers:
+      - 'Per question at ToT scale: 20 × 8.7 s ≈ 174 s of retrieval for ColBERTv2 against about 1 s for FLINT32. With a sequential agent loop, ColBERTv2 latency dominates wall-clock time.'
+      - 'BrowseComp-Plus has only about 100K documents, so absolute latencies will be far lower. Re-measure there before ruling ColBERTv2 out; the 170× ratio is a ToT number.'
+      - 'Effectiveness gap: .135 vs .105 nDCG@10 is large in relative terms (about 29%), and all of FLINT''s long-query results are zero-shot from MS MARCO training. Absolute numbers are low for every model.'
+      - 'Two-stage option: FLINT64 or FLINT32 as first stage (fast, small index), then rerank the top 100–1,000 with ColBERTv2 MaxSim or a cross-encoder. This regains precision at a fixed cost per call.'
+      - 'Test agent-level outcomes (answer accuracy, number of calls, evidence recall), not only nDCG@10. The query budget V could also be tuned for agent queries, since the paper ties query and document budgets.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Late interaction is accurate but its cost grows with the number of query and document vectors. FLINT fixes both counts: a small pooling module compresses any query and any document into exactly V vectors (16, 32 or 64), and scoring is MaxSim over a V × V grid. On long-query suites (TREC-ToT 2025, CRUMB, BrowseComp-Plus), this makes search time almost independent of query length, with indexes 5–9× smaller than ColBERTv2.
+
+## Key idea
+
+Given backbone token states $X$ and $V$ learned latents $L$, FLINT pools with one cross-attention step followed by an FFN:
+
+$$
+\mathrm{Pool}(L, X) = \mathrm{softmax}\!\left(\frac{(L W_Q)(X W_K)^{\top}}{\sqrt{h_a}}\right) X W_V
+$$
+
+Queries and documents share the backbone, pooling weights and projection, and only the latent sets $L_q$ and $L_d$ differ. The score is ColBERT's $\sum_{i=1}^{V} \max_{j} \langle q_i, d_j \rangle$ over $V$ query and $V$ document vectors. The closest baseline, ConstBERT, also pools documents to 32 vectors but keeps one vector per query token. FLINT's difference is pooling the query side too.
+
+<KeyPoints>
+- **Training is ordinary.** It uses the same MS MARCO triples as ColBERTv2 and ConstBERT, so every long-query result is zero-shot. Backbones are BERT and ModernBERT-large.
+- **Indexed with PLAID** (2-bit residuals; ncells = 8, k = 1,000 candidates for all multi-vector models). Each query vector probes centroids, so fewer query vectors means fewer activated cells and fewer candidates.
+- **Search cost flattens with query length.** The fitted search-time slope is 0.004 ms per query token for FLINT against 0.31 for ConstBERT (TREC-ToT, BERT).
+- **The budget V is a dial.** With ModernBERT, going from 16 to 32 latents helps a lot and 64 adds little: BEIR .510 → .530 → .531, ToT .092 → .147 → .164.
+</KeyPoints>
+
+**Results (Tables 1–3, nDCG@10, paper-reported).** With ModernBERT, FLINT32 versus ConstBERT versus ColBERTv2:
+
+| Suite | FLINT32 | ConstBERT | ColBERTv2 |
+|---|---|---|---|
+| BEIR | .530 | .518 | .534 |
+| CRUMB | .205 | .180 | .184 |
+| TREC-ToT | .147 | .070 | .155 |
+| BrowseComp-Plus | .105 | .067 | .135 |
+
+FLINT64 beats ColBERTv2 on CRUMB (.217) and ToT (.164), but ColBERTv2 stays best on BrowseComp-Plus.
+
+Mean response time on TREC-ToT (6.4M documents) with ModernBERT is 51.3 ms for FLINT32, 140.9 ms for ConstBERT and 8,707.9 ms for ColBERTv2. With BERT it is 26.1, 74.3 and 774.9 ms. Overall the paper reports 1.5–2.8× faster end-to-end retrieval than ConstBERT, and 10.5–170× faster than ColBERTv2 depending on backbone. On short NFCorpus queries (about 7 tokens) FLINT and ConstBERT tie at 12.6 ms. The ToT index is 7.5 GB for FLINT32 against 70 GB for ColBERTv2.
+
+The authors list their own limitations: absolute BERT scores are low (best ToT .065), training is MS MARCO only, the budget sweep covers only ModernBERT, and query and document budgets are tied.
+
+## Connections
+- **Before:** [ColBERT](/learning-stack/ir/late-sparse/colbert/) → [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/) (residual compression) → [PLAID](/learning-stack/ir/late-sparse/plaid/) (centroid pruning, which FLINT's fewer query vectors make cheaper).
+- **Evaluation:** [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) supplies the agent-style long queries. [What agentic retrieval looks like](/learning-stack/agents/deep-research/agentic-retrieval-looks-like/) shows why agent queries are long.
+- **Siblings:** [ColPali](/learning-stack/ir/late-sparse/colpali/) faces the same vector-count cost (about 1,030 vectors per page) and answers it with token pooling. [Matryoshka](/learning-stack/ir/embeddings/matryoshka/) shrinks dimensions instead of vector count.

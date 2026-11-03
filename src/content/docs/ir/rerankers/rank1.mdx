@@ -1,0 +1,119 @@
+---
+title: 'Rank1: Test-Time Compute for Reranking in Information Retrieval'
+description: Rank1 fine-tunes Qwen2.5 base models on about 386k DeepSeek-R1 reasoning traces over MS MARCO, so a pointwise reranker thinks before it answers true or false.
+sidebar:
+  label: Rank1
+  order: 13
+paper:
+  kind: paper
+  authors: Orion Weller, Kathryn Ricci, Eugene Yang, … Benjamin Van Durme
+  year: 2025
+  venue: CoLM 2025
+  arxiv: '2502.18418'
+  links:
+    paper: https://arxiv.org/abs/2502.18418
+    code: https://github.com/orionw/rank1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/monot5, ir/rerankers/reranker-map]
+  tags: [reranking, pointwise, reasoning, distillation, test-time-compute, bright]
+  minutes: 40
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'On TREC DL19 (43 queries, RepLLaMA top 100), Rank1-14B has Judged@10 = 82.3 and RankLLaMA-13B has 96.1. The authors found 86.8% of Rank1-14B''s unjudged top-10 passages and 70.6% of RankLLaMA''s were relevant. Compute the unjudged and relevant-but-unjudged passages per query for each model, and explain why original nDCG@10 (64.8 vs 77.2) reverses after the fix (77.6 vs 76.9).'
+    covers:
+      - 'Rank1-14B: 17.7% of the top 10 are unjudged, so about 1.77 passages per query (about 76 over 43 queries); 0.868 × 1.77 ≈ 1.54 relevant passages per query that original qrels score as zero.'
+      - 'RankLLaMA-13B: 3.9% unjudged, about 0.39 per query; 0.706 × 0.39 ≈ 0.28 relevant passages per query lost.'
+      - 'Standard trec_eval treats unjudged as non-relevant, so a model that surfaces new relevant passages is penalised about five times more often; adding about 1.5 relevant hits in the top 10 is easily worth 10+ nDCG points.'
+      - 'The fix only judged passages these six models ranked in the top 10 and got wrong or left unjudged, so the new qrels favour the systems in the comparison and are not a fresh pool.'
+  - type: mechanism
+    q: 'With the same 7B base and the same training passages, a Rank1 model trained without reasoning traces averages 17.5 nDCG@10 on BRIGHT, against 27.5 with traces and 13.9 for RankLLaMA-7B. Explain what the trace adds at training time and at inference time, and why the authors'' extra loss on the final true/false token did not help.'
+    covers:
+      - 'Training: the trace turns one bit of supervision per example into hundreds of tokens that spell out the teacher''s criteria (what the query needs, what the passage states, whether it bridges), so the student learns a procedure, not only a label.'
+      - 'Inference: the model spends extra tokens building intermediate conclusions before the label, which matters on BRIGHT where relevance needs a step of inference, not lexical overlap.'
+      - 'The data effect is separate: the no-trace model (17.5) already beats RankLLaMA-7B (13.9), so filtered R1 labels help on their own; the traces add another 10 points.'
+      - 'By the end of a trace the model has usually written the verdict in words, so the final token is nearly determined and extra weight on it adds little signal (Appendix F).'
+  - type: ablation
+    q: 'Rank1''s data pipeline sampled 635k R1 judgements, then (a) dropped examples where R1 disagreed with the implied MS MARCO or Tevatron label, and (b) self-filtered mT5 hard negatives with a Rank1-Mistral-24B model. Training on all data, label-balanced, was significantly worse. Explain why each filter helps and what bias each one could introduce.'
+    covers:
+      - 'R1 called about 80% of the mT5 hard negatives relevant, and a manual check found 12 of 20 sampled negatives were in fact relevant: MS MARCO''s sparse labels make mined negatives noisy.'
+      - 'Filter (a) keeps only traces whose conclusion matches the label (15% removed), so the student never imitates a trace that argues for the wrong answer; but it removes exactly the hard, ambiguous cases.'
+      - 'Filter (b) removes another 10%, mostly false negatives, using a model trained on the first mix, so the data drifts toward what that model already believes (confirmation bias).'
+      - 'Keeping only MS MARCO positives as positives keeps the 136k positives clean but makes them MS MARCO-style; a test is to score held-out BRIGHT queries with and without each filter.'
+  - type: critique
+    q: 'On BRIGHT, rerankers start from BM25 run on GPT-4o''s reasoning about the query (26.5 average nDCG@10) but do not see that reasoning. MonoT5-3B falls to 16.8 and Rank1-7B reaches 27.5. Critique the claim that test-time reasoning is what makes Rank1 strong, and design a matched-compute test.'
+    covers:
+      - 'Rank1-7B is only +1.0 over its first stage; MonoT5 and RankLLaMA lose about 10 points. The headline gap is mostly that other rerankers hurt, not that Rank1 adds much on average.'
+      - 'The first stage already used GPT-4o reasoning; giving the reranker the same reformulation is an untested, cheaper alternative.'
+      - 'Rank1 spends hundreds of generated tokens per passage; baselines spend one forward pass. A fair test fixes FLOPs or latency per query: e.g. a larger non-reasoning reranker, or Rank1 on fewer candidates, at the same budget.'
+      - 'Also report variance (single runs), per-subset results (Stackoverflow 18.7 vs 7.7 is large, the average is not), and the no-trace model at each size.'
+  - type: design
+    q: 'You want a reasoning reranker inside a deep-research agent that reranks 50 candidates per search call, roughly 20 calls per question, on one 24 GB GPU. Using Rank1''s published AWQ sizes (7B 5.6 GB, 32B 19.3 GB), design the serving setup and estimate generated tokens per question, assuming about 300 trace tokens per passage.'
+    covers:
+      - 'Tokens: 50 × 20 × 300 ≈ 300k generated tokens per question, plus 1,000 prompt prefills; decoding dominates, so cap trace length and batch all passages of a call in parallel (pointwise calls are independent).'
+      - 'Model: int4 7B leaves most of the 24 GB for KV cache and large batches; int4 32B (19.3 GB) leaves little room for concurrent sequences. Prefer 7B, or 32B only for the top 10 in a cascade.'
+      - 'Cascade: a cheap cross-encoder or the retriever''s score prunes 50 to about 10, then Rank1 reasons only over those, cutting tokens about fivefold.'
+      - 'Use the true/false probability as a calibrated-enough threshold for the agent to stop searching, and check its calibration on held-out queries, since Rank1 can be stringent.'
+  - type: research
+    q: 'Rank1 can be overly strict: on a TREC-COVID query about the origins of COVID-19 it marked every passage non-relevant because none named the Wuhan wet market, and a ModernBERT calibration head on top of the traces made results worse. Propose a research project that fixes calibration without losing the reasoning gains.'
+    covers:
+      - 'Diagnose first: measure how often Rank1 returns all-negative top-k on queries with known relevant passages, and plot reliability diagrams of p(true) against graded qrels.'
+      - 'Training data lacks graded relevance: R1 traces are binary, so partially relevant passages are forced to one side. Collect traces with graded labels or ask the teacher for a score.'
+      - 'Option: RL with a reward on ranking metrics or on calibration (Brier score) over a list, as the authors suggest for future work; Rank-R1 is a related RL design.'
+      - 'Evaluate on BRIGHT, NevIR and a graded TREC collection, reporting nDCG and expected calibration error, plus the fraction of all-negative outputs.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Rank1 is a pointwise reranker that writes a reasoning trace before it answers whether a passage is relevant. The authors had DeepSeek-R1 judge 635k MS MARCO query–passage pairs, kept 386k traces whose answers agreed with trusted labels, and fine-tuned Qwen2.5 base models (7B, 14B, 32B) on them. On BRIGHT, Rank1-7B scores 27.5 nDCG@10 against 13.9 for RankLLaMA-7B. The same data without traces scores 17.5.
+
+**Why it matters now.** Rank1 brought the reasoning-model recipe to reranking with plain supervised fine-tuning. It is the main baseline for later reasoning rerankers, including RL-trained ones like Rank-R1. Its DL19 re-annotation also shows that older qrels can penalise stronger models.
+
+## Key idea
+
+**Distil reasoning, not just labels.** R1 receives a query and one passage and writes a trace, then answers true or false. Rank1 is trained with ordinary next-token cross-entropy on the whole sequence (trace plus answer), so it learns how the teacher reasons, not only what it concludes.
+
+**Data matters as much as the model.** The 635k samples come in equal parts from MS MARCO positives, Tevatron negatives, and mT5-13B hard negatives at ranks 1–5 and 5–10. R1 called about 80% of the mT5 hard negatives relevant, so a second round sampled only rank 5–10 mT5 negatives and Tevatron negatives. A manual check found 12 of 20 sampled mT5 negatives really were relevant, so the "negatives" were often false negatives. Training on everything, label-balanced, was significantly worse than filtering. The final 386,336 examples are 136k MS MARCO positives, 154k Tevatron negatives and 96k mT5 negatives that survived two filters: agreement with the implied label, then agreement with a Rank1-Mistral-24B model trained on the first mix.
+
+**Inference.** The prompt ends with an opening think tag. The model writes its trace, closes the tag and emits true or false. In the released code, the score is read from the next-token distribution:
+
+$$
+s(q,d) = \frac{p(\texttt{true})}{p(\texttt{true}) + p(\texttt{false})}
+$$
+
+Each passage is scored independently, so 100 candidates can be batched in parallel with vLLM. The cost is the trace: hundreds of generated tokens per passage instead of one forward pass.
+
+<Diagram name="rank1" caption="Original sketch. Top: R1 traces on MS MARCO, filtered, then used for SFT. Bottom: pointwise inference with a reasoning trace before the true/false score." />
+
+<KeyPoints>
+- **Traces carry most of the gain on reasoning-heavy queries.** BRIGHT average: 27.5 with traces vs 17.5 without, same data and 7B base (§3.7).
+- **Filtering beats volume.** Raw R1 labels on mined negatives were often right and the MS MARCO labels wrong; the authors trained only on examples where both agreed.
+- **Small models work.** Rank1-0.5B scores just below RankLLaMA-13B on BRIGHT, and Rank1-1.5B beats it (Fig. 3).
+- **Older benchmarks under-reward it.** Rank1 surfaces many unjudged DL19 passages, most of them relevant, and loses about 3–4 points on BEIR, where the authors argue labels are noisy.
+- **Simple test-time scaling did not help.** s1-style budget forcing hurt in the authors' initial tests (§3.6).
+</KeyPoints>
+
+## Key results
+Paper-reported nDCG@10 unless noted. All rerankers score the same first-stage top 100.
+
+- **BRIGHT (Table 1).** The first stage is BM25 on GPT-4o's reasoning about the query (26.5 average); the rerankers do not see that reasoning. MonoT5-3B scores 16.8, RankLLaMA-7B 13.9 and RankLLaMA-13B 13.7. Rank1 scores 27.5 (7B), 28.7 (14B) and 29.4 (32B). The other rerankers fall below their first stage; Rank1-7B is 1.0 point above it.
+- **NevIR (pairwise accuracy on negation).** Rank1 scores 65.1 / 67.5 / 70.1 across sizes, against 50.6 for MonoT5-3B and 43.2 for RankLLaMA-13B. Listwise RankGPT with GPT-4o reaches 70.1 and o3-mini 77.3.
+- **mFollowIR.** Rank1 is trained only on English, yet Table 4 reports average nDCG@20 of 0.586, 0.594 and 0.610 for Rank1-7B, -14B and -32B, against 0.517 for mT5-13B (the paper's prose says 0.611). On instruction following it reaches +10.1 p-MRR against +4.8 for FollowIR-7B.
+- **DL19 (Table 5).** Rank1 ranks unjudged passages highly: Judged@10 is 81.9–83.5 against 96.1 for RankLLaMA. After the authors judged the missing passages, Rank1-7B goes from 66.1 to 78.6 and RankLLaMA-7B from 76.2 to 76.9.
+- **BEIR (Table 6, BM25S top 100).** Rank1 averages 40.9–41.7 against 44.7 for MonoT5-3B. Appendix G lists label-quality problems in SciFact, FiQA, DBPedia and others.
+- **Quantization (Table 7).** AWQ int4 shrinks Rank1-32B from 65.5 GB to 19.3 GB, small enough for one 24 GB GPU, with small losses on SciFact, NevIR, BRIGHT-Biology and mFollowIR Eng–Zho.
+
+## Limitations & open questions
+- **Compute is not matched.** The paper gives no latency or FLOPs comparison. It says only that Rank1 is slower than classification-head rerankers, mitigated by vLLM and quantization.
+- **Strictness.** On a TREC-COVID origins query, Rank1 marked every passage non-relevant because none named the wet market. A ModernBERT calibration head on the traces did worse (Appendix F).
+- **The DL19 fix is partial.** Only passages surfaced by the compared models were judged, so the new qrels are not a neutral pool. The authors say so.
+- **Narrow training data.** Training covers English MS MARCO only, with a binary label; graded relevance is not modelled.
+- **Open:** do RL rewards on the final answer beat SFT on traces (the authors' first future-work item, which Rank-R1 tries)? Do listwise reasoning rerankers do better still?
+
+## Connections
+- **Before:** [monoT5](/learning-stack/ir/rerankers/monot5/) uses the same pointwise true/false read-out, without a trace. The [reranker map](/learning-stack/ir/rerankers/reranker-map/) places Rank1 among the families.
+- **Sibling:** [Rank-R1](/learning-stack/ir/rerankers/rank-r1/) trains a setwise reranker with GRPO from relevance labels alone instead of distilling traces.
+- **Reasoning and compute:** [test-time compute](/learning-stack/llm/reasoning/test-time-compute/); [s1](/learning-stack/llm/reasoning/s1/) is the budget-forcing method that did not help here; and [knowledge distillation](/learning-stack/llm/adaptation/knowledge-distillation/) for the SFT-on-teacher recipe.
+- **Evaluation:** [BRIGHT](/learning-stack/ir/eval/bright/) is the main benchmark. [UMBRELA](/learning-stack/evals/methods/umbrela/) addresses the same problem of filling unjudged holes with LLM labels.

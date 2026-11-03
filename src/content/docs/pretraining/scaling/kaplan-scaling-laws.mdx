@@ -1,0 +1,125 @@
+---
+title: Scaling Laws for Neural Language Models
+description: Kaplan et al. show that language-model loss falls as a smooth power law in parameters, data and compute, and conclude that compute-optimal training should grow the model much faster than the data.
+sidebar:
+  label: Kaplan scaling laws
+  order: 10
+paper:
+  kind: paper
+  authors: Jared Kaplan, Sam McCandlish, Tom Henighan, …, Dario Amodei
+  year: 2020
+  arxiv: '2001.08361'
+  links:
+    paper: https://arxiv.org/abs/2001.08361
+  track: pretraining
+  tier: core
+  era: fundamental
+  tags: [scaling-laws, power-law, compute-optimal, sample-efficiency, batch-size]
+  minutes: 50
+  rubric: {F: 2, S: 0, L: 2, T: 2, Q: 2, R: 1}
+questions:
+  - type: derive
+    q: 'Use Kaplan''s joint fit L(N, D) = [(N_c/N)^(α_N/α_D) + D_c/D]^α_D with α_N = 0.076, α_D = 0.103, N_c = 6.4×10¹³, D_c = 1.8×10¹³. Compute the predicted loss for (a) N = 280B, D = 300B tokens and (b) N = 70B, D = 1.4T tokens. These two runs cost about the same compute. Which does Kaplan''s fit prefer, and what did Chinchilla later observe?'
+    covers:
+      - 'α_N/α_D ≈ 0.738. (a) N_c/N ≈ 229, raised to 0.738 gives ≈ 55. D_c/D = 60. The sum is ≈ 115, and 115^0.103 ≈ 1.63.'
+      - '(b) N_c/N ≈ 914, raised to 0.738 gives ≈ 153. D_c/D ≈ 12.9. The sum is ≈ 166, and 166^0.103 ≈ 1.69.'
+      - 'Kaplan''s fit prefers the large, under-trained model (lower predicted loss). The model term dominates the bracket, so extra parameters buy more than extra data.'
+      - 'Chinchilla trained exactly this comparison (Gopher 280B on 300B tokens against Chinchilla 70B on 1.4T) and found the smaller model better on almost every benchmark.'
+      - 'Caveat: Kaplan''s N excludes embeddings and its losses are WebText2 nats, so the absolute values do not transfer. The ordering is the point.'
+  - type: derive
+    q: 'Kaplan fits the critical batch size as B_crit(L) = B*/L^(1/α_B) with B* ≈ 2×10⁸ tokens and α_B ≈ 0.21. Compute B_crit at L = 3.0 and at L = 2.5 nats/token. What does the trend imply for a fixed batch size over a long run?'
+    covers:
+      - '1/α_B ≈ 4.76. At L = 3.0: 3.0^4.76 ≈ 187, so B_crit ≈ 1.1M tokens. At L = 2.5: 2.5^4.76 ≈ 79, so B_crit ≈ 2.5M tokens.'
+      - 'This matches the paper''s statement that B_crit is about 1–2M tokens near convergence for its largest models.'
+      - 'B_crit depends on the loss reached, not directly on model size. As loss falls, the gradient noise scale grows and larger batches stop wasting compute.'
+      - 'A batch fixed early is too large at the start (wasted compute) and too small late (wasted steps). Batch-size warm-up or ramping follows from this.'
+  - type: mechanism
+    q: 'Kaplan finds that larger models reach a given loss in fewer tokens, and concludes that compute-optimal training should use very large models stopped well before convergence. Explain the chain of reasoning from the L(N, S) learning-curve fit to the N ∝ C^0.73 allocation.'
+    covers:
+      - 'Learning curves fit L(N, S) = (N_c/N)^α_N + (S_c/S_min)^α_S. At fixed steps, larger N has lower loss, so per token it learns more.'
+      - 'Compute is C ≈ 6NBS. For a fixed C, choose N and S to minimise L. Because the N term keeps falling while the step term flattens quickly (α_S ≈ 0.76 is large), the optimum spends most new compute on N.'
+      - 'The result is N ∝ C^0.73, B ∝ C^0.24, S ∝ C^0.03. Steps barely grow, so data D = B·S grows only as about C^0.27.'
+      - 'The argument relies on learning curves measured inside runs with one fixed schedule. If those intermediate losses are biased upward for short horizons, data looks less useful than it is.'
+  - type: critique
+    q: 'Chinchilla attributes Kaplan''s larger model exponent partly to training every run with the same token count and learning-rate schedule. Later work points to non-embedding parameter counts, small model sizes, warm-up length and optimizer tuning. Pick the factor you think matters most and design the experiment that isolates it.'
+    covers:
+      - 'Schedule factor: a cosine schedule set for 130B tokens, read off at D′ ≪ 130B, has not decayed its learning rate, so its loss is higher than a run whose schedule ends at D′. This penalises short runs and favours large N.'
+      - 'Parameter-count factor (Pearce and Song, TMLR 2024): counting only non-embedding parameters at small scale bends the fitted frontier toward Kaplan''s exponent.'
+      - 'Porian et al. (NeurIPS 2024) reproduce Kaplan''s law and remove the gap by fixing last-layer compute, warm-up duration and scale-dependent optimizer tuning. They also report that careful learning-rate decay is not essential.'
+      - 'Experiment: hold one dataset and grid, then toggle one factor at a time (matched vs fixed schedule; total vs non-embedding N; warm-up scaled vs fixed; tuned vs fixed LR per size). Refit the exponent after each toggle and report bootstrap intervals.'
+  - type: design
+    q: 'You have 2,000 A100-hours to decide whether a new LLM-based reranker should be 1B or 3B parameters for a final run of about 10²¹ FLOPs. How would you use Kaplan-style power-law fits on small runs to decide, and which pitfalls from this paper and its critics would you guard against?'
+    covers:
+      - 'Train a ladder of small models (for example 5 sizes over one order of magnitude) with schedules matched to each run''s length. Fit loss against N and D, then extrapolate to 10²¹ FLOPs.'
+      - 'Fit the metric you can extrapolate (held-out loss of the reranking objective) and map it to nDCG separately. Ranking metrics are thresholded and may not follow a clean power law.'
+      - 'Count total parameters and real FLOPs (including the output layer). Tune the learning rate per size, or use a parametrisation such as μP that transfers it.'
+      - 'Report uncertainty: bootstrap the fit and check whether 1B and 3B are distinguishable. If not, prefer the smaller model for inference cost.'
+  - type: research
+    q: 'Kaplan''s laws describe pretraining loss on a fixed web distribution. Propose a study of how retrieval quality of a dense retriever scales jointly with encoder size and the number of training query–passage pairs. State the functional form you would fit, the minimal experiment, and what result would falsify it.'
+    covers:
+      - 'Hypothesis: contrastive loss on held-out pairs follows L = E + A/N^α + B/D^β, with D the number of training pairs. nDCG@10 follows from the loss through a monotone link.'
+      - 'Minimal experiment: 4–5 encoder sizes × 4–5 data sizes on one corpus (for example MS MARCO), with schedules matched to each run. Evaluate in-domain and on BEIR.'
+      - 'Falsification: if the fitted exponents change a lot when the largest grid point is held out, or if out-of-domain nDCG stops improving while loss keeps falling, a single power law does not describe retrieval quality.'
+      - 'Extension: add corpus size at test time as a third variable, since retrieval difficulty grows with the number of distractors.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Kaplan et al. trained Transformer language models across many sizes and found that test loss falls as a power law in parameters *N*, data *D* and compute *C*, over many orders of magnitude. Shape (depth versus width) matters little. Bigger models are more sample-efficient. They concluded that, for a fixed compute budget, you should train a very large model and stop well before convergence, growing *N* roughly as *C*^0.73.
+
+**Why it matters now.** This paper set the method every scaling study still uses: fit simple power laws on cheap runs and extrapolate to decide the expensive one. Its allocation rule (big models, fewer tokens) shaped GPT-3-era models, and [Chinchilla](/learning-stack/pretraining/scaling/chinchilla/) overturned it. For IR and RL work, the same recipe sizes retrievers, rerankers and reward models (see [reward-model overoptimization scaling](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/)). The cautionary tale matters just as much: a small bias in how you measure short runs can change the answer by a factor of several.
+
+## Key idea
+
+Each resource, when the other two are not the bottleneck, gives a power law (§1.2, non-embedding parameters, loss in nats/token on WebText2):
+
+$$
+L(N) = \left(\frac{N_c}{N}\right)^{\alpha_N},\quad
+L(D) = \left(\frac{D_c}{D}\right)^{\alpha_D},\quad
+L(C_{\min}) = \left(\frac{C_c}{C_{\min}}\right)^{\alpha_C}
+$$
+
+with $\alpha_N \approx 0.076$, $\alpha_D \approx 0.095$ and $\alpha_C \approx 0.050$. Doubling the model lowers loss by a factor of only $2^{-0.076} \approx 0.95$, but the trend holds very steadily.
+
+The two are combined into one law for overfitting (Eq. 1.5):
+
+$$
+L(N, D) = \left[\left(\frac{N_c}{N}\right)^{\alpha_N/\alpha_D} + \frac{D_c}{D}\right]^{\alpha_D}
+$$
+
+A separate fit (Eq. 1.6) describes learning curves as a function of steps: $L(N, S) = (N_c/N)^{\alpha_N} + (S_c/S_{\min})^{\alpha_S}$, with $\alpha_S \approx 0.76$. With $C \approx 6NBS$, minimising loss at fixed compute gives $N \propto C^{0.73}$, $B \propto C^{0.24}$ and $S \propto C^{0.03}$. Data therefore grows only as about $C^{0.27}$. The critical batch size depends on the loss alone, $B_{\text{crit}} = B_*/L^{1/\alpha_B}$ with $B_* \approx 2\times10^8$ tokens.
+
+<Diagram name="kaplan-scaling-laws" caption="Original sketch. Left: how Kaplan's and Chinchilla's exponents split a 10× compute increase between parameters and tokens. Right: why reading early losses from a long cosine schedule overstates the loss of short runs." />
+
+<KeyPoints>
+- Loss is a power law in N, D and C, with small exponents (0.05–0.1), so each 10× gives a modest but predictable gain.
+- Architecture shape barely matters at fixed non-embedding N; what matters is scale.
+- Overfitting depends on N^0.74/D: an 8× larger model needs only about 5× more data to avoid a penalty.
+- Larger models are more sample-efficient, which drives the "train big, stop early" conclusion: N ∝ C^0.73, D ∝ C^0.27.
+- The critical batch size grows as loss falls (about 1–2M tokens near convergence).
+- The predicted laws contradict each other beyond about 10⁴ PF-days, which the authors flag as a sign the fits must break somewhere.
+</KeyPoints>
+
+## Key results
+
+- **Joint fit (Table 2).** $\alpha_N = 0.076$, $\alpha_D = 0.103$, $N_c = 6.4\times10^{13}$, $D_c = 1.8\times10^{13}$.
+- **Data needed to avoid overfitting (Eq. 4.4).** $D \gtrsim 5\times10^3\, N^{0.74}$ tokens. For a 1B model that is about 23B tokens; for 70B it is about 530B tokens.
+- **Allocation (§6).** $N \propto C^{0.73}$; the theory from the separate fits predicts $\alpha_C \approx 0.054$ and $N \propto C^{0.71}$, close to the direct measurement.
+- **Contradiction point (§6.3).** Extrapolating the compute-efficient frontier and the data law, they cross near $C^* \sim 10^4$ PF-days, $N^* \sim 10^{12}$ parameters, $D^* \sim 10^{12}$ tokens and $L^* \approx 1.7$ nats/token.
+- **Setup.** Models trained for a fixed 2.5×10⁵ steps with 512×1024-token batches, 3,000-step warm-up then cosine decay, on WebText2 (about 22B tokens). This fixed schedule is the detail later work picked apart.
+
+## Limitations & open questions
+
+- **Schedule bias.** Every run used the same token budget and schedule, so losses at intermediate token counts come from runs whose learning rate had not decayed. Chinchilla (§2) argues this overstates the loss of shorter training and inflates the model exponent.
+- **What counts as N.** Kaplan excludes embedding parameters. Pearce and Song (TMLR 2024) show that this choice, combined with small model sizes, explains much of the gap to Chinchilla. Porian et al. (NeurIPS 2024) add last-layer FLOPs, warm-up length and per-size optimizer tuning, and recover Chinchilla's exponent once these are fixed.
+- **Loss, not capability.** The laws describe next-token loss on one distribution. Whether downstream task accuracy follows a power law is a separate question (see [emergent abilities](/learning-stack/pretraining/scaling/emergent-abilities/) and the [mirage](/learning-stack/pretraining/scaling/emergence-mirage/) rebuttal).
+- **Single epoch.** Data is never repeated. The [data-constrained](/learning-stack/pretraining/scaling/data-constrained-scaling/) regime needs its own law.
+
+## Connections
+
+- [Chinchilla](/learning-stack/pretraining/scaling/chinchilla/) — the correction: equal scaling of N and D, about 20 tokens per parameter.
+- [Over-training scaling laws](/learning-stack/pretraining/scaling/overtraining-scaling/) — what happens when you deliberately train past the compute-optimal point.
+- [μP / μTransfer](/learning-stack/pretraining/scaling/mup/) — making the learning rate transfer across widths, one of the confounds in scaling fits.
+- [GPT-3](/learning-stack/llm/basics/gpt-3/) — the model family sized with this paper's logic.
+- [Reward-model overoptimization scaling](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/) — the same functional-form-fitting method applied to RLHF.
+- [Test-time compute](/learning-stack/llm/reasoning/test-time-compute/) — scaling laws for inference rather than training compute.

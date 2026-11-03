@@ -1,0 +1,69 @@
+---
+title: 'Gemma 3 Technical Report'
+description: Google DeepMind's 1B–27B open multimodal models. 5:1 local/global attention with a 1,024-token window cuts KV-cache memory for 128K context; every size is trained by distillation on 2T–14T tokens. Gemma 4 keeps the recipe and adds MoE and thinking.
+sidebar:
+  label: Gemma 3
+  order: 20
+paper:
+  kind: paper
+  authors: Gemma Team (Aishwarya Kamath, Johan Ferret, Shreya Pathak, et al.)
+  year: 2025
+  arxiv: '2503.19786'
+  links:
+    paper: https://arxiv.org/abs/2503.19786
+    code: https://github.com/google-deepmind/gemma
+  track: pretraining
+  tier: extended
+  era: frontier
+  tags: [local-global-attention, kv-cache, distillation, long-context, multimodal, open-weights]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 1, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'Gemma 3 uses 5 local layers (1,024-token sliding window) per global layer. At a 128K-token context, estimate the KV-cache memory relative to an all-global model with the same layers and heads, and explain why the 1B model with 32K context gains less.'
+    covers:
+      - 'Per layer, KV memory scales with the tokens it stores: global layers store all 131,072 tokens, local layers only 1,024.'
+      - 'Ratio ≈ (1/6 × 131,072 + 5/6 × 1,024) / 131,072 ≈ 0.167 + 0.007 ≈ 0.17, about 5.8× less than all-global.'
+      - 'The global layers dominate what remains, so the saving is bounded by the 1-in-6 share of global layers.'
+      - 'At 32K, local layers still store 1,024 of 32,768 tokens (about 3%), so the ratio is ≈ 0.19: a slightly smaller saving and a smaller absolute KV cache to start with.'
+  - type: ablation
+    q: 'Section 5 ablates the local:global ratio, the sliding-window size and teacher size for distillation. Summarize what each ablation shows and what design choice it justifies.'
+    covers:
+      - 'Changing the ratio from 1:1 (Gemma 2) to 5:1 or even 7:1 has minimal effect on perplexity.'
+      - 'The sliding window can be cut substantially (down to 1,024) without hurting perplexity.'
+      - 'With sw=1024, KV-cache overhead at 32K drops from about 60% of model memory (global only) to under 15%, even at 1:3.'
+      - 'A smaller teacher is better for short training horizons, but a larger teacher wins for longer training, which supports distilling from a large teacher over trillions of tokens.'
+  - type: connect
+    q: 'Gemma 3 extends context by pre-training at 32K and rescaling RoPE by a factor of 8 at the end, with base 1M on global layers and 10K on local layers. Relate this to other long-context recipes and to what Gemma 4 changed.'
+    covers:
+      - 'This is position interpolation (Chen et al., 2023) applied only near the end of training, like the long-context stages in Llama 3 and DeepSeek-V3.'
+      - 'Raising the base only on global layers makes sense because local layers never see distances beyond 1,024.'
+      - 'The report shows models generalize to 128K but degrade quickly beyond it, so the claimed length is an edge, not a soft limit.'
+      - 'Gemma 4 keeps the 5:1 local/global ratio (4:1 for 2.3B) but switches to p-RoPE and adds KV-cache sharing, a 26B MoE with 3.8B active and a thinking mode.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Gemma 3 (1B, 4B, 12B, 27B) adds vision, more languages and 128K context (32K for 1B) to Gemma 2. The main architecture change is cheaper long context: 5 sliding-window layers of 1,024 tokens per global layer. All sizes are trained by distillation, and the 27B IT model scores 1,338 Elo in Chatbot Arena, above DeepSeek-V3 (1,318) and Llama 3 405B (1,257).
+
+## Key idea
+
+**Long context is a KV-cache problem, so make most layers local.** If a fraction $1/(r+1)$ of layers are global and the rest see a window $w$, KV memory at length $T$ shrinks roughly to
+
+$$
+\frac{T + r\,w}{(r+1)\,T}, \qquad r = 5,\; w = 1024 .
+$$
+
+<KeyPoints>
+- **Architecture.** Dense decoder with GQA, pre- and post-norm with RMSNorm, and QK-norm replacing Gemma 2's soft-capping. RoPE base 1M on global layers, 10K on local; trained at 32K and rescaled by 8 to 128K. A 400M SigLIP encoder turns each image into 256 soft tokens, with Pan & Scan for non-square images.
+- **Data and tokens.** 14T tokens (27B), 12T (12B), 4T (4B), 2T (1B), with more multilingual data and images. Gemini 2.0 SentencePiece tokenizer with 262K entries. Decontamination and quality reweighting.
+- **Distillation and training.** Every model learns from a teacher: 256 logits sampled per token, cross-entropy on the renormalized distribution. Trained on TPUv4/v5e/v5p with ZeRO-3 sharded optimizer state. QAT checkpoints come from about 5,000 extra steps.
+- **Post-training.** Improved distillation from a large IT teacher, then RL based on BOND, WARM and WARP, with weight-averaged reward models, code-execution feedback and ground-truth math rewards.
+</KeyPoints>
+
+**Results and discussion.** Gemma3-4B-IT is competitive with Gemma2-27B-IT, and Gemma3-27B-IT is comparable to Gemini-1.5-Pro across benchmarks. What transferred: the 5:1 local/global pattern became Gemma's standard and is kept in Gemma 4 ([arXiv 2607.02770](https://arxiv.org/abs/2607.02770)), which adds dense and MoE models from 2.3B to 31B, a thinking mode, p-RoPE, KV-cache sharing and an MTP drafter head for speculative decoding. gpt-oss also alternates local and dense attention. The report does not name its optimizer or learning-rate schedule.
+
+## Connections
+
+- [GQA](/learning-stack/llm/efficiency/gqa/) and [RoPE](/learning-stack/llm/basics/rope/); [YaRN](/learning-stack/llm/long-context/yarn/) for another RoPE-scaling approach.
+- [Context rot](/learning-stack/llm/long-context/context-rot/) and [NoLiMa](/learning-stack/llm/long-context/nolima/) on whether 128K is truly usable.
+- [gpt-oss](/learning-stack/pretraining/reports/gpt-oss/) (banded/dense alternation) and [Llama 3](/learning-stack/pretraining/reports/llama-3/) (all-global baseline).

@@ -1,0 +1,130 @@
+---
+title: 'Perplexity Decider (pplx-decider v1 → v1.2) and the Decisions API'
+description: Perplexity's open-weight decision models on a Qwen3.8-27B backbone, from a last-token readout in v1 to a joint, noncausal, per-question marker readout in v1.2, served through the Decisions API.
+sidebar:
+  label: Perplexity Decider
+  order: 20
+paper:
+  kind: tool
+  authors: Perplexity AI
+  year: 2026
+  links:
+    site: https://huggingface.co/perplexity-ai/pplx-decider-v1.2
+    blog: https://docs.perplexity.ai/docs/decisions/quickstart
+  track: decisions
+  tier: core
+  era: frontier
+  tags: [decision-models, perplexity, noncausal-attention, joint-readout, calibration, temperature-scaling, open-weights]
+  minutes: 40
+  rubric: {F: 1, S: 1, L: 2, T: 2, Q: 2, R: 1}
+questions:
+  - type: derive
+    q: 'In the Hamel Husain and Antaripa Saha study (98 traces, 61 failures), Perplexity Decider 1.1 at the default 0.5 threshold flags 46 traces: 39 true failures and 7 passes. At a threshold of about 0.127 it flags 65: 52 true failures and 13 passes. Compute precision, recall and F1 at both thresholds, and explain why the second threshold is the one the study''s procedure would favour.'
+    covers:
+      - 'At 0.5: precision = 39/46 ≈ 0.848, recall = 39/61 ≈ 0.639, F1 ≈ 0.729. It misses 22 of 61 failures.'
+      - 'At 0.127: precision = 52/65 = 0.80, recall = 52/61 ≈ 0.852, F1 ≈ 0.825. Both meet the 0.80 floors used in the study.'
+      - 'The model ranks failures well but its probabilities sit low for this task, so the cut that meets both floors is far below 0.5. Its cross-validated mean threshold was about 0.125.'
+      - 'This threshold was chosen on all 98 traces, so it is optimistic. The cross-validated held-out numbers (precision 0.754, recall 0.825, F1 0.787) are the ones to report, and in 36 of 100 training splits no threshold met both floors.'
+  - type: mechanism
+    q: 'Decider v1.1 answered one question per forward pass and read the answer at the last token. v1.2 places every question in one sequence, with a marker after each question''s options, and makes the full-attention layers noncausal. Explain why this lets questions inform each other, why that helps on select-all-that-apply tasks but hurts when each question is a different candidate document, and why the result depends on what a question is grouped with.'
+    covers:
+      - 'With noncausal full attention, every token, including each marker, attends to the state and to every other question, including later ones. The readout at question 2''s marker is therefore a function of questions 1 and 3 as well.'
+      - 'Facets of one decision (one question per option in SATA, one per aspect in ACOS) share evidence and constraints, so seeing the sibling questions helps: +11.3 and +7.8 points.'
+      - 'Independent candidates (one per document in BRIGHT, one per tool in ToolRet) should each be judged on their own. Attending to competitors can turn an absolute judgement into a relative one: −2.9 and −4.8.'
+      - 'Practical consequence from the docs: the same question can score differently depending on its group, so keep the grouping fixed when you tune thresholds or compare runs.'
+      - 'In v1.1 the state is reread once per question, so there is no cross-question information but also no cross-question interference.'
+  - type: ablation
+    q: 'Perplexity reranked BEIR with 8 candidate documents per request versus 1 per request. HotpotQA gained 2.1 nDCG@10 points, CQADupStack 1.7, and Quora 0.4, while ArguAna lost 2.8 and TREC-COVID 2.9; the macro average over 13 datasets fell by 0.5. Explain the pattern, and predict what would happen on BRIGHT and on a BrowseComp-Plus style reranking set if you grouped candidates.'
+    covers:
+      - 'Gains come where comparing candidates is informative: multi-hop evidence (HotpotQA), where two passages together answer the question, and duplicate detection (CQADupStack, Quora).'
+      - 'Losses come where candidates are similar and compete for the same judgement (ArguAna counter-arguments, TREC-COVID), so attention to neighbours biases each score.'
+      - 'Independent-passage datasets lose 0.2 to 1.2 points with grouping. Single-candidate requests avoid the largest observed grouping losses, but trail grouped scoring by 2.1 points on HotpotQA and 1.7 on CQADupStack, so the card''s own "never more than about 0.4 worse" recommendation is inconsistent with its table. Validate grouping on the target task.'
+      - 'BRIGHT was already measured at −2.9 in the Decision Index grouping table. For BrowseComp-Plus, multi-hop evidence suggests grouping might help, but the corpus has many near-duplicate hard negatives, so it should be tested rather than assumed.'
+  - type: design
+    q: 'You need a relevance filter in a search agent: for each query, 20 candidate passages of about 500 tokens each, and three facet questions per passage (on topic, contains a number the question asks for, from a primary source). Choose between pplx-decider-v1.2 (0.02 USD per million input tokens, all questions in one request share the state) and pplx-decider-flash-v1.2 (0.01 USD per million, each question billed with its own copy of the state). Estimate the cost per query for each and say how you would validate the choice.'
+    covers:
+      - 'One request per passage keeps candidates independent, as the card advises. Put the three facet questions together in that request, since they are facets of one decision.'
+      - '27B: about 20 × 500 = 10,000 state tokens (plus question text) × 0.02 USD per million ≈ 0.0002 USD per query.'
+      - 'Flash: the state is billed once per question, so about 3 × 10,000 = 30,000 tokens × 0.01 USD per million ≈ 0.0003 USD per query. With two or more questions per state the 27B costs the same or less, as the docs note.'
+      - 'Flash is also more accurate with one question per request (Decision Index 60.05 single vs 58.88 joint), but 8 to 9 points below the 27B overall. Cost is tiny for both, so accuracy and latency decide.'
+      - 'Validate on a few hundred labelled (query, passage) pairs: tune thresholds per question with cross-validation, check reliability bins, and pin the model version, because the latest aliases move and thresholds must be revalidated.'
+  - type: critique
+    q: 'The v1 model card reports 85.71 on an 11-benchmark panel against 84.51 for Jev, and the v1.2 card reports a Decision Index of 68.09. A leaderboard site mirrors the panel. What would you need to know before citing these numbers as evidence that Decider is a better decision model than Jev for LLM-judge style evaluation?'
+    covers:
+      - 'Both are provider-reported. The panel mirror shows the provider''s numbers and measures no calibration, so it adds visibility, not independent evidence.'
+      - 'v1.2 trains on the official train splits of several Decision Index benchmarks (decontaminated against test). That makes in-domain comparison fairer to models that also train on them, but it inflates the gap against Jev, whose training data is unknown.'
+      - 'On the panel Jev wins 6 of 11 rows; the overall gap of 1.2 points comes from large wins on a few datasets (RAGTruth, FinancialPhraseBank). The mean hides the variance and the choice of datasets.'
+      - 'For judging, the relevant evidence is task-specific: thresholded precision/recall and calibration on labelled judge data. In the Hamel study Decider 1.1 tuned to F1 0.787, close to Jev at 0.781, at less than half the cost.'
+  - type: research
+    q: 'v1.2 calibrates with one global temperature (1.382) fitted in the joint format, yet the card reports that probabilities stay somewhat over-confident on held-out decision datasets (ECE about 0.05), and Hamel''s study found Decider 1.1 needed a threshold near 0.125 for failure detection. Propose a research project on whether calibration should depend on the grouping or the task, with a hypothesis, a minimal experiment, and a falsifier.'
+    covers:
+      - 'Hypothesis: because grouping changes the logits, a temperature fitted on joint requests is mis-specified for single-question requests and for tasks whose groups differ from the calibration data. Group-aware or task-aware temperatures would cut held-out ECE.'
+      - 'Minimal experiment: on held-out decision sets, fit temperature (or Platt) separately for joint vs single requests and per task family; compare ECE, Brier and the optimal threshold against the single global temperature.'
+      - 'Also test whether ranking quality (AUROC) changes; temperature scaling cannot change the ranking, so any AUROC change would come from the grouping, not the calibration.'
+      - 'Falsifier: if a single global temperature matches the per-condition fits within noise, the over-confidence is not grouping-related and the fix lies in training data or objective instead.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Perplexity released three generations of open-weight "Decider" decision models in two weeks (Oct 1–15 2026), all fine-tuned from Qwen3.8-27B, plus a distilled 4B "flash" model. v1 reads out at the last token, one question per pass. v1.1 lifts the causal mask and adds more training data. v1.2 reads a whole request as one sequence with a marker after each question. The models are served through Perplexity's Decisions API at 0.02 USD (27B) or 0.01 USD (flash) per million input tokens, with output free.
+
+**Why it matters now.** Decider is the first strong decision model with **open weights and a documented readout**, so you can see exactly how a Jev-style answer is produced. Its model cards also contain the clearest published experiment on a question every IR person will ask: should candidates be scored one at a time (pointwise, like monoT5) or together in one context (listwise, like RankGPT)? The answer is "it depends on whether the candidates are facets of one decision or competitors." It was also among the cheapest systems in [Hamel Husain and Antaripa Saha's study](/learning-stack/decisions/evaluation/hamel-decision-model-evals/), where it needed the most aggressive threshold of the three models that could meet the precision and recall floors.
+
+## Key idea
+
+A Decider is a language-model backbone with its vocabulary head replaced by a small **readout head**: a BF16 matrix of shape [255, 5120], one row per answer code. Options are shown to the model under single-token codes A, B, …, so a question can have at most 255 options. For question $q$ with $K$ valid options and readout logits $z_{q,1},\dots,z_{q,K}$ at its readout position, the answer distribution is
+
+$$
+p(k \mid q) = \frac{\exp(z_{q,k}/T)}{\sum_{j=1}^{K} \exp(z_{q,j}/T)}, \qquad T = 1.382 \text{ (v1.2)},
+$$
+
+normalised over the valid codes only. The temperature $T$ was fitted on held-out calibration data and is shipped with the checkpoint.
+
+The three versions differ in **where** the readout happens and **what each question can see**:
+
+- **v1** (Oct 1): one question per forward pass with the backbone's usual causal attention. Training data was built from public human-labelled datasets using Bespoke Labs' Nimble converters.
+- **v1.1** (Oct 5): still one question per pass with the readout at the last token (as the v1.2 card describes it), but the causal mask is lifted in the full-attention layers, and more data is added (notably tasksource). The card attributes most of the gain to these two changes.
+- **v1.2** (Oct 15): **joint request format.** The state comes first, then every question, each followed by a marker token (`<|fim_suffix|>`). The readout is applied at each marker. The full-attention layers are noncausal over the whole request, while the backbone's linear-attention layers keep their causal behaviour. So every question sees the state *and every other question*. Questions are numbered; their IDs are not shown to the model. The weights are a "soup" (average) of several training runs.
+
+<Diagram name="perplexity-decider" caption="Original sketch. v1.2 reads a whole request as one sequence and reads out at a marker after each question. Noncausal full attention lets questions see each other, which is why grouping changes the answers." />
+
+**pplx-decider-flash-v1.2** is a Qwen3.5-4B model distilled from the 27B models on their full output distributions (not only the argmax), also souped. Unlike the 27B, it is more accurate with one question per request, and the API runs it that way.
+
+<KeyPoints>
+- **A head, not a vocabulary.** The readout has 255 rows mapped to answer-code tokens. Serving it with a standard causal LM stack does not reproduce the evaluated model; you need both the noncausal attention and the per-marker readout.
+- **Joint vs one-at-a-time is a modelling choice.** Grouping helps when questions are facets of one decision and hurts when they are competing candidates. When unsure, the card recommends one candidate per request.
+- **Calibration by one temperature.** T = 1.382 lowers dev-set ECE from 0.033 to 0.014. On held-out decision sets the model is still somewhat over-confident (ECE about 0.05).
+- **For ranking, use the logit margin.** The card recommends ranking with the Noul margin (true minus false logit) rather than the probability, because probabilities saturate into ties.
+- **Aliases move.** The API's `latest` aliases point to the newest version, and retired names route to their replacement, so thresholds must be revalidated when the model changes.
+</KeyPoints>
+
+## Key results
+
+All numbers in this list come from Perplexity's model cards and docs unless marked otherwise.
+
+- **v1, 11-benchmark panel (measured through the API).** Decider 85.71 overall, Jev 84.51, the untuned Qwen3.8-27B 74.76. Decider wins big on RAGTruth (88.80 vs 77.27) and FinancialPhraseBank (84.18 vs 76.98); Jev wins 6 of the 11 rows, including BBH (94.27 vs 82.80) and WinoGrande (90.70 vs 83.30). BenchLM mirrors this panel as the "Perplexity Decision Panel"; its numbers are provider-reported and it measures no calibration.
+- **v1.1, Decision Index.** Overall 61.56 vs 56.4 for v1 and 57.9 for Jev, with gains in every category except Tools.
+- **v1.2, Decision Index 0.3 (public).** 68.09 with joint requests and 67.75 with one question per request, vs 62.30 for v1.1. (The v1.1 card reports 61.56 for the same model, presumably on an earlier index version.) Vision Decision Index: 77.43 vs 73.22. The training data now includes the official training splits of several index benchmarks, decontaminated against their test sets.
+- **v1.2, grouping questions.** Facet tasks gain: SATA-Bench +11.3, ACOS +7.8, PhishNChips +5.1. Candidate tasks lose: BFCL −1.1, BRIGHT −2.9, ToolRet −4.8.
+- **v1.2, BEIR reranking, 8 candidates per request vs 1 (nDCG@10).** HotpotQA +2.1, CQADupStack +1.7, Quora +0.4; independent-passage datasets −0.2 to −1.2; ArguAna −2.8, TREC-COVID −2.9; macro over 13 datasets −0.5.
+- **v1.2, calibration.** On 1,497 dev questions: accuracy 91.3%, ECE 0.014 and Brier 0.134 with the temperature (0.033 and 0.137 without).
+- **flash-v1.2.** Decision Index 58.88 joint and 60.05 single; vision 72.53.
+- **Independent: Hamel Husain and Antaripa Saha (Oct 20).** Decider 1.1 27B on 98 agent traces: F1 0.729 at the 0.5 default, because recall is only 0.64. With a cross-validated threshold (mean about 0.125) the held-out F1 is 0.787 (precision 0.754, recall 0.825). In 36 of 100 training splits no threshold met both 0.80 floors. Cost was about 0.8 US cents per 100 traces, about a fifth of OpenAI's Decisions API in the same study.
+- **Independent: Benchmark Heaven JevBench (snapshot Oct 31 2026).** Self-hosted pplx-decider-v1.2 has a Capability score of 80.8 (Intelligence 71.7, Calibration 90.0), around 19th of 235 open-weight systems, against 75.0 for the Jev 1.14 reference. Flash scores 61.7. These rankings change often.
+
+## Limitations and open questions
+
+- **Benchmark overlap.** Training on the official train splits of Decision Index tasks makes the index partly in-domain for v1.2. Perplexity says it tracked held-out tasks too, but those numbers are not in the card.
+- **Grouping makes answers context-dependent.** A threshold tuned with one grouping may not transfer to another. This matters for eval pipelines that batch different numbers of questions.
+- **Long inputs are lightly tested.** Training used sequences up to about 32k tokens; the 262k-position limit was only spot-checked. Over-long API requests are split into groups that each re-bill the state and are no longer fully joint.
+- **One global temperature.** Calibration was fitted in the joint format on a held-out set; held-out ECE is still about 0.05, and Hamel's study shows the useful threshold can be far from 0.5.
+- **Minor nondeterminism.** BF16 batching gives mean probability differences of about 0.002, with rare argmax flips on near-ties, so set thresholds with some margin.
+
+## Connections
+
+- **Evaluation anchor:** [Hamel Husain and Antaripa Saha's decision-model evals](/learning-stack/decisions/evaluation/hamel-decision-model-evals/), and [thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/) for the general procedure.
+- **Pointwise vs listwise:** the grouping results map onto the [monoT5](/learning-stack/ir/rerankers/monot5/) (one candidate per pass) vs [RankGPT](/learning-stack/ir/rerankers/rankgpt/) (all candidates in one context) split; see the [reranker map](/learning-stack/ir/rerankers/reranker-map/).
+- **Readouts and calibration:** [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/), [calibration and temperature scaling](/learning-stack/decisions/foundations/calibration/).
+- **Other decision models:** [Jev](/learning-stack/decisions/models/jev/) (isolated questions, closed weights), [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/) (training-free readout on any LLM), and the [landscape](/learning-stack/decisions/models/landscape/) comparison.
+- **Benchmarks:** [decision benchmarks](/learning-stack/decisions/evaluation/decision-benchmarks/) covers the Decision Index, JevBench and the panel mirror.

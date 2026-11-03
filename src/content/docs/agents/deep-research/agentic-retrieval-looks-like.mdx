@@ -1,0 +1,111 @@
+---
+title: 'This is what agentic retrieval looks like'
+description: 'An analysis of 19,279 GPT-5 search calls on BrowseComp-Plus: median 24 calls per question, median query of 10 terms (past the human 99th percentile), phrase quotes in 98% of sessions, and web-search operators sent to a one-string API.'
+sidebar:
+  order: 21
+paper:
+  kind: blog
+  authors: Jo Kristian Bergum (Hornet)
+  year: 2026
+  venue: Hornet blog (agentic-retrieval series, part 2)
+  links:
+    blog: https://hornet.dev/blog/this-is-what-agentic-retrieval-looks-like
+    site: https://huggingface.co/datasets/Tevatron/browsecomp-plus-runs
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/deep-research/deep-research-is-a-retrieval-problem]
+  tags: [agentic-retrieval, query-logs, query-operators, browsecomp-plus, retrieval-infrastructure]
+  minutes: 15
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'A human query in the AOL log has a median of 2 terms and is issued once. On BrowseComp-Plus, GPT-5 + BM25 issues a median of 24 calls per question with a mean of 11.03 terms per query, and each call returns 5 snippets of at most 512 tokens. Per question, estimate the total query terms the backend must process relative to one human query, and the retrieved tokens fed back to the model. Then explain why WAND-style dynamic pruning makes the per-term cost worse than linear for these queries.'
+    covers:
+      - 'Terms: 24 × 11.03 ≈ 265 query terms per question, about 130× a single 2-term human query.'
+      - 'Retrieved text: up to 24 × 5 × 512 = 61,440 tokens per question returned into context.'
+      - 'WAND/BM-WAND skips documents whose score upper bound cannot enter the top k; with many terms of similar weight, few documents can be ruled out early, so pruning loses effectiveness (the series reports degradation past about 7 terms).'
+      - 'Calls in a session are sequential (each depends on the previous snippets), so per-call latency adds up rather than being hidden by parallelism.'
+  - type: mechanism
+    q: 'Meng et al. (2602.21456) find that agent-issued queries favour lexical, learned-sparse and multi-vector retrievers over single-vector dense retrievers trained on MS MARCO and Natural Questions. Explain the mechanism at the level of what each representation can preserve from a query like a quoted title plus a year plus three entity names.'
+    covers:
+      - 'Training-distribution shift: dense retrievers learned from short fluent questions; long keyword lists with quotes and operators are out of distribution.'
+      - 'A single vector compresses all constraints into one point, so exact strings and years blur together; satisfying several independent constraints at once is hard for one vector (compare the LIMIT analysis of embedding dimension).'
+      - 'BM25 and learned sparse keep per-term matching, so a rare quoted name or year contributes its own weight; multi-vector late interaction keeps per-token matching too.'
+      - 'Quotes and operators carry no meaning to a dense encoder (or BM25) unless the backend parses them; the lexical models benefit because the content words themselves are the constraints.'
+  - type: critique
+    q: 'The harness exposes search as one query string, so GPT-5''s site:, filetype:, OR and negation operators may be silently ignored by the backend. Explain how silent operator failure can bias both the agent''s behaviour and the conclusions drawn from the logged traces, and propose how to measure the effect.'
+    covers:
+      - 'The agent may believe it applied a constraint (a domain, an exclusion) that was never enforced, then reason over off-target snippets as if they satisfied it.'
+      - 'Negation like -football becomes a bag-of-words token in BM25 and may even promote the excluded term''s documents.'
+      - 'Operator-usage statistics describe what the model learned from the web, not what helps on this corpus; the traces cannot show the operators are useful.'
+      - 'Measurement: parse and honour operators in one condition and strip them in another; compare session recall and accuracy, and count turns spent re-querying after a mismatch.'
+  - type: ablation
+    q: 'Average query length falls from 19.1 terms on turn 1 to 12.5 on turn 2 and plateaus near 10. Give two competing explanations for this narrowing and an ablation that separates them.'
+    covers:
+      - 'Evidence-driven narrowing: after early snippets reveal bridge entities, the agent issues short precise queries for them (as in the trace going from 26 to 8 to 3 terms).'
+      - 'Prompt/style prior: the first query restates the riddle-like question, and later queries are short by habit regardless of what was retrieved.'
+      - 'Ablation: replay the trajectory with turn-1 snippets replaced by random or empty results; if later queries stay short but lose the new entities, length is habit and content is evidence-driven.'
+      - 'Also compare query length conditioned on whether the previous call returned an evidence document.'
+  - type: design
+    q: 'Design a retrieval backend and tool schema built for this workload rather than for human search: about 24 sequential calls per question, 10–19 term queries, frequent phrases, years and domain filters. Specify the index structures, the tool interface, and how you would validate that the design helps the agent rather than only the one-shot benchmark.'
+    covers:
+      - 'Index: positional postings for phrase matching, a structured date or year field, a domain/URL field, and a hybrid of lexical (or learned sparse) and dense or multi-vector scoring.'
+      - 'Interface: structured parameters (phrases, year range, include/exclude domains, k, snippet offset or "open document") instead of one string, with errors returned when a constraint cannot be honoured.'
+      - 'Latency budget per call matters because calls are sequential; long-query pruning and caching across a session help.'
+      - 'Validation: session-level recall and accuracy at fixed call and token budgets with the same agent, not only one-shot nDCG on the original questions.'
+  - type: research
+    q: 'The GPT-5 + BM25 trajectories are public (830 questions, 19,279 calls). Propose a study that uses them to build a retrieval benchmark of agent queries, and state what result would show that the original-question benchmark is misleading.'
+    covers:
+      - 'Build query-level relevance labels by pairing each logged agent query with the evidence documents relevant to its sub-goal (judged by humans or a calibrated LLM assessor such as UMBRELA).'
+      - 'Compare retriever rankings on the original questions with rankings on logged agent queries.'
+      - 'Misleading if the system ranking flips (for example dense beats BM25 on questions but loses on agent queries), and the agent-query ranking predicts end-to-end accuracy better.'
+      - 'Control for policy dependence: queries logged with BM25 are conditioned on BM25 results, so collect logs under several retrievers or note the bias.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Part 2 of Hornet's agentic-retrieval series reads the public GPT-5 + BM25 BrowseComp-Plus trajectories end to end. It covers 830 questions and **19,279 search calls**. A median question takes **24 calls** (p90 35, max 63). The median query has **10 terms**, which is past the 99th percentile of human queries in the AOL log (8 terms). GPT-5 puts phrases in quotes in **98%** of sessions and reaches for `site:` in **48%**. It writes like an expert web searcher, but into a search API that accepts a single string.
+
+**Why it matters now.** Search infrastructure was tuned for humans. That covers inverted-index pruning for short queries, dense retrievers trained on fluent questions, search APIs with one text box, and benchmarks that score the original question once. Agents are now a different and much heavier user, so retrievers have to be evaluated on the queries agents actually write.
+
+<Diagram name="agent-query-workload" caption="Original sketch from the numbers reported in the post. Agent queries are 5× longer than the human median, use web-search operators in most sessions, and narrow as evidence accumulates." />
+
+## What the traces show
+
+| Measure | Human (AOL log) | GPT-5 on BrowseComp-Plus |
+|---|---|---|
+| Median query length | 2 terms | 10 terms (mean 11.03, p90 17, max 78) |
+| 99th percentile | 8 terms | (the agent median is already past it) |
+| Search calls per question | (not reported) | median 24, p90 35, max 63 |
+| Phrase quotes | (not reported) | 65.56% of queries, 98.19% of sessions |
+| Four-digit years | (not reported) | 45.60% of queries, 95.42% of sessions (73.61% use 2+) |
+| `site:` filter | (not reported) | 6.43% of queries, 48.07% of sessions |
+
+The trajectories also contain combinations humans rarely type: `OR` across a year range, wildcard subdomains (`site:*.org`), `filetype:` stacked with `site:` and phrases, and negation.
+
+<KeyPoints>
+- **Broad, then narrow:** the first query averages 19.1 terms (often restating the riddle), drops to 12.5 on turn 2 and plateaus near 10. In one 46-call trace, queries go from 26 terms to 8 to 3.
+- **Errors compound:** each call's snippets condition the next query, so a miss early in the session changes everything after it.
+- **One-string interface:** the standard tool takes a single query string and returns the top 5 snippets of ≤512 tokens. If the backend ignores an operator, the agent may believe it applied a constraint that was never enforced.
+- **"Smart client, dumb server" inverted:** search systems were built for clients that type two words. Agents recognise entities and write well-specified queries (the post credits this framing to Davis Treybig).
+- **Not GPT-5-specific:** Meng et al., [Revisiting Text Ranking in Deep Research (2602.21456)](https://arxiv.org/abs/2602.21456), see the same web-search syntax from open-source agents. They find it favours lexical, learned-sparse and multi-vector retrievers over dense retrievers trained on MS MARCO/NQ.
+- **Serving cost:** BM-WAND-style pruning degrades past about 7 terms when term weights are uniform, so long agent queries are expensive as well as out of distribution.
+</KeyPoints>
+
+## Limitations and cautions
+- **One agent, one retriever.** The statistics come from GPT-5 + BM25 traces, and the queries are conditioned on BM25's results. A different retriever would change what the agent sees and so what it asks next.
+- **Usage is not usefulness.** The traces show that GPT-5 uses operators, not that operators help on a fixed corpus whose backend may ignore them.
+- **The human comparison mixes eras and tasks.** The AOL log is from 2006 and covers everyday search, not riddle-like multi-hop questions. It is a workload contrast, not a matched baseline.
+- **Vendor perspective.** The series motivates Hornet's retrieval engine. Its measurements come from public traces and can be reproduced.
+
+## Connections
+- **Before:** [Deep research is a retrieval problem](/learning-stack/agents/deep-research/deep-research-is-a-retrieval-problem/) (part 1: the oracle gap and the three evaluation layers).
+- **Related:** [ColBERT](/learning-stack/ir/late-sparse/colbert/) and [SPARSEUP](/learning-stack/ir/late-sparse/sparseup/) (the per-term matching families that suit these queries), [Q2D-Web](/learning-stack/ir/eval/q2d-web/), [Recursive Language Models](/learning-stack/agents/paradigms/recursive-language-models/) (code access as an alternative to a one-string tool).
+- **Further reading in the series:** [Code mode for agentic retrieval](https://hornet.dev/blog/code-mode-for-agentic-retrieval), [Code mode vs tool mode](https://hornet.dev/blog/same-retriever-fewer-tokens-better-recall), [Agent queries cost more to serve](https://hornet.dev/blog/agentic-query-workloads-change-retrieval-cost), [The scaling dimensions of keyword search](https://hornet.dev/blog/the-scaling-dimensions-of-keyword-search).
+
+## Links
+- Post: [hornet.dev/blog/this-is-what-agentic-retrieval-looks-like](https://hornet.dev/blog/this-is-what-agentic-retrieval-looks-like)
+- Trajectories: [Tevatron/browsecomp-plus-runs](https://huggingface.co/datasets/Tevatron/browsecomp-plus-runs)
+- Benchmark: [BrowseComp-Plus (2508.06600)](https://arxiv.org/abs/2508.06600)

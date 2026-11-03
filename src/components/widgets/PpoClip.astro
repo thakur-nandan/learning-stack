@@ -1,0 +1,135 @@
+---
+// Interactive PPO clipped-surrogate explorer: sliders for A, r, ε; shows the min and a plot of L(r).
+import './widget.css';
+interface Props {
+	advantage?: number;
+	ratio?: number;
+	epsilon?: number;
+}
+const { advantage = 1, ratio = 1.3, epsilon = 0.2 } = Astro.props;
+const uid = 'ppo-' + Math.random().toString(36).slice(2, 9);
+---
+
+<div class="lw lw-ppo not-content" data-lw-ppo role="group" aria-labelledby={`${uid}-t`}>
+	<p class="lw-title" id={`${uid}-t`}>PPO clipped objective for one token</p>
+	<p class="lw-hint">Move the sliders. The objective is L = min(r·A, clip(r, 1−ε, 1+ε)·A). The plot shows L against r for the current A and ε: solid line = L, dashed = unclipped r·A, shaded band = [1−ε, 1+ε], dot = current r.</p>
+	<div class="lw-controls">
+		<div class="lw-field">
+			<label for={`${uid}-a`}>Advantage A <output data-o="a"></output></label>
+			<input id={`${uid}-a`} data-in="a" type="range" min="-2" max="2" step="0.1" value={advantage} />
+		</div>
+		<div class="lw-field">
+			<label for={`${uid}-r`}>Ratio r = π_new / π_old <output data-o="r"></output></label>
+			<input id={`${uid}-r`} data-in="r" type="range" min="0" max="2" step="0.01" value={ratio} />
+		</div>
+		<div class="lw-field">
+			<label for={`${uid}-e`}>Clip range ε <output data-o="e"></output></label>
+			<input id={`${uid}-e`} data-in="e" type="range" min="0.05" max="0.4" step="0.01" value={epsilon} />
+		</div>
+	</div>
+	<div class="lw-out">
+		<ul class="lw-stats">
+			<li>unclipped r·A = <b data-o="un"></b></li>
+			<li>clipped clip(r)·A = <b data-o="cl"></b></li>
+			<li>objective L = min = <b data-o="L"></b></li>
+			<li>∂L/∂r = <b data-o="g"></b></li>
+		</ul>
+		<p class="lw-note" data-o="msg" aria-live="polite"></p>
+		<div class="lw-ppo-plot" data-o="plot" role="img" aria-label="Plot of the clipped objective L against the ratio r"></div>
+	</div>
+</div>
+
+<style is:global>
+	.lw-ppo .lw-ppo-plot { max-width: 30rem; margin-top: 0.5rem; }
+	.lw-ppo .lw-ppo-band { fill: var(--sl-color-accent); opacity: 0.12; }
+	.lw-ppo .lw-ppo-axis { stroke: var(--sl-color-gray-3); stroke-width: 1; }
+	.lw-ppo .lw-ppo-un { stroke: var(--sl-color-gray-3); stroke-width: 1.5; stroke-dasharray: 4 3; fill: none; }
+	.lw-ppo .lw-ppo-L { stroke: var(--sl-color-accent); stroke-width: 3; fill: none; }
+	.lw-ppo .lw-ppo-dot { fill: var(--ls-warn); stroke: var(--sl-color-bg); stroke-width: 1.5; }
+	.lw-ppo .lw-ppo-cur { stroke: var(--ls-warn); stroke-width: 1; stroke-dasharray: 2 2; }
+	.lw-ppo text { fill: var(--sl-color-gray-2); font-size: 10px; font-family: var(--sl-font, sans-serif); }
+</style>
+
+<script>
+	const fmt = (x: number) => (Math.abs(x) < 5e-4 ? '0.000' : x.toFixed(3));
+	const clip = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+
+	function init(root: HTMLElement) {
+		const q = (s: string) => root.querySelector(s) as HTMLElement;
+		const inA = q('[data-in="a"]') as HTMLInputElement;
+		const inR = q('[data-in="r"]') as HTMLInputElement;
+		const inE = q('[data-in="e"]') as HTMLInputElement;
+
+		const render = () => {
+			const A = parseFloat(inA.value);
+			const r = parseFloat(inR.value);
+			const e = parseFloat(inE.value);
+			const lo = 1 - e;
+			const hi = 1 + e;
+			const un = r * A;
+			const cl = clip(r, lo, hi) * A;
+			const L = Math.min(un, cl);
+			// Gradient wrt r is zero when the clipped branch is active and r is outside the band.
+			const zero = A === 0 || (A > 0 && r > hi) || (A < 0 && r < lo);
+			q('[data-o="a"]').textContent = A.toFixed(1);
+			q('[data-o="r"]').textContent = r.toFixed(2);
+			q('[data-o="e"]').textContent = e.toFixed(2);
+			q('[data-o="un"]').textContent = fmt(un);
+			q('[data-o="cl"]').textContent = fmt(cl);
+			q('[data-o="L"]').textContent = fmt(L);
+			q('[data-o="g"]').textContent = zero ? '0 (no gradient)' : `A = ${A.toFixed(1)}`;
+			let msg: string;
+			if (A === 0) msg = 'A = 0: this token carries no signal at any ratio.';
+			else if (zero && A > 0)
+				msg = `Gradient is zero: A > 0 and r > 1+ε = ${hi.toFixed(2)}. The good action is already up-weighted enough, so the clip removes the incentive to push further.`;
+			else if (zero)
+				msg = `Gradient is zero: A < 0 and r < 1−ε = ${lo.toFixed(2)}. The bad action is already down-weighted enough, so the clip stops pushing.`;
+			else if (A > 0 && r < lo)
+				msg = `Gradient is non-zero: A > 0 but r < 1−ε. The min picks the unclipped term, so PPO still lets the policy recover a good action it under-weights.`;
+			else if (A < 0 && r > hi)
+				msg = `Gradient is non-zero: A < 0 and r > 1+ε. The min picks the unclipped (more negative) term, so a bad action that became more likely is still pushed down. The bound is pessimistic.`;
+			else msg = `Gradient is non-zero: r is inside [${lo.toFixed(2)}, ${hi.toFixed(2)}], where L = r·A.`;
+			q('[data-o="msg"]').textContent = msg;
+			q('[data-o="plot"]').innerHTML = plot(A, r, lo, hi);
+		};
+		[inA, inR, inE].forEach((el) => el.addEventListener('input', render));
+		render();
+	}
+
+	function plot(A: number, r: number, lo: number, hi: number): string {
+		const W = 320, H = 180, pl = 34, pr = 10, pt = 10, pb = 26;
+		const f = (x: number) => Math.min(x * A, clip(x, lo, hi) * A);
+		const N = 200;
+		const xs = Array.from({ length: N + 1 }, (_, i) => (2 * i) / N);
+		const ys = xs.map(f);
+		const un = xs.map((x) => x * A);
+		let ymin = Math.min(0, ...ys, ...un), ymax = Math.max(0, ...ys, ...un);
+		if (ymax - ymin < 1e-6) { ymin = -1; ymax = 1; }
+		const pad = 0.08 * (ymax - ymin);
+		ymin -= pad; ymax += pad;
+		const X = (x: number) => pl + (x / 2) * (W - pl - pr);
+		const Y = (y: number) => pt + ((ymax - y) / (ymax - ymin)) * (H - pt - pb);
+		const path = (vals: number[]) => vals.map((y, i) => `${i ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(y).toFixed(1)}`).join('');
+		const ticks = [0, 0.5, 1, 1.5, 2]
+			.map((t) => `<line class="lw-ppo-axis" x1="${X(t)}" x2="${X(t)}" y1="${H - pb}" y2="${H - pb + 4}"/><text x="${X(t)}" y="${H - pb + 14}" text-anchor="middle">${t}</text>`)
+			.join('');
+		return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true" focusable="false">
+<rect class="lw-ppo-band" x="${X(lo)}" y="${pt}" width="${X(hi) - X(lo)}" height="${H - pt - pb}"/>
+<line class="lw-ppo-axis" x1="${pl}" x2="${W - pr}" y1="${Y(0)}" y2="${Y(0)}"/>
+<line class="lw-ppo-axis" x1="${pl}" x2="${pl}" y1="${pt}" y2="${H - pb}"/>
+<line class="lw-ppo-axis" x1="${pl}" x2="${W - pr}" y1="${H - pb}" y2="${H - pb}"/>
+${ticks}
+<text x="${pl - 4}" y="${Y(0) + 3}" text-anchor="end">0</text>
+${Y(0) - pt > 14 ? `<text x="${pl - 4}" y="${pt + 8}" text-anchor="end">${ymax.toFixed(1)}</text>` : ''}
+${H - pb - Y(0) > 14 ? `<text x="${pl - 4}" y="${H - pb}" text-anchor="end">${ymin.toFixed(1)}</text>` : ''}
+<text x="${W - pr}" y="${H - 2}" text-anchor="end">r</text>
+<path class="lw-ppo-un" d="${path(un)}"/>
+<path class="lw-ppo-L" d="${path(ys)}"/>
+<line class="lw-ppo-cur" x1="${X(r)}" x2="${X(r)}" y1="${pt}" y2="${H - pb}"/>
+<circle class="lw-ppo-dot" cx="${X(r)}" cy="${Y(f(r))}" r="5"/>
+<text x="${X(lo) + 2}" y="${pt + 10}">1−ε</text><text x="${X(hi) + 2}" y="${pt + 10}">1+ε</text>
+</svg>`;
+	}
+
+	document.querySelectorAll<HTMLElement>('[data-lw-ppo]').forEach(init);
+</script>

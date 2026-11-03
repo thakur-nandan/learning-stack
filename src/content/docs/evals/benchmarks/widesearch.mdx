@@ -1,0 +1,122 @@
+---
+title: 'WideSearch: Benchmarking Agentic Broad Info-Seeking'
+description: 200 bilingual tasks where an agent must fill a complete table of facts from the live web; scored on perfect tables plus row and item F1, which exposes recall as the bottleneck.
+sidebar:
+  label: WideSearch
+  order: 26
+paper:
+  kind: benchmark
+  authors: Ryan Wong, Jiawei Wang, Junjie Zhao, … Ke Wang
+  year: 2025
+  arxiv: '2508.07999'
+  links:
+    paper: https://arxiv.org/abs/2508.07999
+    site: https://widesearch-seed.github.io
+  track: evals
+  tier: core
+  era: frontier
+  tags: [wide-search, table-filling, recall, live-web, multi-agent]
+  minutes: 25
+  rubric: {F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2}
+questions:
+  - type: derive
+    q: 'A WideSearch table counts as a success only if every cell is right. Suppose an agent gets each of the n cells right independently with probability p. Write the table success rate, evaluate it for p = 0.95 and n = 50, 200 and 1,000, and use the result to explain why item-F1 Max@128 near 80 coexists with table Pass@128 below 20.'
+    covers:
+      - 'P(table) = p^n under independence.'
+      - '0.95^50 ≈ 0.077, 0.95^200 ≈ 3.5 × 10^-5, and 0.95^1000 is effectively 0. Even high per-item accuracy gives almost no perfect tables at realistic sizes.'
+      - 'Item F1 averages over cells, so its best-of-N value rises steadily with more attempts (Max@128 about 80 with Kimi K2). Table success needs every cell at once. Both are oracle best-of-attempt statistics, not what a single run or an answer selector would achieve.'
+      - 'In practice errors are correlated (for example, a whole missing row), so p^n is a rough model. But it shows that the all-or-nothing metric is a harsh, size-dependent threshold, and that SR should be read alongside F1.'
+  - type: mechanism
+    q: 'The paper finds recall is consistently much lower than precision across subsets. Using IR concepts, explain the search-side mechanisms that make an agent miss rows, and why an LLM''s own stopping decision makes recall failures invisible to it.'
+    covers:
+      - 'Incomplete query decomposition: the agent does not split the set definition (for example, all universities in two leagues) into enough sub-queries to enumerate every member.'
+      - 'Stopping too early: the agent cannot know how many rows exist, so it stops once it has a plausible list, unlike a ranker evaluated at a fixed k.'
+      - 'Head bias: search results favour popular entities, so long-tail rows need targeted queries that the agent never issues.'
+      - 'Precision stays high because each found fact is usually correct; the errors are rows that were never retrieved. This is the classic difference between a precision-oriented and a recall-oriented task.'
+  - type: critique
+    q: 'WideSearch grades by inner-joining predicted and gold tables on a primary key, mapping entity names with an LLM prompt, then applying per-column rules (exact match, numbers, dates, URLs, or an LLM judge). Identify two ways this pipeline could disagree with a careful human, and say how its reported 97.8%+ agreement might hide them.'
+    covers:
+      - 'Key mismatch: if the entity mapping fails (aliases, translations, abbreviations), the whole row is dropped from the join and every cell in it counts as missing.'
+      - 'Tolerance choices: numeric tolerance and date formats decide close cases. A value from a different but valid source year may be marked wrong.'
+      - 'Agreement measured over all items is dominated by easy cells. Errors concentrated in the hard cases can still flip table-level success.'
+      - 'Check: report agreement on the subset where the automatic evaluator and humans are most likely to differ, and at table level, not just cell level.'
+  - type: ablation
+    q: 'Table 2 compares single-agent, multi-agent and end-to-end commercial systems. Multi-agent o3 improves item F1 from 52.6 to 57.3, and table SR (Avg@4) from 4.5 to 5.1. What controls are needed before concluding that the multi-agent architecture causes the gain, rather than extra compute?'
+    covers:
+      - 'Match compute: report tokens, tool calls and wall-clock time for single and multi-agent runs, or give the single agent the same budget.'
+      - 'Several seeds: Avg@4 against Pass@4 shows the variance; the SR difference of 0.6 points is within plausible run-to-run noise for 200 tasks.'
+      - 'Hold the base model and tools fixed, as the paper does with o3, and vary only the decomposition strategy.'
+      - 'Break results down by table size. Parallel sub-agents should help more on wide tables if decomposition is the real mechanism.'
+  - type: design
+    q: 'WideSearch keeps a task only if a person needed at least 10 minutes and at least 10 web pages to solve it, and only if no non-tool LLM can answer it. Design a fixed-corpus version for testing retrievers on high-recall entity enumeration. What would be the qrels, the corpus and the metric?'
+    covers:
+      - 'Qrels: for each task, the pages the annotators used to fill each cell (WideSearch already logs the pages visited), at the cell level.'
+      - 'Corpus: snapshots of those pages plus hard negatives from the same queries, the BrowseComp-Plus recipe, so retrievers can be compared on a fixed collection.'
+      - 'Metric: cell-level recall of supporting pages at k, plus row coverage, and end-to-end item F1 with a fixed agent.'
+      - 'Keep the temporal-invariance principle, choosing stable facts, so that snapshots stay valid.'
+      - 'Report recall-oriented ranking metrics, such as recall at large depth, rather than nDCG@10, since the task needs completeness.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** WideSearch is 200 tasks, 100 in English and 100 in Chinese, across 18 topics. Each task asks an agent to search the live web and fill a complete table under a given schema. For example, in the paper's own illustration: a student applying for a 2026 civil-engineering master's wants the minimum GPA requirement at each of the 8 Ivy League and 8 Group of Eight universities, one row per university. Grading joins the predicted and gold tables on a primary key and checks each cell. The headline metric, success rate, requires a perfect table.
+
+**Why it matters now.** Most deep-search benchmarks ask for one hard-to-find fact (*depth*). WideSearch asks for many easy-to-find facts (*breadth*), which is closer to what analysts and the "research a list" use case need. Its main finding is an IR finding: **recall is the bottleneck**, not precision.
+
+## Key idea
+
+**Six task principles (§3.1).**
+1. High search volume and breadth.
+2. Temporal and contextual invariance: stable answers.
+3. Objective verifiability.
+4. Public accessibility of all needed facts.
+5. Reliance on external tools.
+6. Scenario diversity.
+
+**Five-stage curation pipeline (§3.2).**
+1. Real user queries are refined into well-defined tasks with a table schema.
+2. A human annotator searches exhaustively for the gold answer and logs the time taken, the queries issued and the pages visited.
+3. Tasks that any non-tool LLM can answer are removed.
+4. Tasks that took the annotator under 10 minutes or under 10 pages are removed.
+5. The automatic evaluator is checked against humans in a loop until agreement reaches 95%.
+
+<Diagram name="widesearch" caption="Original sketch. Depth tasks need one fact behind many hops. Width tasks need every row and column of a set, and table-level success decays geometrically with table size." />
+
+<KeyPoints>
+- **Task format:** a query plus a table schema in; a markdown table out.
+- **Corpus:** the live web. The paper relies on stable, public facts rather than snapshots.
+- **Grading:** normalise, map columns and entities with an LLM, inner-join on the primary key, then per column apply exact, numeric, date or URL rules, or a GPT-4.1 judge. Agreement with humans is above 97.8% for all judge models tested.
+- **Metrics:** table success rate (SR), row-level F1 and item-level F1, reported as Avg@4 over four runs plus Pass@4 for SR and Max@4 for the F1 scores.
+- **Human effort:** 2.33 hours and 44.10 unique pages per task on average.
+</KeyPoints>
+
+## Key results
+
+*Paper-reported: Wong et al., August 2025, Table 2, systems as of mid-2025. "Human" is a single annotator with any tools.*
+
+| System | SR Avg@4 | SR Pass@4 | Row F1 (avg) | Item F1 (avg) |
+|---|---|---|---|---|
+| Single agent, o3 | 4.5 | 9.0 | 34.0 | 52.6 |
+| Multi-agent, o3 | 5.1 | 9.5 | 37.8 | 57.3 |
+| Multi-agent, Claude Sonnet 4 | 3.6 | 6.5 | 38.5 | 62.2 |
+| End-to-end, Gemini 2.5 Pro | 4.3 | 8.0 | 36.6 | 59.1 |
+| Human (single annotator) | 20.0 | — | 69.2 | 82.4 |
+
+- **Recall vs precision (Table 5).** Recall is markedly lower than precision across all subsets.
+- **Test-time scaling (Figure 7).** With 128 attempts, Kimi K2 reaches item-F1 Max@128 near 80 and table Pass@128 below 20. These are oracle best-of-attempt statistics (§3); the experiment does not show that a selector can identify the best table.
+- **The bar is high even for people.** A single person reaches only 20% perfect tables, so the paper's gold tables needed several annotators and rounds of revision.
+
+## Limitations & open questions
+- **Harsh headline metric.** SR is all-or-nothing and depends on table size, so it is hard to compare across tasks. Read it alongside item F1.
+- **Live web.** Stable facts reduce drift but do not remove it. Pages can disappear or change format. See [live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/).
+- **Joining depends on an LLM.** Entity and column mapping is a hidden source of grading error.
+- **Only the final table is scored.** The evaluation has no page-level qrels, so the retriever's contribution cannot be scored separately.
+- **Cost is not normalised** across single-agent, multi-agent and commercial end-to-end systems. See [trajectory and cost evaluation](/learning-stack/evals/methods/trajectory-cost-eval/).
+
+## Connections
+- **Depth counterpart:** [BrowseComp](/learning-stack/evals/benchmarks/browsecomp/).
+- **Rubric-graded long tasks with partial credit:** [Mind2Web 2](/learning-stack/evals/benchmarks/mind2web-2/).
+- **Recall-oriented report evaluation with nuggets:** [AutoNuggetizer](/learning-stack/evals/methods/autonuggetizer/).
+- **Fixed-corpus counterpart to live-web tasks:** [fixed and live search evaluation](/learning-stack/evals/benchmarks/fixed-and-live-search/).
+- **Many facts in one long context:** [context rot](/learning-stack/llm/long-context/context-rot/).

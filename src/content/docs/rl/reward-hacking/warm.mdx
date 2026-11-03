@@ -1,0 +1,71 @@
+---
+title: 'WARM: On the Benefits of Weight Averaged Reward Models'
+description: Ramé et al. average the weights of several reward models fine-tuned from a shared initialisation, getting one RM that is more robust to label noise and distribution shift than a single RM and keeps the inference cost of one model.
+sidebar:
+  label: WARM (weight-averaged RMs)
+  order: 27
+paper:
+  kind: paper
+  authors: Alexandre Ramé, Nino Vieillard, Léonard Hussenot, …, Johan Ferret
+  year: 2024
+  arxiv: '2401.12187'
+  links:
+    paper: https://arxiv.org/abs/2401.12187
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [reward-hacking, reward-model, weight-averaging, model-soups, ensembles, rlhf]
+  minutes: 25
+  rubric: {F: 1, S: 2, L: 1, T: 1, Q: 2, R: 1}
+questions:
+  - type: derive
+    q: 'In WARM''s simplified two-layer model, prediction ensembling (ENS) weights a feature learned with probability p by p, while weight averaging (WA) weights it by p², or p^L with L layers. Take a robust feature learned in most runs (p = 0.9) and a run-specific memorisation feature (p = 0.2). Compute the ratio of spurious to robust weight under ENS, WA (L = 2) and L = 4. Then do the same for a length feature learned in every run (p ≈ 1).'
+    covers:
+      - 'ENS: 0.2 / 0.9 ≈ 0.22.'
+      - 'WA with L = 2: 0.04 / 0.81 ≈ 0.049, about 4.5× more suppression than ENS.'
+      - 'L = 4: 0.0016 / 0.6561 ≈ 0.0024. Deeper networks make the AND-mask stronger (Remark 4).'
+      - 'Length with p ≈ 1 gets weight ≈ 1 under ENS, WA and any L. Averaging cannot remove a shortcut that every run learns.'
+      - 'So WARM suppresses errors that are uncorrelated across runs (noisy labels memorised differently by each run) and keeps errors that are correlated. The authors say this themselves: if every RM relies on length, WARM does too.'
+  - type: mechanism
+    q: 'To first order, a weight average behaves like a prediction ensemble. Explain why, and then why the two differ on corrupted training labels: WA fits corrupted training labels much worse than ENS, yet does as well or better out of distribution. Why does this matter for RL, which pushes the policy out of distribution?'
+    covers:
+      - 'Linear mode connectivity: fine-tunings from one shared initialisation stay in a region where the loss along the line between them is low. A Taylor expansion around the average gives f(average of weights) ≈ average of f to first order (Observation 2).'
+      - 'Second order: each run memorises corrupted labels using its own run-specific directions. Averaging cancels these directions, while ENS keeps each member''s memorisation in its output.'
+      - 'With 25% corrupted labels, WA fits the corrupted training examples much worse than ENS, matches or slightly trails it on clean training and in-distribution data, and is at least as good out of distribution (Observation 3).'
+      - 'RL rewards anything the RM scores highly. A reward that has memorised noise gives high scores to odd regions the policy can exploit. Removing memorisation removes some of those exploits.'
+      - 'Bonus: WA costs one forward pass at RL time, while ENS needs M.'
+  - type: design
+    q: 'You train an LLM-preference reward model to score search-result lists for RL of a retrieval agent. Design a WARM recipe for it: where diversity comes from, how you check that averaging is safe, and what WARM cannot fix that you would need to handle separately.'
+    covers:
+      - 'Start every member from the same SFT or pretrained checkpoint (needed for linear mode connectivity). Vary data order, learning rate and dropout, or use Baklava: start members from different checkpoints along one SFT run.'
+      - 'Check linear mode connectivity: the accuracy of interpolated weights should not dip along the path between members. Also check that averaged accuracy on an out-of-distribution pair set is at least the best single member''s.'
+      - 'WARM gives a single score with no disagreement signal. If you want uncertainty penalties as in UWO, keep a small prediction ensemble alongside it.'
+      - 'Shared biases (longer lists, more citations, judge position bias) survive averaging. Debias the labels or the reward (for example with an ODIN-style length head) and monitor these features during RL.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+**TL;DR.** Fine-tune M reward models from the same initialisation with different hyperparameters, then average their weights into one model. The averaged RM keeps patterns learned in every run and drops patterns memorised by only some runs. That makes it more robust to noisy labels and distribution shift, and it costs one model at inference.
+
+## Key idea
+
+$$\phi_{\mathrm{WARM}} = \frac{1}{M} \sum_{i=1}^{M} \phi_i,$$
+
+where every $\phi_i$ is fine-tuned from a shared SFT checkpoint with a linear-probed head. Diversity comes from data order, learning rate and dropout, or from Baklava, which starts each member from a different checkpoint along the SFT run. Because the fine-tunings are linearly mode connected, the average is a good model. To first order it matches the prediction ensemble. To second order it keeps only mechanisms that are invariant across runs.
+
+<KeyPoints>
+- **WA ≠ ENS under label noise.** With 25% corrupted labels, WA memorises the corrupted examples much less than ENS and is as good or better out of distribution.
+- **An AND-mask over features.** In the toy model a feature's weight scales with p² (p^L for L layers) under WA versus p under ENS.
+- **Efficient.** One RM at RL time, compared with M for prediction ensembles.
+- **Shared biases survive.** If all members rely on length, so does the average. There is also no disagreement signal for uncertainty.
+</KeyPoints>
+
+The experiments use TL;DR summarisation with preference labels from PaLM-L (RLAIF) and PaLM-XXS reward models. In best-of-N, summaries chosen with WARM (M = 6) win up to 92.5% against random SFT samples. In RL, the policy trained with WARM (M = 6, 3,500 steps) reaches a 99.8% win rate against SFT and beats the policy trained with the best single RM. In the authors' words, "a policy RL fine-tuned with WARM has a 79.4% win rate against a policy RL fine-tuned with a single RM" (Ramé et al., abstract).
+
+## Connections
+
+- Prediction ensembles with conservative aggregation: [RM ensembles](/learning-stack/rl/reward-hacking/rm-ensembles/), [Helping or Herding](/learning-stack/rl/reward-hacking/helping-or-herding/).
+- A fix for a bias that every member shares: [ODIN](/learning-stack/rl/reward-hacking/odin/).
+- The over-optimization curve WARM tries to delay: [Scaling laws for RM overoptimization](/learning-stack/rl/reward-hacking/rm-overoptimization-scaling/).
+- Another single-RM approach that filters spurious features: [InfoRM](/learning-stack/rl/reward-hacking/inform/).

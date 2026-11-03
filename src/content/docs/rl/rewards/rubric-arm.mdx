@@ -1,0 +1,83 @@
+---
+title: 'Rubric-ARM: Alternating RL for Rubric-Based Reward Modeling'
+description: Train a rubric generator and a rubric-conditioned judge together with alternating GRPO, using only preference labels, so that rubrics are learned for what helps the judge pick the preferred response.
+sidebar:
+  label: Rubric-ARM
+  order: 60
+paper:
+  kind: paper
+  authors: Ran Xu, Tianci Liu, Zihan Dong, …, Haoyu Wang
+  year: 2026
+  arxiv: '2602.01511'
+  links:
+    paper: https://arxiv.org/abs/2602.01511
+  track: rl
+  tier: extended
+  era: frontier
+  tags: [rubrics, reward-modeling, llm-as-judge, grpo, position-bias]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 1, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Rubric-ARM argues that training the judge on fixed rubrics has lower gradient variance than training the rubric generator against a fixed judge. Using its two variance formulas, compute both for a toy case where the generator produces one of two rubrics with equal probability, under which the judge is right with probability 0.9 and 0.5. Use scalar generator score functions u_r(r₁) = +1 and u_r(r₂) = −1, and unit-norm judge score functions for the correct decision. Say what the extra term means.'
+    covers:
+      - 'Judge phase, conditioned on a fixed rubric: Var = p(1 − p)‖u_j‖². That is 0.09 for p = 0.9 and 0.25 for p = 0.5, so the expected conditional variance is 0.17.'
+      - 'Generator phase: Var = E_r[p(1 − p)‖u_r‖²] + Var_r(p·u_r). The mean conditional variance is 0.17, so the total is 0.17 + Var(0.9, −0.5) = 0.17 + 0.49 = 0.66; the extra term depends on gradient direction as well as reward variation.'
+      - 'The extra 0.49 is cross-rubric inconsistency: different rubrics give different expected rewards, and the generator''s score function points in different directions for different sampled rubrics (it must average to zero, so +1 and −1 here). Equal norms do not justify substituting equal positive gradients.'
+      - 'The paper''s theorem needs an assumption on gradient norms (Assumption 5.3). With unequal norms the comparison can change, which is why the ordering result is an argument under assumptions, not an identity.'
+  - type: mechanism
+    q: 'When Rubric-ARM is used as a reward for policy training, each sample is compared with a reference answer twice, once in each order, and the reward is the average of the two win indicators. Explain what failure this prevents, using the paper''s position-bias measurements for baseline judges, and what it costs.'
+    covers:
+      - 'Pairwise LLM judges often prefer whichever answer is in a given position. RRM-7B''s PPE-IFEval accuracy changes by 46.2 points (75.8 vs 29.6) when the order is flipped. RM-R1-7B changes InfoBench by 11.9 points.'
+      - 'With R = ½(I[sample wins in order 1] + I[sample wins in order 2]), a judge that always picks position 1 gives every sample 0.5, which is zero advantage instead of a systematic bias the policy could exploit.'
+      - 'A consistent win gives 1, a consistent loss gives 0 and an order-dependent verdict gives 0.5, which acts as a built-in "uncertain" value. For iterative DPO, the paper keeps only pairs whose verdict is consistent in both orders.'
+      - 'Cost: two judge calls (plus a rubric) per sample. The judge was also trained with shuffled orders, which is the other half of the fix.'
+  - type: ablation
+    q: 'Two ablations change the Rubric-ARM recipe: swapping the update order (generator first, then judge) and removing the judge''s format reward. Report what each did to the average and to RewardBench2-Precise IF, and explain what each result says about how the two components learn.'
+    covers:
+      - 'Swapping the order drops the average from 74.8 to 72.4 (−2.4), or 76.2 → 74.9 with voting@5. Precise IF falls from 41.9 to 24.4.'
+      - 'This fits the variance argument: a generator trained against an untrained judge gets noisy, rubric-dependent rewards. A judge trained first gives the generator a more reliable signal.'
+      - 'Removing the format reward drops the average from 74.8 to 72.6 (−2.2), or 76.2 → 75.5 with voting. Removing the format reward lowers Precise IF from 41.9 to 25.6, a 16.3-point drop.'
+      - 'The format reward requires the judge to address each criterion before the verdict. Without it, the judge can skip criteria and predict the verdict directly, so the rubric stops shaping the decision.'
+      - 'Caveat: no variance across seeds is reported. The voting@5 gaps (−1.3, −0.7) are small enough to need seeds before they are trusted.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** [Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/) writes rubrics with a fixed strong LLM. Rubric-ARM *learns* the rubric writer. A rubric generator $\pi_r(r\mid x)$ and a judge $\pi_j(c, o\mid x, y_1, y_2, r)$ (both Qwen-3-8B) are trained with alternating GRPO on preference data. Both components learn from preference correctness, that is, whether the judge, reading the rubric, picks the human-preferred response; the judge also receives a format reward for valid per-criterion checks, justification and a final verdict. Rubrics are treated as a latent variable, and the paper relates the alternation to EM. Rubric-ARM reaches a 74.8 average across reward-modeling benchmarks (76.2 with five-judge voting), against 70.1 for the SFT-only Rubric-RM.
+
+## Key idea
+
+**Stage I.** SFT warm-starts both models on synthetic rubrics and judging traces.
+
+**Stage II.** Alternating RL, judge first in every round:
+
+- **Judge step.** Sample and cache one rubric per example from the current generator. Train the judge with GRPO on $R_j = \mathbb{I}[o = o^\star] + R_\text{fmt}$, where the format reward requires per-criterion checks, a justification and a final decision.
+- **Generator step.** Freeze the judge, decode it greedily, and train the generator with $R_r = \mathbb{I}[o = o^\star]$. A rubric is good if it helps this judge get the preference right.
+
+**Why judge first.** With a fixed rubric, the judge's gradient variance is just its Bernoulli uncertainty, $p(1-p)\lVert u_j\rVert^2$. The generator's variance has that term plus a cross-rubric term, $\mathrm{Var}_r(p(r)\,u_r)$, because different sampled rubrics change how often the judge is right. Note that $u_r$ is a vector (a score function), not just a norm: $\mathrm{Var}_r(p(r)\,u_r)$ depends on which direction each rubric's gradient points. A score function averages to zero under its own distribution, so with two equally likely rubrics and one scalar parameter, the scores are $+1$ and $-1$, not two equal positive numbers, and knowing only that the norms are equal does not fix the term's value. Under an assumption on gradient norms (Assumption 5.3), the generator phase is strictly noisier, so the judge is trained first.
+
+**As a policy reward.** Each policy sample is compared with a greedy reference answer in both orders under the same rubric:
+
+$$
+R(q, a) = \tfrac12\big(\mathbb{I}[a \succ a_\text{ref}] + \mathbb{I}[a \succ a_\text{ref}\ \text{(swapped order)}]\big).
+$$
+
+<KeyPoints>
+- **Rubrics are learned for usefulness, not written once.** The generator is rewarded only when its rubric helps the judge recover the human preference.
+- **Training order matters.** Judge-first alternation is justified by a variance decomposition and supported by an ablation.
+- **Format reward keeps the judge honest.** Requiring the judge to check each criterion before the verdict helps most on strict instruction-following tests.
+- **Position bias is designed out.** Shuffled orders in judge training and both-order rewards for policy training remove a large failure of baseline judges.
+</KeyPoints>
+
+## Key results
+
+Across 9 reward-modeling benchmarks (RewardBench Chat/Chat-Hard, RM-Bench, PPE-IFEval, FollowBench, InfoBench, IFBench and others), Rubric-ARM averages 74.8 (76.2 with voting@5). The SFT-only Rubric-RM scores 70.1, an API rubric-plus-judge pipeline 71.3, and a direct API judge 64.9. On WritingPreferenceBench, Rubric-ARM scores 63.2, against 60.3 for Rubric-RM and 59.8 for RM-R1. Ablations: generator-first ordering −2.4 average, and no format reward −2.2. In position-bias tests, flipping the response order changes RRM-7B by 46.2 points on PPE-IFEval, while Rubric-ARM stays stable. As a reward for Qwen2.5-7B-Instruct, DPO with Rubric-ARM reaches 80.4 on IFEval (80.8 with iterative DPO) and 83.7 / 85.0 on InfoBench. Online GRPO with Rubric-ARM rewards also improves instruction following. Only pairwise preference accuracy and instruction-following-style benchmarks are evaluated. There are no human judgements of the generated rubrics.
+
+## Connections
+- **Fixed-rubric predecessor:** [Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/).
+- **Judges that reason before deciding:** [generative reward models](/learning-stack/rl/rewards/generative-reward-models/).
+- **The RL algorithm used for both components:** [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/).
+- **Benchmark caution:** [RewardBench](/learning-stack/rl/rewards/rewardbench/) accuracy does not guarantee downstream utility.
+- **IR parallel:** position bias in pairwise LLM judges matches the order effects studied for LLM relevance assessors and pairwise rerankers. See [LLM-as-a-judge](/learning-stack/evals/methods/llm-as-judge/) and [rubric evaluation](/learning-stack/evals/methods/rubric-evaluation/).
+- **Risk:** a learned rubric is still a proxy that the policy can game. See the [reward hacking](/learning-stack/rl/reward-hacking/) section, especially [U-Sophistry](/learning-stack/rl/reward-hacking/u-sophistry/).

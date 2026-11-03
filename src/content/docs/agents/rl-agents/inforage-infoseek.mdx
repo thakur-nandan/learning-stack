@@ -1,0 +1,84 @@
+---
+title: 'InForage and InfoSeek: information-foraging rewards and open deep-research data'
+description: Two BAAI papers on small search agents — InForage adds an evidence-coverage reward and a step penalty to PPO training, and InfoSeek builds 52K multi-level constraint questions from Wikipedia with an explicit uniqueness check.
+sidebar:
+  label: InForage & InfoSeek
+  order: 85
+paper:
+  kind: paper
+  authors: Hongjin Qian, Zheng Liu (InForage); Ziyi Xia, Kun Luo, Hongjin Qian, Zheng Liu (InfoSeek)
+  year: 2025
+  arxiv: '2509.00375'
+  links:
+    paper: https://arxiv.org/abs/2509.00375
+    code: https://github.com/VectorSpaceLab/InfoSeek
+  track: agents
+  tier: extended
+  era: frontier
+  prereqs: [agents/rl-agents/training-data-synthesis]
+  tags: [search-agent, reward-shaping, information-foraging, data-synthesis, hcsp, browsecomp-plus]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 1, T: 2, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'InForage''s reward is R = 0.95^max(0, T−2) · (R_outcome + 0.2 · R_gain), where R_outcome is exact match and R_gain is the fraction of the 3 gold URLs retrieved. Score four rollouts: (A) correct in 2 steps, 1 gold URL found; (B) correct in 6 steps, all 3 found; (C) wrong in 5 steps, 2 found; (D) wrong in 2 steps, none found. Which does the reward prefer, A or B, and how many extra steps can full coverage pay for?'
+    covers:
+      - 'A: 1 × (1 + 0.2/3) ≈ 1.067. B: 0.95^4 ≈ 0.815 × 1.2 ≈ 0.977. C: 0.95^3 ≈ 0.857 × 0.133 ≈ 0.114. D: 0.'
+      - 'A beats B: the step penalty (×0.815 for 4 extra steps) outweighs the largest possible coverage bonus (0.2).'
+      - 'Break-even for going from 1/3 to full coverage: 0.95^k × 1.2 > 1.067, i.e. 0.95^k > 0.889, so k ≤ 2 extra steps.'
+      - 'The coverage term mainly separates wrong rollouts (C vs D), giving partial credit for good searching when the answer is missed; this needs gold URLs, which only InForage''s own data has.'
+  - type: mechanism
+    q: 'InfoSeek''s Table 5 trains the same 3B model either on NQ+HotpotQA or on InfoSeek and evaluates on BrowseComp-Plus: 3.0% accuracy with 1.39 search calls vs 16.5% with 8.24 calls. Explain, through what an outcome-only reward reinforces, why the training questions change how many searches the agent makes at test time.'
+    covers:
+      - 'With outcome-only reward, any behaviour that reaches the right answer on training items is reinforced; extra searches are only reinforced if they are needed to get reward.'
+      - 'NQ and HotpotQA are usually solved with 1–2 searches, so the policy learns to answer after a call or two; longer searches add context and failure risk with no extra reward.'
+      - 'InfoSeek items are built so that no single clue identifies the answer, so rollouts that search more succeed more often and are reinforced; the policy learns to keep searching.'
+      - 'At test time on BrowseComp-Plus, the NQ-trained agent stops too early (1.39 calls), which caps accuracy regardless of retriever quality.'
+  - type: critique
+    q: 'InfoSeek reports that its 3B InfoSeeker scores 16.5% on BrowseComp-Plus with BM25, above Gemini 2.5 Flash (15.5%) and Qwen3-32B (3.5%). What differs between these systems besides the model, and what comparison would show how much of the gain comes from the InfoSeek data?'
+    covers:
+      - 'InfoSeeker runs its own workflow: several queries in parallel per step and a separate Refiner agent that condenses results; the other models run a different, simpler search loop, so the scaffold differs.'
+      - 'InfoSeeker was trained with rejection-sampled SFT from a 72B teacher, then RL; the comparison mixes data, teacher distillation, workflow and model.'
+      - 'Table 5 (NQ+HQA vs InfoSeek) is closer to a data ablation, but it is not stated that both runs used the same SFT stage.'
+      - 'A clean test: same base model, workflow, SFT and RL budget, swapping only the training set (InfoSeek, ORBIT, WebShaper, NQ+HQA), with several seeds; also report accuracy at matched numbers of search calls.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+
+**TL;DR.** Two papers from BAAI study small (3B) search agents. **InForage** (2505.09316, "Scent of Knowledge") adds two terms to the outcome reward: credit for retrieving the gold evidence URLs, and a per-step penalty. It also contributes a 20K-question web dataset built from human browsing. **InfoSeek** (2509.00375, "Open Data Synthesis for Deep Research") treats a deep-research question as a tree of constraints, generates 52K such questions from Wikipedia with two agents, checks that each has a unique answer, and trains InfoSeeker-3B on them. InfoSeek's evaluation setup and InfoSeeker baseline are what [ORBIT](/learning-stack/agents/rl-agents/orbit/) compares against.
+
+> **Second paper on this page: InForage.** *Scent of Knowledge: Optimizing Search-Enhanced Reasoning with Information Foraging.* Hongjin Qian, Zheng Liu. 2025. [arXiv 2505.09316](https://arxiv.org/abs/2505.09316). The bibliographic card above is InfoSeek's (2509.00375).
+
+## Key idea
+
+**InForage reward.** Following information-foraging theory (people follow "scent" to "patches" of information), a rollout is scored as
+
+$$
+R = \beta^{\max(0,T-2)}\,\big(R_\text{outcome} + \alpha\, R_\text{gain}\big),\qquad R_\text{gain} = \max_t\ \mathcal C\Big(\textstyle\bigcup_{\tau\le t}\mathcal K_\tau,\ \mathcal D^*\Big),
+$$
+
+where $\mathcal K_\tau$ is what was retrieved at step $\tau$, $\mathcal D^*$ the gold evidence set, $\mathcal C$ coverage, $T$ the number of steps, $\alpha = 0.2$ and $\beta = 0.95$. Two steps (one search, one answer) are free. The gain and penalty terms apply only to InForage's own data, which records gold URLs; NQ and HotpotQA get the outcome reward alone. **Data:** annotators start from a seed claim, search Google and collect at least three non-redundant bridging claims; GPT-4o writes the question and humans verify 500 of them. GPT-4o then acts as the annotator to scale to 20K (19.5K train, 500 test), over about 80K web pages from January–March 2025. **Training:** SFT on 4K trajectories written by Qwen2.5-72B, then 300 steps of PPO.
+
+**InfoSeek data.** A *hierarchical constraint satisfaction problem* defines the answer as the intersection of the sets picked out by its own constraints and by the answers to its sub-problems; flat constraint problems and multi-hop chains are special cases. Two failure modes are named: *underdetermined* (several answers fit) and *overdetermined* (one constraint already fixes the answer). A **Planner** agent decides the next action and a **Browser** agent reads Wikipedia pages: (1) pick a root entity, which becomes the answer; (2) *blur* a node by attaching several claims that together, but not individually, identify it; (3) deepen the tree through a hyperlink dependency; (4) stop and have an LLM write the question. Quality checks remove questions that Qwen2.5-32B answers without search (about 2%), and require Gemini 2.5 Flash to reach the answer from the gold pages plus distractors, dropping items with wrong, multiple or no answers. **InfoSeeker** uses parallel multi-query search with a Refiner agent that condenses results, rejection-sampled SFT from a Qwen2.5-72B teacher, then GRPO with a binary reward (format and answer both correct).
+
+<KeyPoints>
+- InForage: outcome reward plus a gold-evidence coverage bonus, multiplied by 0.95 per extra step; trained with PPO.
+- InfoSeek: questions as trees of constraints, built by a Planner and Browser over Wikipedia, with an explicit check for unique answers.
+- InfoSeek is cheap and large: 52,138 QA pairs for about 572 dollars in total.
+- The coverage reward needs gold evidence, so it does not transfer to datasets without recorded sources.
+</KeyPoints>
+
+## Key results
+
+Both papers use Qwen2.5-3B and EM on seven Wikipedia QA sets.
+
+**InForage (2505.09316).** InForage-3B averages 41.0 including its own test set (Table 1), against 35.6 for Search-R1 trained with GRPO; ablations (Fig. 2) show that removing the coverage term hurts on every dataset, and removing the step penalty hurts on all but InForage's own test set.
+
+**InfoSeek (2509.00375).** InfoSeeker-3B averages 43.5 in InfoSeek v1's Table 3 (InForage-3B 40.6, AutoRefine 39.6; ORBIT's copy of this row reads 42.7). On BrowseComp-Plus with BM25 (Table 4), InfoSeeker-3B reaches 16.5% with 8.24 search calls per question, against 15.5% for Gemini 2.5 Flash, 19.0% for Gemini 2.5 Pro, 55.9% for GPT-5 and 3.9% for Search-R1-32B. Several baseline rows in both papers are copied from earlier work rather than rerun. InfoSeek's own comparison table lists InForage's data as not released.
+
+## Connections
+
+- [ORBIT](/learning-stack/agents/rl-agents/orbit/) states that it replicates InfoSeek's evaluation setting (BGE-M3, top-5), but uses a June 2024 Wikipedia dump while InfoSeek's Appendix A.2 reports Wikipedia-25; it reproduces InfoSeeker on Qwen3-4B as its matched baseline.
+- [Training-data synthesis](/learning-stack/agents/rl-agents/training-data-synthesis/) compares InfoSeek and InForage with the other pipelines.
+- [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) supplies the fixed 100K-page corpus behind InfoSeek's deep-research numbers.
+- [PPO](/learning-stack/rl/fundamentals/ppo/) and [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) are the optimizers used by InForage and InfoSeeker.

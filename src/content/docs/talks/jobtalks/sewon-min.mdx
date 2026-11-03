@@ -1,0 +1,112 @@
+---
+title: Sewon Min — Rethinking Data Use in Large Language Models
+description: Job-season research talk (Spring 2024). From how LMs use data, to nonparametric LMs, to responsible data use.
+sidebar:
+  label: Sewon Min (UC Berkeley)
+  order: 10
+paper:
+  kind: talk
+  authors: Sewon Min
+  year: 2024
+  venue: Research talk, Spring 2024 (recording by Sasha Rush). Now Assistant Professor, UC Berkeley EECS
+  links:
+    video: https://www.youtube.com/watch?v=DIwzr0w-IwM
+    paper: https://digital.lib.washington.edu/researchworks/items/250a3c4f-b19f-4b0c-997e-2ffa1e1e2357
+    site: https://www.sewonmin.com/
+  track: talks
+  tier: core
+  era: frontier
+  tags: [job-talk, nonparametric-lm, retrieval, in-context-learning, data]
+  minutes: 50
+  rubric: {F: 1, S: 1, L: 1, T: 2, Q: 2, R: 2}
+questions:
+  - type: derive
+    q: 'A kNN-LM, as used in SILO, outputs P(y|x) = λ·P_LM(y|x) + (1 − λ)·P_kNN(y|x). Take λ = 0.75. For a rare entity token y, the parametric LM gives P_LM = 0.02 and the datastore gives P_kNN = 0.60. (a) Compute P(y|x). (b) The owner of every document whose neighbours vote for y opts out and those entries are deleted, so P_kNN(y|x) = 0. Recompute. (c) The datastore stores one key per token: estimate its raw size for 1B tokens with 2,048-dim fp16 keys, and say what this implies for serving.'
+    covers:
+      - '(a) 0.75·0.02 + 0.25·0.60 = 0.015 + 0.15 = 0.165, about 8× the parametric probability.'
+      - '(b) 0.75·0.02 + 0 = 0.015. Opt-out removes the datastore''s contribution exactly, but the parametric floor stays: whatever the LM learned from similar text in training is untouched. This is why SILO trains parameters only on low-risk data.'
+      - '(c) 10⁹ × 2,048 × 2 bytes ≈ 4.1 TB of keys before compression. Hence approximate nearest-neighbour search (FAISS, with a probe count trading accuracy for speed).'
+      - 'Serving cost: kNN-LM searches the index at every generated token, while retrieval-in-context (RIC-LM) retrieves a text block and conditions on it. SILO''s speed comparison has parametric > RIC-LM > kNN-LM, and larger datastores are slower.'
+  - type: mechanism
+    q: 'NPM removes the softmax over a fixed vocabulary and instead scores phrases in a reference corpus. Explain mechanistically why this helps with a rare entity split into many BPE pieces (e.g. "Thessaloniki") or with words in an unseen script, and why training needs span masking that guarantees the masked span also occurs elsewhere in the batch.'
+    covers:
+      - 'A vocabulary softmax must produce a rare multi-piece entity one low-probability token at a time, and the output layer is a low-rank bottleneck. NPM retrieves the whole span by matching start and end vectors, so any phrase in the corpus is one retrieval away, however rare its pieces.'
+      - 'The output space is whatever is in the corpus, so rare or new strings (non-Latin script, new facts after a corpus update) can be predicted without changing parameters.'
+      - 'Training is contrastive: the [MASK_s]/[MASK_e] vectors of a masked span must retrieve the same phrase from other sequences. Retrieving from the full corpus each step is too expensive, so the batch acts as the corpus (in-batch positives and negatives).'
+      - 'In-batch training needs a positive to exist, hence masking only spans that co-occur in other sequences of the batch. Otherwise many masked spans would have no target and no learning signal.'
+  - type: ablation
+    q: 'SILO''s kNN-LM uses one model in two roles: the encoder that produces datastore keys and queries, and the parametric LM that produces P_LM. That model was trained only on permissive data. Predict what happens to out-of-domain perplexity if you (a) swap in Pythia (trained on the Pile) as the encoder only, (b) swap in Pythia as the parametric LM only. What does the answer imply about why kNN-LM generalised better than RIC-LM?'
+    covers:
+      - 'SILO Figure 4: replacing the parametric LM with Pythia recovers most of the gap; replacing only the encoder helps marginally. The parametric component is sensitive to domain shift, the encoder fairly robust.'
+      - 'Reason: the encoder only has to place similar contexts near each other, which transfers across domains. Predicting the next token from parameters needs domain knowledge the permissive corpus lacks.'
+      - 'RIC-LM routes all retrieved evidence through the parametric LM''s input, so it is bottlenecked by the weak component. kNN-LM mixes the datastore distribution directly into the output, bypassing it.'
+      - 'The paper''s two directions follow: scale the datastore (beyond 1B tokens) and lean more on the nonparametric distribution, toward an NPM-style model.'
+  - type: critique
+    q: 'SILO argues that data removed from the datastore is guaranteed not to contribute to predictions. Its evidence: removing the other six Harry Potter books from a 1.024B-token Books3 datastore pushes perplexity on a held-out book back toward the parametric-only model. What does this guarantee cover, what does it not cover, and what experiment would expose the gap?'
+    covers:
+      - 'Covered: exact, example-level removal of a datastore entry''s influence with no retraining, which parameter-level unlearning cannot promise.'
+      - 'Not covered: the same content reaching the permissive training set through quotes, summaries or near-duplicates; copies under other owners still in the datastore; the encoder itself. Opt-out works per document, while the legal concern is about content.'
+      - 'Perplexity is distributional. It does not show whether verbatim reproduction of protected text drops, which is the copyright-relevant behaviour.'
+      - 'Experiment: search the parametric training data for quotations and near-duplicates of the opted-out work; measure verbatim extraction under prompted continuation with and without the work in the datastore; repeat with paraphrased copies left in.'
+  - type: design
+    q: 'You are building a search agent over a news archive that grows by 1M documents a day, must honour takedown requests within an hour, and has a p95 latency budget of 2 s for answers of about 300 tokens. Choose between a parametric model fine-tuned weekly, retrieval-in-context, a kNN-LM-style token-level datastore, or a hybrid, and say how you would validate the choice.'
+    covers:
+      - 'Freshness and takedowns push knowledge out of the weights: a datastore is updated or filtered without retraining, and deleted entries stop contributing at once.'
+      - 'Latency: a token-level lookup on each of ~300 generated tokens multiplies index cost, and SILO reports kNN-LM slower than RIC-LM, both slower than parametric. A few retrieval calls per answer fit 2 s far more easily.'
+      - 'A defensible hybrid: retrieval-in-context for answering, with document-level attribution for takedowns; add kNN-style interpolation only if measurements show long-tail entities are missed.'
+      - 'Validate: accuracy on questions about documents added in the last day, a takedown test (delete documents and check that answers and citations change), p95 latency under load, and long-tail entity accuracy.'
+---
+
+import WatchClip from '../../../../components/WatchClip.astro';
+import KeyPoints from '../../../../components/KeyPoints.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+<KeyPoints>
+- **One thesis, several papers:** every section answers "how should LMs use data?"
+- **Provenance:** a job-season research talk (Sasha Rush describes it as a Spring 2024 research talk); not confirmed as a hiring-committee recording. The paper table below is matched to chapters by theme; slides would be needed to confirm each paper was presented.
+- **Arc:** understand current LMs → diagnose them (ICL analysis) → propose a new paradigm (nonparametric LMs) → show a societal payoff (legal risk, attribution) → future directions.
+- **For an IR researcher:** retrieval appears as the *answer to a modeling question*, not as a pipeline component. That framing reaches a general CS hiring committee.
+</KeyPoints>
+
+## Talk arc
+
+<Diagram name="talk-arc-sewon-min" caption="Original sketch of the talk's narrative, built from this page's chapter list and key points. Times are chapter starts in the video; the papers are a thematic match, not confirmed from slides." />
+
+## Chapters (from the video)
+
+<WatchClip title="Introduction and motivation" href="https://www.youtube.com/watch?v=DIwzr0w-IwM" start="0:00" end="6:02" speaker="Sewon Min" />
+<WatchClip title="Understanding language models" href="https://www.youtube.com/watch?v=DIwzr0w-IwM" start="6:02" end="8:53" />
+<WatchClip title="In-context learning analysis" href="https://www.youtube.com/watch?v=DIwzr0w-IwM" start="8:53" end="22:05" />
+<WatchClip title="Nonparametric language models" href="https://www.youtube.com/watch?v=DIwzr0w-IwM" start="22:05" end="36:43" />
+<WatchClip title="Responsible language modeling" href="https://www.youtube.com/watch?v=DIwzr0w-IwM" start="36:43" end="44:05" />
+<WatchClip title="Future directions and conclusion" href="https://www.youtube.com/watch?v=DIwzr0w-IwM" start="44:05" />
+
+The recording's sound is low; use headphones. A shorter version opens the [Allen School colloquium of Jan 11, 2024](https://www.youtube.com/watch?v=jO8aHrkMF58) (she is the first of several speakers).
+
+## Papers behind each section (thematic match)
+The ICL finding is scoped to its experiments: with the models and classification/multi-choice tasks studied, replacing gold labels with random ones cost little. It is not a general rule that label correctness is irrelevant.
+
+
+| Section | Papers |
+|---|---|
+| In-context learning analysis | [Rethinking the Role of Demonstrations](https://arxiv.org/abs/2202.12837); [MetaICL](https://arxiv.org/abs/2110.15943) |
+| Nonparametric LMs | [NPM: Nonparametric Masked Language Modeling](https://arxiv.org/abs/2212.01349); [REPLUG](https://arxiv.org/abs/2301.12652) |
+| Responsible LM | [SILO Language Models](https://arxiv.org/abs/2308.04430) |
+| Evaluation | [FActScore](https://arxiv.org/abs/2305.14251) |
+
+Thesis: *Rethinking Data Use in Large Language Models* (University of Washington, 2024), linked in the card above.
+
+## What to borrow for your own job talk
+- Name the talk after a **question**, not a method.
+- Spend real time on a **diagnosis** before your solution; it makes the solution feel necessary.
+- End the technical part with a **non-technical payoff** (here, legal risk and attribution) to widen the audience.
+
+## Technical preparation (from the papers, not the recording)
+
+Read this before the questions below. The section-to-paper match above is thematic, so these mechanisms come from the papers: [SILO](https://arxiv.org/abs/2308.04430) and [NPM](https://arxiv.org/abs/2212.01349). The site has no separate note on either.
+
+**The kNN-LM datastore used in SILO.** Build one key-value pair per token of the datastore text: the value is the token, and the key is the encoder's representation of the prefix that precedes it. At test time, encode the current prefix, find the nearest keys, and let each neighbour vote for its stored next token, with weight falling with distance. Normalising the votes gives P_kNN(y | x), which is mixed with the parametric LM: P(y | x) = λ · P_LM(y | x) + (1 − λ) · P_kNN(y | x), with λ a fixed hyperparameter. In SILO the parametric LM is trained only on permissively licensed text, and higher-risk text sits in the datastore, where it can be attributed and removed.
+
+**Worked example.** With λ = 0.5, P_LM = 0.1 and P_kNN = 0.4, P = 0.05 + 0.2 = 0.25. Deleting every datastore entry that votes for y removes the second term, leaving 0.05: opt-out removes the datastore's contribution, but not what the parametric model already learned.
+
+**NPM.** NPM replaces the softmax over a fixed vocabulary with a nonparametric distribution over phrases in a reference corpus, and fills a masked span by retrieving from that corpus. It is trained with a contrastive objective and an in-batch approximation to full-corpus retrieval. That is why rare or multi-piece entities need not be assembled token by token from a vocabulary.

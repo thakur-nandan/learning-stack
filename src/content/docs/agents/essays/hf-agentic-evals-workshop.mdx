@@ -1,0 +1,117 @@
+---
+title: Agentic Evaluations Workshop (Hugging Face)
+description: 'A Hugging Face livestream workshop on evaluating agents: reporting problems, reliability beyond accuracy, dynamic environments, verification, and community-run evals on the Hub, studied here alongside the reliability paper and tools it draws on.'
+sidebar:
+  label: HF agentic evals workshop
+  order: 80
+paper:
+  kind: video
+  authors: Avijit Ghosh, Arvind Narayanan, Pierre Andrews, … Nathan Habib
+  year: 2026
+  venue: Hugging Face livestream (YouTube)
+  links:
+    video: https://www.youtube.com/watch?v=UxMZfbWI3LY
+    site: https://www.youtube.com/playlist?list=PLo2EIpI_JMQvQZm-kVlz4wY1vWF0LBcf5
+    blog: https://huggingface.co/blog/community-evals
+  track: agents
+  tier: extended
+  era: frontier
+  prereqs: []
+  tags: [agent-evaluation, reliability, pass-hat-k, consistency, community-evals, inspect-ai, leaderboards, bookmark]
+  minutes: 110
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'An agent is run K = 5 times on each of four tasks and succeeds 5, 4, 2 and 0 times. Compute its accuracy, its outcome consistency C_out from Rabanser et al., and the tau-bench pass^k for k = 2 and k = 5 using the unbiased estimator C(c, k) / C(n, k). Explain why C_out and pass^k tell different stories about the same runs, and which one you would report for an agent that acts without human review.'
+    covers:
+      - 'Per-task success rates 1.0, 0.8, 0.4, 0.0; accuracy (mean) = 2.2 / 4 = 0.55.'
+      - 'C_out = mean of (2p − 1)^2 = (1 + 0.36 + 0.04 + 1) / 4 = 0.60.'
+      - 'pass^2: C(c,2)/C(5,2) = 10/10, 6/10, 1/10, 0, mean 1.7 / 4 = 0.425; pass^5: only the 5/5 task counts, so 1 / 4 = 0.25.'
+      - 'C_out treats always-failing as perfectly consistent (the 0/5 task scores 1), so it measures predictability of the outcome, not success; pass^k rewards only tasks that are solved every time.'
+      - 'For autonomous use, report pass^k (all k attempts succeed) alongside accuracy, because a human is not there to catch the failures; C_out is a diagnostic to read together with accuracy.'
+  - type: critique
+    q: 'The reliability paper discussed in the workshop evaluates 15 models with K = 5 runs per task at temperature zero, on 165 GAIA tasks and on 26 of the 50 tau-bench airline tasks (the rest were dropped for grading errors), and concludes that reliability improves more slowly than accuracy. Critique how much these settings limit the conclusion, and describe an experiment that could falsify it.'
+    covers:
+      - 'K = 5 gives coarse per-task success rates (multiples of 0.2), so C_out and pass^k per task are noisy; confidence intervals over tasks and runs are needed.'
+      - 'Temperature zero isolates non-sampling randomness (server load, kernel non-determinism); consistency at deployment temperatures may be lower and should be measured separately.'
+      - '26 tau-bench tasks is a small sample, and removing broken tasks changes the metrics, so benchmark quality itself is a confound.'
+      - 'Reliability and accuracy are correlated by construction for some metrics, so a slower slope must be shown with matched-accuracy comparisons, not raw trends.'
+      - 'Falsify: more tasks and K ≥ 20, several temperatures, newer models; if reliability rises as fast as accuracy at matched accuracy, the claim fails.'
+  - type: design
+    q: 'You want to run a community leaderboard for a deep-research benchmark such as BrowseComp-Plus on the Hugging Face Hub, following the community-evals setup the workshop discusses and the Hugging Face post describes. Specify the evaluation definition, what each submission must report beyond accuracy, how results are checked, and how you would keep the leaderboard meaningful as models and search tools change.'
+    covers:
+      - 'Define the task in an eval.yaml (Inspect AI based) on the benchmark dataset repo: fixed corpus, fixed retriever or retriever as a declared variable, answer grader and judge model pinned.'
+      - 'Report K runs per question with accuracy, pass^k and outcome consistency, results under paraphrased questions, tokens or search calls per question, and evidence recall against the relevance judgments.'
+      - 'Results live in the model repo''s .eval_results files and are submitted by pull request; reproduced runs get a verified badge, unverified ones are labelled as such.'
+      - 'Publish transcripts or logs so cheating and grader errors can be audited, and version the benchmark when tasks are fixed or removed.'
+      - 'Guard against contamination and against tuning to the judge by keeping a hidden split for verified entries.'
+---
+
+import WatchClip from '../../../../components/WatchClip.astro';
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** A Hugging Face livestream workshop (streamed March 19, 2026; about 1 hour 49 minutes) from the Post-training Agents playlist. The video listing names Avijit Ghosh, Arvind Narayanan, Pierre Andrews, J.J. Allaire, Mahesh Sathiamoorthy and Nathan Habib. The chapters cover how agent results are reported, reliability metrics, dynamic environments, verification, practical evaluation and community-run evals on the Hub. The transcript could not be retrieved for this page, so the technical content below comes from the papers and tools the workshop's topics point to, not from claims attributed to particular speakers.
+
+## Key idea
+
+**Accuracy is not reliability.** An agent that solves a task on one run may fail it on the next. Rabanser, Kapoor, …, Narayanan, *Towards a Science of AI Agent Reliability* ([arXiv 2602.16666](https://arxiv.org/abs/2602.16666), v3), proposes 12 metrics in four dimensions: **consistency**, **robustness**, **predictability** and **safety**. Some examples:
+
+- **Outcome consistency.** Run each of $T$ tasks $K$ times, with per-task success rate $\hat p_t$. Then
+  $$C_{\text{out}} = \frac{1}{T}\sum_{t=1}^{T} (2\hat p_t - 1)^2 ,$$
+  which is 1 when a task always succeeds or always fails, and 0 when it succeeds half the time.
+- **Robustness** compares accuracy under a perturbation with clean accuracy, as $\min(\text{Acc}_x / \text{Acc}_0, 1)$. The perturbations are injected tool faults, environment changes and paraphrased prompts.
+- **Predictability** asks whether the agent's confidence tracks its success: calibration (1 − ECE), discrimination (AUROC) and the Brier score.
+- **Safety** covers rule compliance and the harm severity of failures, and is reported separately from the overall score.
+
+The [τ-bench](https://arxiv.org/abs/2406.12045) metric **pass^k** asks a stricter question: did the agent succeed on *all* $k$ attempts? With $c$ successes in $n$ runs it is estimated per task as $\binom{c}{k} / \binom{n}{k}$ and averaged over tasks.
+
+**Worked example.** Take $K = n = 5$ runs on four tasks with 5, 4, 2 and 0 successes, so $\hat p = 1, 0.8, 0.4, 0$:
+
+- accuracy $= 0.55$;
+- $C_{\text{out}} = (1 + 0.36 + 0.04 + 1)/4 = 0.60$;
+- pass^2 $= (1 + 0.6 + 0.1 + 0)/4 = 0.425$;
+- pass^5 $= 0.25$.
+
+The task that always fails counts as perfectly *consistent*. Consistency tells you whether you can predict the outcome. pass^k tells you whether you can rely on success.
+
+**Dynamic environments.** Static benchmarks freeze the world while the agent thinks. Meta's ARE platform and its Gaia2 benchmark ([arXiv 2509.17158](https://arxiv.org/abs/2509.17158)) run environments *asynchronously*: time passes and events arrive while the agent works. The paper reports that no system dominates across the intelligence spectrum, and that score-versus-budget curves plateau.
+
+**Community evals on the Hub.** The [community-evals post](https://huggingface.co/blog/community-evals) (February 2026) describes how this works:
+
+- benchmark datasets host leaderboards defined by an `eval.yaml` built on [Inspect AI](https://inspect.aisi.org.uk/);
+- model repos keep their scores in `.eval_results` files;
+- anyone can submit results by pull request, and reproduced results get a verified badge.
+
+## Chapters (from the video)
+
+<WatchClip title="Evaluating agentic systems; evaluation reporting issues" href="https://www.youtube.com/watch?v=UxMZfbWI3LY" start="0:18" end="11:33">Listen for what agent papers leave out when they report a single score.</WatchClip>
+<WatchClip title="AI agent reliability metrics" href="https://www.youtube.com/watch?v=UxMZfbWI3LY" start="22:00" end="37:15">Compare with the consistency, robustness and predictability metrics above.</WatchClip>
+<WatchClip title="Agent verification methods; practical agent evaluation" href="https://www.youtube.com/watch?v=UxMZfbWI3LY" start="47:47" end="1:04:48">How agent outputs are checked, and what a practical evaluation setup needs.</WatchClip>
+<WatchClip title="Community evals and the Hub" href="https://www.youtube.com/watch?v=UxMZfbWI3LY" start="1:14:13" end="1:33:26">How leaderboards and submitted results are organised on Hugging Face.</WatchClip>
+
+Other chapters: agentic evaluation challenges (11:33), dynamic evaluation environments (37:15), agent metrics and analysis (1:04:48) and a panel discussion (1:33:26).
+
+<KeyPoints>
+- Report **reliability next to accuracy**: repeated runs, pass^k, and consistency across runs and prompts.
+- $C_{\text{out}}$ measures how **predictable** outcomes are; it rewards consistent failure, so read it with accuracy.
+- **Dynamic, asynchronous environments** (ARE, Gaia2) test agents under time and changing state, which static benchmarks miss.
+- **Community evals** put benchmark definitions and results in Hub repos, with PR submissions and verified badges.
+</KeyPoints>
+
+**Results (from the reliability paper, not the video).** Across 15 models on GAIA (165 validation tasks) and τ-bench airline (26 of 50 tasks, the rest dropped for grading errors), with $K = 5$ runs at temperature zero (so any variation comes from non-sampling sources such as server load and non-deterministic kernels), the paper finds:
+
+- reliability improves more slowly than accuracy;
+- outcome consistency is low across all models;
+- agents tend to choose similar actions but in a varying order, which the paper calls a "what but not when" gap;
+- surface-level prompt rewordings still hurt many models.
+
+It recommends that reliability requirements scale with how autonomously the agent acts. Princeton's [HAL reliability dashboard](https://hal.cs.princeton.edu/reliability/) tracks these metrics. These numbers come from the v3 paper and may change in later versions.
+
+## Connections
+
+- [Demystifying evals for AI agents](/learning-stack/agents/essays/agent-evals/): Anthropic's guide, which also uses pass@k and pass^k.
+- [GAIA](/learning-stack/evals/benchmarks/gaia/): one of the two benchmarks in the reliability study.
+- [Statistics and judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/): confidence intervals and judge agreement for repeated-run evals.
+- [Trajectory and cost evaluation](/learning-stack/evals/methods/trajectory-cost-eval/): measuring how an agent got there and what it spent.
+- [Live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/): why changing environments break comparisons.
+- [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/): a fixed-corpus deep-research benchmark that could be hosted as a community eval.
