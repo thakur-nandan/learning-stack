@@ -1,0 +1,115 @@
+---
+title: 'The MiniMax-M2 Series: Mini Activations Unleashing Max Real-World Intelligence'
+description: MiniMax's report on the M2 / M2.5 / M2.7 series (229.9B total, 9.8B active, full GQA attention, 192K context), read for agent training. It covers large data pipelines for SWE, app development, terminal and "cowork" tasks; CISPO with reward-to-go and process/speed rewards; mixed-domain RL; and the Forge agent-native RL system (windowed FIFO, prefix-tree merging, white- and black-box agents). It also explains why MiniMax dropped linear attention.
+sidebar:
+  label: MiniMax-M2
+  order: 29
+paper:
+  kind: paper
+  authors: Aili Chen, Aonian Li, Baichuan Zhou, …, Ziyue Ge (MiniMax)
+  year: 2026
+  arxiv: '2605.26494'
+  links:
+    paper: https://arxiv.org/abs/2605.26494
+  track: pretraining
+  tier: extended
+  era: frontier
+  tags: [moe, agentic-rl, cispo, rl-infra, async-rl, swe, terminal, environment-synthesis, interleaved-thinking]
+  minutes: 35
+  rubric: { F: 1, S: 2, L: 1, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Forge throughput tricks. (a) Prefix-tree merging: a group of 8 completions shares a 20K-token prompt-plus-history prefix, and each adds 4K new tokens. How many tokens does a forward pass process with and without merging, and why is the loss unchanged? (b) Windowed FIFO: the generation queue holds N = 10 trajectories T0…T9, the head is i = 0, and W = 0.3N. T0 is still running; T1, T2 and T5 have finished. Which can the trainer fetch now, and what happens when T0 finishes?'
+    covers:
+      - '(a) Without merging: 8 × (20K + 4K) = 192K tokens. With merging: 20K + 8 × 4K = 52K tokens, about 3.7× fewer. The report quotes speedups of up to 40× on its workloads.'
+      - 'Causal attention gives identical prefix activations whether the prefix is computed once or k times. The tree is split back into samples before the loss, so the result is mathematically equivalent to independent-sample training.'
+      - '(b) W = 3, so the window is [T0, T2]. The trainer may fetch T1 and T2 (greedy within the window) but not T5, which is beyond it.'
+      - 'When T0 finishes and is consumed, the window advances. W trades distributional consistency (strict FIFO, W = 1) against throughput (greedy, W = N). Greedy fetching biases batches toward short, fast trajectories.'
+  - type: mechanism
+    q: 'M2 trains with CISPO using IS weights clipped to [0, 1+ε_high], a reward-to-go advantage, and per-step rewards r_t = α·r_process + β·r_speed + r_perf. Each (s_t, a_t) pair is its own training sample. Explain why each choice suits long agent trajectories with context management.'
+    covers:
+      - 'Clipping to [0, 1+ε_high]: the upper bound limits large updates. A lower bound of 0 lets actions that became improbable be down-weighted aggressively. As in M1, no token''s gradient is dropped entirely by PPO-style clipping.'
+      - 'Reward-to-go minus a trajectory baseline credits each action only with rewards that come after it, which lowers variance over trajectories of up to 192K tokens with thousands of actions.'
+      - 'Process rewards penalize language mixing and tool-format errors and reward well-structured reasoning. The speed reward h(T_completion/T_baseline) decreases with wall-clock time and encourages parallel tool calls and sub-agents.'
+      - '(s_t, a_t) samples mean the policy does not need to know whether s_t came from appending, truncating or rewriting the history. This is how black-box agents with their own context management can be trained.'
+  - type: critique
+    q: 'MiniMax-Text-01 and M1 used lightning (linear) attention; M2 returns to full GQA attention. Summarize MiniMax''s stated reasons and judge whether they generalize, given that Kimi K3 (KDA) and DeepSeek-V3.2 / GLM-5 (DSA) chose efficient attention.'
+    covers:
+      - 'Evaluation difficulty: hybrid models matched full attention on MMLU, BBH, MATH and LongBench, but at scale they showed deficits in complex multi-hop reasoning. Proxy metrics correlated only weakly with downstream performance.'
+      - 'Hybrid sliding-window variants trained for hundreds of billions to trillions of tokens degraded retrieval, multi-hop reasoning and in-context learning, and the gap widened after SFT.'
+      - 'Infrastructure: linear attention is memory-bound, sensitive to low precision, lacks native prefix caching (which matters for RL rollouts with shared prefixes) and has unclear speculative-decoding support.'
+      - 'Counterpoint: DSA keeps full MLA keys and selects top-k, and K3 interleaves Gated MLA with KDA. These are partial-sparsity designs, and the reports claim parity. MiniMax''s finding is about its specific variants and benchmarks, and it expects sub-quadratic attention to matter more later.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** The MiniMax-M2 report covers M2, M2.5 and M2.7. The model is small for its class: 229.9B total and **9.8B active** parameters, 62 layers, full GQA attention (48 query / 8 KV heads), 256 experts with 8 active per token, sigmoid gating, 3 MTP modules, a 192K context, and 29.2T pretraining tokens.
+
+The report is mostly about agents:
+- **data pipelines** for SWE, app development, terminal and "cowork" tasks (search, office, finance);
+- **interleaved-thinking SFT**;
+- **CISPO RL** with dense process and speed rewards, mixed across domains;
+- **Forge**, an agent-native RL system that trains both white-box and black-box agents.
+
+All numbers are vendor-reported.
+
+## Key idea
+
+**Treat the agent harness as part of the environment.** The policy emits $a_t$ given whatever context $s_t$ the harness shows it. Context management, memory and sub-agents count as environment dynamics. Training samples are individual $(s_t,a_t)$ pairs, and credit still flows at the episode level:
+
+$$
+\hat A_{i,t}=\sum_{p=t}^{T} r_p - B_i,\qquad r_t=\alpha\, r^{\text{process}}_t+\beta\, r^{\text{speed}}_t + r^{\text{perf}}_t,\qquad r^{\text{speed}}_t=h\!\left(\tfrac{T_{\text{completion}}}{T_{\text{baseline}}}\right).
+$$
+
+The policy loss is CISPO from [MiniMax-M1](/learning-stack/pretraining/reports/minimax-m1/), with IS weights clipped to $[0, 1+\epsilon^{IS}_{high}]$.
+
+<KeyPoints>
+- **White-box vs black-box agents.** For white-box agents, Forge implements the context-management transition itself, so training sees the true inference-time state distribution. Black-box agents only call the Gateway, and Forge records the visible $(s_t,a_t,o_t)$ tuples. "Black-box" here means an opaque agent harness, not a model whose weights cannot be updated: the policy behind the Gateway is still the one being trained.
+- **Forge.** Three decoupled parts: the agent side, training/inference, and middleware (Gateway server and Data Pool). Windowed-FIFO scheduling uses W = 0.3N. Prefix-tree merging gives up to 40× speedup. Prefill and decode are disaggregated, and a global L3 KV-cache pool is shared.
+- **MTP during RL.** The MTP draft heads are co-trained with the policy through a top-K KL loss, so speculative-decoding acceptance stays high as the policy drifts.
+- **Self-evolution (M2.7).** The model handles 30–50% of the RL team's daily iteration workload. Run autonomously for 100 rounds on an internal scaffold, it gained 30% on in-house evaluations.
+</KeyPoints>
+
+**Results and discussion.** M2.7, vendor-reported:
+
+| Area | Benchmark | Score |
+|---|---|---|
+| Agentic coding | SWE-bench Pro | 56.2 |
+| | SWE-bench Multilingual | 76.5 |
+| | Multi-SWE-bench | 52.7 |
+| | Terminal-Bench 2.0 | 57.0 |
+| Search | BrowseComp | 77.8 |
+| | Wide Search | 75.2 |
+| Cowork | GDPval-AA | 50.0 |
+| | Toolathlon | 46.3 |
+| Reasoning | AIME 2026 | 94.2 |
+| | GPQA-Diamond | 89.8 |
+
+The comparisons are against Claude Opus 4.6, Claude Sonnet 4.6, GPT 5.4 and Gemini 3.1 Pro. Section 2.2.2 explains the return to full attention: hybrid lightning and sliding-window variants lost multi-hop reasoning and retrieval quality at scale, and the infrastructure for linear attention is less mature.
+
+## Post-training & agentic RL recipe
+
+- **SWE pipeline.**
+  1. Crawl permissively licensed PRs.
+  2. Agents synthesize multi-language Docker environments.
+  3. Tag each PR by type.
+  4. Build test-based rewards per type: F2P/P2P for bug fixes, newly added tests for features, stable P2P timing differences for performance work.
+  5. Validate with a model.
+  6. Augment: bug injection, commit merging (SWE-Smith-style), SWE-Test conversion (write a test that fails before the patch and passes after), and code-review tasks checked by a second LLM.
+- **App development.** Agent-as-a-Verifier deploys the app and checks three layers: an execution layer (hard gate: builds, serves, no JavaScript errors), an interaction layer (Playwright-driven feature workflows), and a visual-aesthetics layer. Pass rates drive rejection sampling.
+- **Terminal-Gym.** Tasks are synthesized from the full Stack Overflow dataset into Dockerized, verifiable terminal tasks.
+- **Cowork.**
+  - Deep search: guide-and-rewrite synthesis that obscures entities.
+  - GDPval-anchored office deliverables.
+  - Finance: evidence-driven synthesis that runs real tools first and then derives tasks from the traces.
+  - Spreadsheets: workbook-walk synthesis.
+- **SFT.** Interleaved thinking: reasoning is kept in the history across tool turns.
+- **Mixed-domain RL.** Every stage draws reasoning, coding, agent and general data together. Across stages, the domain ratios shift toward agent and coding, the context length grows per domain, and difficulty increases.
+
+## Connections
+
+- [MiniMax-M1](/learning-stack/pretraining/reports/minimax-m1/), where CISPO came from.
+- [DeepSeek-V3.2](/learning-stack/pretraining/reports/deepseek-v3-2/), which keeps thinking across tool calls in the same way.
+- [GLM-5](/learning-stack/pretraining/reports/glm-5/) and [Kimi K3](/learning-stack/pretraining/reports/kimi-k3/), for other asynchronous agentic-RL systems.
+- [RL infrastructure](/learning-stack/rl/frontier/rl-infra/), [asynchronous RLHF](/learning-stack/rl/frontier/async-rlhf/) and [verl/HybridFlow](/learning-stack/agents/agentic-rl/verl-hybridflow/).
+- [Agentic data scaling](/learning-stack/rl/frontier/agentic-data-scaling/), for SWE environment synthesis.
+- [Tech reports for agent builders](/learning-stack/agents/tech-reports/).

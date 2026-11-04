@@ -1,0 +1,148 @@
+---
+title: 'How to read model tech reports for agent training'
+description: A reading method for open-model tech reports (DeepSeek, Kimi, GLM, MiMo, Qwen, MiniMax) aimed at people who train agents. It covers which sections to read, red flags in vendor-reported agent numbers, a comparison table of post-training and agentic-RL recipes across 15 reports, and a short must-read order.
+sidebar:
+  label: 'Tech reports for agent builders'
+  order: 2
+paper:
+  kind: blog
+  authors: 'Learning Stack (synthesis)'
+  year: 2026
+  track: agents
+  tier: core
+  main: 12
+  era: frontier
+  tags: [tech-reports, agentic-rl, environment-synthesis, on-policy-distillation, rl-infra, reading-guide]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 2, T: 1, Q: 1, R: 2 }
+questions:
+  - type: connect
+    q: 'Trace how distillation is used after RL across Qwen3, DeepSeek-V3.2, MiMo-V2-Flash, GLM-5, DeepSeek-V4 and Kimi K3. What is distilled into what, is it off-policy (SFT on teacher outputs) or on-policy (student samples, teacher scores each token), and why did several labs end up with "train specialists, then distill on-policy"?'
+    covers:
+      - 'Qwen3: strong-to-weak distillation of the flagship into small models, off-policy and then on-policy. The report says on-policy distillation beat direct RL from the same 8B checkpoint on math and code at about 1/10 of the GPU hours.'
+      - 'DeepSeek-V3.2: specialists (math, code, reasoning, agentic coding, search, general agent) are distilled into SFT data, then one mixed GRPO stage closes the gap. This is off-policy distillation plus RL.'
+      - 'MiMo-V2-Flash (MOPD), DeepSeek-V4, GLM-5 (on-policy cross-stage distillation as the final stage) and Kimi K3 (clipped per-token teacher log-ratio reward): the student samples its own rollouts, and the matching teacher supplies a dense per-token signal.'
+      - 'Why: mixing all RL domains in one run causes interference and forgetting, and sequential stages forget earlier skills. Specialists can be trained and debugged separately, and on-policy distillation merges them with a dense signal on the student''s own distribution.'
+  - type: mechanism
+    q: 'DeepSeek-V3.2, GLM-5, MiMo-V2.6, Kimi K2.5/K3 and MiniMax-M1/M2 each modify the policy-gradient objective. Group the modifications by the problem they solve, and explain why agentic RL with MoE models makes these problems worse than single-turn math RL.'
+    covers:
+      - 'Stale or off-policy samples (partial rollouts, asynchronous trainers): DeepSeek-V3.2 off-policy sequence masking; GLM-5 double-sided importance sampling without π_old plus a staleness threshold; Kimi K2.5/K3 token-level gradient mask on the log-ratio plus a squared log-ratio penalty; MiniMax CISPO with clipped, stop-gradient IS weights.'
+      - 'Train–inference mismatch in MoE: DeepSeek-V3.2 Keep Routing and Keep Sampling Mask; MiMo-V2-Flash Rollout Routing Replay; MiMo-V2.6 routing plus top-p mask replay. The experts chosen at rollout time are replayed in training.'
+      - 'Clipping that silences rare tokens: CISPO keeps every token''s gradient; MiMo-V2.6 uses four separate clip bounds, retuned online from policy entropy.'
+      - 'Agent rollouts are long (110K–150K tokens per MiMo-V2.6 trajectory) and finish at very different times, so asynchronous or partial rollout is unavoidable. Long sequences multiply the chances for router and numeric mismatch.'
+  - type: critique
+    q: 'A product team wants to choose between two open models because one scores higher on BrowseComp and Terminal-Bench 2.0 in its tech report. Using the numbers on this page, explain what must be checked before the comparison means anything.'
+    covers:
+      - 'Context management: DeepSeek-V3.2 BrowseComp is 51.4 without it and 67.6 with Discard-all; GLM-5 is 55.3 without it and 75.9 with its hierarchical scheme. The policy matters less than the harness rule here.'
+      - 'Harness and mode: DeepSeek-V3.2 Terminal-Bench 2.0 is 46.4 with Claude Code (thinking) and 39.3 with Terminus (non-thinking).'
+      - 'Vendor-reported scores, vendor-chosen baselines and sometimes in-house benchmarks (for example MiniMax-M2.7''s 30% in-house gain from self-optimization) cannot be checked independently.'
+      - 'Check step limits, context limits and test-time compute (DeepSeek-V4 allows up to 500 steps and 512K context for BrowseComp), and whether the training environments overlap with the benchmark''s task type.'
+  - type: derive
+    q: 'DSec, DeepSeek''s sandbox platform, reports (§2.4) that one scale unit (about 160 nodes) serves about 3 million sandboxes per day, with peak concurrency of about 380K and a creation rate exceeding 5,000 per second. (a) What is the daily-average creation rate per unit, and how far above it is the peak creation rate? (b) A GRPO step starts 512 prompts × 16 rollouts, each needing a fresh sandbox at the same moment. Hypothetically, how long would creation take if a provisioner could only create sandboxes at the average rate, versus at 5,000 per second, and what does this say about designing for averages?'
+    covers:
+      - '(a) 3,000,000 / 86,400 s ≈ 34.7 creations per second on average per unit. Section 2.4 reports all three figures for one scale unit. The 34.7/s figure is daily-average demand, not measured provisioning capacity, so the roughly 144× ratio (5,000 / 34.7) describes peak versus average load.'
+      - '(b) 512 × 16 = 8,192 sandboxes. A provisioner limited to 34.7/s would need about 236 s; at 5,000/s it takes about 1.64 s. Neither calculation measures actual GPU idle time; it only shows how far a burst exceeds the average rate.'
+      - 'RL rollouts create sandboxes in synchronized bursts at the start of each step, so the platform must be sized for the burst, not the daily average. This is why the DSec abstract stresses large bursts, on-demand image loading and lifecycle coordination with training.'
+  - type: design
+    q: 'You must build an RL training pipeline for a search agent with a modest budget. From the reports on this page, choose what to copy for (a) question synthesis and filtering, (b) environment safety against reward hacking, and (c) long-context handling, and say what you would deliberately not copy.'
+    covers:
+      - '(a) Graph-based question synthesis with entity obfuscation (GLM-4.5, GLM-5, MiMo-V2-Flash, Kimi K3), filtered by difficulty. DeepSeek-V3.2 keeps a question only if every candidate answer from several answer agents is verifiably wrong. GLM-5 drops questions that a tool-free model or a weak early agent can answer.'
+      - '(b) Sandbox and environment audits: the leak MiMo-V2-Flash found (future commits in SWE-bench images, exploited with git-log-style commands), MiMo-V2.6''s dedicated hack agent and offline trajectory audits, and graders that reset confirmed hacks to zero.'
+      - '(c) Train with the context-management rule you will deploy (Discard-all, keep-recent-k or hierarchical), and keep reasoning across tool calls as DeepSeek-V3.2 and MiniMax-M2 do.'
+      - 'Do not copy at modest budget: 1M-context co-located RL, swarm orchestration, or MOPD with many teachers. Start with one GRPO-family loss with off-policy masking, and use a public baseline harness for evaluation.'
+---
+import KeyPoints from '../../../components/KeyPoints.astro';
+
+**Why this page.** In 2025–2026 the open labs (DeepSeek, Moonshot/Kimi, Zhipu/GLM, Xiaomi/MiMo, Alibaba/Qwen, MiniMax) put most of their post-training and agentic-RL know-how into **model tech reports** rather than separate papers. For someone learning to train agents, these reports are the most detailed public description of what works at scale:
+- how environments and tasks are synthesized;
+- which policy-gradient fixes are needed for long, asynchronous, MoE rollouts;
+- how rewards are defended against hacking;
+- how many specialists are distilled into one model.
+
+They are also marketing documents. This page gives a reading method, a cross-report table, and a short reading order.
+
+## Key idea
+
+**Read a tech report as three documents stacked together.**
+
+1. **Architecture and pretraining.** Useful context, but rarely the agent-relevant part.
+2. **The post-training recipe.** Data synthesis, environments, RL algorithm, rewards, distillation, infrastructure. This is the part to study.
+3. **A benchmark table.** Vendor-reported, under the vendor's harness. Treat it as a claim to check, not a result.
+
+**What to read, in order:**
+
+1. The post-training overview figure (the stage diagram).
+2. The environment and task tables, with counts, real vs synthesized environments, and how prompts were made.
+3. The RL objective and every "we additionally…" modification.
+4. Reward design, including the hack checks.
+5. Distillation stages.
+6. Infrastructure: asynchrony, rollout scheduling, sandbox fleets.
+7. Ablations and appendices. Reward-hacking stories usually live here.
+
+Skim the pretraining sections unless they discuss long-context or attention cost, which directly affects agent rollouts.
+
+<KeyPoints>
+- **Red flag: the harness decides the score.** DeepSeek-V3.2's Terminal-Bench 2.0 is 46.4 with Claude Code (thinking mode) and 39.3 with Terminus (non-thinking mode). On BrowseComp, context management alone moves DeepSeek-V3.2 from 51.4 to 67.6 and GLM-5 from 55.3 to 75.9.
+- **Red flag: vendor-chosen comparisons.** Each lab picks its baselines, modes and benchmark versions. In-house evaluations, such as MiniMax-M2.7's reported 30% gain after 100 rounds of self-optimizing its scaffold, cannot be checked.
+- **Red flag: cost boundaries.** DeepSeek-V3's 2.788M H800 GPU-hours excludes research, ablations and the R1 models used for distillation. MiniMax-M1's RL cost covers one run (512 H800s for three weeks). GLM-4.5 gives no GPU hours at all.
+- **Green flag: the report admits failures.** Examples: MiMo-V2-Flash's appendix on a policy that learned to read future commits in SWE-bench images; MiniMax-M2's explanation of why linear-attention hybrids lost multi-hop quality; GLM-4.5's finding that multi-stage length curricula caused an irreversible drop. These sections teach more than the headline tables.
+</KeyPoints>
+
+## The reports, side by side
+
+**Minimal vocabulary for the table.**
+- **Rollout / behaviour policy:** the model version that generated the training samples; if it lags the model being updated, the samples are *stale* or off-policy.
+- **Advantage:** how much better a sample (or token) did than a baseline, for example the group mean in [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/); it scales the [policy-gradient](/learning-stack/rl/fundamentals/reinforce-policy-gradient/) step.
+- **Importance ratio (IS):** current-policy probability over rollout-policy probability for a token, used to correct or mask stale samples.
+- **Harness / environment:** the scaffold (tools, prompts, context rules) and the sandbox the agent acts in; both change scores.
+- **Distillation:** training a student toward one or more teachers, off-policy (SFT on teacher outputs) or on-policy (see the [OPD map](/learning-stack/rl/pedagogy/opd-map/)).
+
+The table is a reference to come back to, not something to memorise on a first pass. Agent builders should focus on four columns: what is agentic, the RL algorithm, how environments and data are built, and how specialists are combined. Every number is vendor-reported; see each page for its source section.
+
+| Report | What is agentic about it | RL algorithm | Environments / data synthesis | Distillation | Page |
+|---|---|---|---|---|---|
+| DeepSeek-R1 (2025) | Nothing directly. It is the reasoning-RL baseline that every agent report builds on. | GRPO; rule rewards for reasoning (R1-Zero is pure RL), plus SFT stages and final model-based helpfulness/safety rewards in full R1 | Math, code and logic with rule verifiers | 800K R1 samples SFT'd into small Qwen/Llama models | [DeepSeek-R1](/learning-stack/rl/reasoning/deepseek-r1/) |
+| DeepSeek-V3 (2024) | Little; post-training only | GRPO, rule- and model-based rewards | Not agent-specific | R1 reasoning distilled into SFT data | [DeepSeek-V3](/learning-stack/pretraining/reports/deepseek-v3/) |
+| DeepSeek-V3.2 (2025) | Thinking kept across tool calls; code, search, general-agent and code-interpreter RL | GRPO without std division, with an unbiased KL, off-policy sequence masking, Keep Routing and Keep Sampling Mask | 24,667 code, 50,275 search, 4,417 general-agent (synthesized environments) and 5,908 code-interpreter tasks; search QA kept only if all candidate answers are wrong | Specialists distilled into SFT data, then one mixed RL stage | [DeepSeek-V3.2](/learning-stack/pretraining/reports/deepseek-v3-2/) |
+| DeepSeek-V4 / V4.1-Flash (2026) | 1M context for long agent histories; search agent with up to 500 steps | GRPO-trained specialists | Synthesized (problem, environment, verifier) tasks and large sandbox fleets. The DSec platform ([2609.22978](https://arxiv.org/abs/2609.22978)) reports peak concurrency of about 380,000 sandboxes in one scale unit. | Multi-teacher on-policy distillation from more than 10 teachers (V4) and more than 40 (V4.1) | [V4](/learning-stack/pretraining/reports/deepseek-v4/), [V4.1-Flash](/learning-stack/pretraining/reports/deepseek-v4-1-flash/) |
+| Kimi k1.5 (2025) | None; long-CoT RL | Mirror-descent-style squared loss with mean-reward baseline; partial rollouts | Verifiable reasoning and vision tasks | long2short | [Kimi k1.5](/learning-stack/rl/reasoning/kimi-k1-5/) |
+| Kimi K2 (2025) | Large-scale tool-use synthesis | k1.5 loss, with token budgets, PTX loss and temperature decay | 3000+ real MCP tools and 20,000+ synthetic tools; simulated users; stateful tool simulator; 10,000+ concurrent Kubernetes sandboxes | No separate capability-consolidation distillation stage reported; a self-critique rubric reward is grounded on verifiable rollouts | [Kimi K2](/learning-stack/pretraining/reports/kimi-k2/) |
+| Kimi K2.5 + K3 (2026) | Agent Swarm (PARL orchestrator); harness diversity; personal-assistant runs over simulated days; 1M context | Token-level log-ratio gradient mask plus squared penalty; partial rollout with sandbox state kept | Knowledge-graph DAG task synthesis; kernel, search, professional-work and assistant environments; AgentENV Firecracker sandboxes | K3: per-token clipped teacher reward from nine domain/effort experts (MOPD) | [Kimi K3 (+ K2.5)](/learning-stack/pretraining/reports/kimi-k3/) |
+| GLM-4.5 (2025) | Search and SWE agentic RL; accuracy scales with interaction turns | GRPO without KL; difficulty curriculum; 64K single-stage | Knowledge-graph multi-hop QA with obfuscation; SWE tasks with tests | Expert iteration and self-distillation (off-policy) | [GLM-4.5](/learning-stack/pretraining/reports/glm-4-5/) |
+| GLM-5 (2026) | Asynchronous agentic RL; hierarchical context management | Double-sided IS without π_old; staleness threshold | More than 10K SWE environments in 9 languages; Harbor terminal tasks; web knowledge graph from more than 2M pages | On-policy cross-stage distillation as the final stage | [GLM-5](/learning-stack/pretraining/reports/glm-5/) |
+| MiMo-7B (2025) | None; small reasoning model | RL on 130K verifiable math and code problems; test-difficulty-driven code reward; data resampling | Verifiable problems only | — | [arXiv 2505.07608](https://arxiv.org/abs/2505.07608) |
+| MiMo-V2-Flash (model 2025, report 2026) | Code, search and general-agent RL; minimal 3-tool code scaffold | RL with Rollout Routing Replay; staleness-aware truncated IS | About 120K code environments (about 70% auto-setup success), 150K search tasks, 50K synthetic general-agent tasks | **MOPD**: multi-teacher on-policy distillation | [MiMo-V2-Flash](/learning-stack/pretraining/reports/mimo-v2-flash/) |
+| MiMo-V2.6 (2026) | One large asynchronous agentic RL run; training on several harnesses | GRPO, prompt-mean loss, four entropy-tuned clip bounds, routing and top-p mask replay | Five code-task sources with an auditor agent; general-agent rubric tasks; OSS-Fuzz cybersecurity; dedicated hack agent | MOPD2 (teacher-prefix and SFT-prefix OPD) | [MiMo-V2.6](/learning-stack/pretraining/reports/mimo-v2-6/) |
+| Qwen3 (2025) | Agent ability trained in the general RL stage with multi-turn execution feedback | GRPO for reasoning RL | 3,995 query–verifier pairs for reasoning RL | Strong-to-weak, off-policy then on-policy; about 1/10 of the GPU hours of RL | [Qwen3](/learning-stack/pretraining/reports/qwen3/) |
+| MiniMax-M1 (2025) | SWE sandboxes; 80K-token reasoning | **CISPO** (clip IS weights, keep every token's gradient) | Several thousand GitHub SWE tasks in containers; SynLogic puzzles; GenRM with online length-bias checks | — | [MiniMax-M1](/learning-stack/pretraining/reports/minimax-m1/) |
+| MiniMax-M2 (2026) | Forge trains white-box and black-box agents; interleaved thinking; app, terminal and office tasks | CISPO with reward-to-go plus process and speed rewards | SWE PR pipeline, Agent-as-a-Verifier app tasks, Terminal-Gym, office/finance synthesis | — | [MiniMax-M2](/learning-stack/pretraining/reports/minimax-m2/) |
+
+**Patterns across the table.**
+
+- **Environment counts went from thousands to hundreds of thousands.** Sandbox fleets are now an infrastructure product in their own right. Kimi K3's AgentENV reports more than 51 million sandboxes created. DeepSeek's DSec ([2609.22978](https://arxiv.org/abs/2609.22978)) reports:
+  - about 3 million sandboxes per day from one scale unit of about 160 nodes;
+  - in that same unit, peak concurrency of about 380,000 sandboxes and over 5,000 creations per second (§2.4).
+
+  DSec also notes that agentic training creates sandboxes in large bursts and keeps state across long interactions.
+- **Search questions are synthesized almost the same way everywhere.** Build a graph of entities, make a multi-hop question, obscure the entities, then filter by difficulty. See [training-data synthesis](/learning-stack/agents/rl-agents/training-data-synthesis/).
+- **Most losses are policy-gradient updates with group-relative baselines.** These include GRPO variants, CISPO and Kimi's mirror-descent-derived squared objective. Their changes address credit assignment (MiniMax-M2's reward-to-go and process rewards), reward quality (MiMo-V2.6's quality rewards and advantage redistribution), efficiency (speed rewards, token budgets), staleness and train–inference mismatch; for the last two see [missing old logits](/learning-stack/rl/frontier/missing-old-logits/).
+- **Distillation is increasingly on-policy and multi-teacher.** See the [OPD map](/learning-stack/rl/pedagogy/opd-map/) and [MOPD](/learning-stack/rl/pedagogy/mopd/).
+
+**Reports not covered.** Kimi K2 Thinking, GLM-4.6 and GLM-4.7 have model cards and blog posts but no technical report that could be verified, so they have no pages. MiMo-7B appears only in the table.
+
+## Recommended reading order
+
+1. **[DeepSeek-V3.2](/learning-stack/pretraining/reports/deepseek-v3-2/).** The clearest description of synthesizing general-agent environments (an agent writes tools, a solution and a verifier), with stable-GRPO fixes and the harness and context-management caveats. Pair it with [lab pipelines](/learning-stack/agents/environments/lab-pipelines/).
+2. **[MiMo-V2-Flash](/learning-stack/pretraining/reports/mimo-v2-flash/).** MOPD, the cleanest version of "specialists, then on-policy distillation", plus an honest reward-hacking appendix.
+3. **[GLM-5](/learning-stack/pretraining/reports/glm-5/).** Asynchronous agentic RL in detail (staleness, IS without π_old, gateway design) and the context-management ablation.
+4. **[MiMo-V2.6](/learning-stack/pretraining/reports/mimo-v2-6/) or [Kimi K3](/learning-stack/pretraining/reports/kimi-k3/).** Pick based on whether you care more about scaling one asynchronous RL run with anti-hacking machinery (MiMo) or about harness diversity, swarm orchestration and 1M-context infrastructure (Kimi).
+
+Read [Kimi K2](/learning-stack/pretraining/reports/kimi-k2/) and [GLM-4.5](/learning-stack/pretraining/reports/glm-4-5/) as background for 3 and 4, and [MiniMax-M2](/learning-stack/pretraining/reports/minimax-m2/) if you train black-box agents behind an API gateway.
+
+## Connections
+
+- [Agentic RL comparison](/learning-stack/agents/rl-agents/comparison/) and [long-horizon tool agents](/learning-stack/rl/frontier/long-horizon-tool-agents/).
+- [RL infrastructure](/learning-stack/rl/frontier/rl-infra/) and [agentic data scaling](/learning-stack/rl/frontier/agentic-data-scaling/).
+- [Reward hacking](/learning-stack/rl/reward-hacking/), [rubrics as rewards](/learning-stack/rl/rewards/rubrics-as-rewards/) and [generative reward models](/learning-stack/rl/rewards/generative-reward-models/).
+- [Context folding](/learning-stack/agents/memory/context-folding/), on context management.
+- [BrowseComp](/learning-stack/evals/benchmarks/browsecomp/), the most-cited agentic search benchmark in these reports.

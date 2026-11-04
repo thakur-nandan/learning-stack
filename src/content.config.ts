@@ -30,6 +30,8 @@ const paper = z.object({
 		.default({}),
 	track: z.enum(TRACKS),
 	tier: z.enum(['core', 'extended']),
+	// Position in the section's curated main track; absent = optional reading.
+	main: z.number().int().min(1).max(40).optional(),
 	era: z.enum(['fundamental', 'frontier']),
 	prereqs: z.array(z.string()).default([]),
 	tags: z.array(z.string()).default([]),

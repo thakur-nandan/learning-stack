@@ -19,12 +19,12 @@ paper:
   rubric: {F: 1, S: 2, L: 2, T: 2, Q: 1, R: 1}
 questions:
   - type: derive
-    q: 'Show that a policy-gradient update with discount factor 0 and per-token advantage A_t = log p_T(y_t | x, y_1..y_(t−1)) − log p_S(y_t | x, y_1..y_(t−1)), computed on student samples y ~ p_S, follows the gradient of −KL(p_S ‖ p_T) summed over positions. Why is the "reward" here not a fixed function of the trajectory, and why can the student not reward-hack it?'
+    q: 'Show that a policy-gradient update with discount factor 0 and per-token advantage A_t = log p_T(y_t | x, y_1..y_(t−1)) − log p_S(y_t | x, y_1..y_(t−1)), computed on student samples y ~ p_S, follows the gradient of the per-prefix −KL(p_S ‖ p_T) when the rollout prefixes are treated as fixed. What does the full sequence-level KL gradient add that discount 0 drops? Why is the "reward" here not a fixed function of the trajectory, and in what sense is it "unhackable"?'
     covers:
-      - 'KL(p_S‖p_T) on a sequence is E over y ~ p_S of the sum over t of (log p_S − log p_T). Its policy gradient is E[the sum of ∇log p_S(y_t) times (log p_S − log p_T)], plus a term E[∇log p_S], which is zero.'
-      - 'So stepping along ∇log p_S(y_t)·A_t with A_t = log p_T − log p_S lowers the per-token reverse KL. Discount 0 means each token is credited only with its own grade.'
+      - 'At a fixed prefix h_t, KL(p_S‖p_T) = E over y_t ~ p_S of (log p_S − log p_T). Its gradient is E[∇log p_S(y_t) · (log p_S − log p_T)] plus E[∇log p_S(y_t)], which is zero at that fixed prefix. So the sampled log-ratio gives an unbiased gradient of the negative per-prefix reverse KL.'
+      - 'With rollout prefixes treated as fixed data, discount 0 averages these local gradients: each token is credited only with its own grade. The full sequence-KL gradient also credits each token for its effect on which future prefixes are visited, i.e. ∇log p_S(y_t) is multiplied by the sum of future log-ratios from t onward. MiniLLM keeps that future-return term; the blog itself calls a positive discount "more mathematically correct" but found it did not help in practice.'
       - 'The reward depends on θ through log p_S. That is fine because it acts as an entropy-regularised reward: −log p_S is the student''s own surprisal, which rewards not over-concentrating.'
-      - 'It cannot be hacked because the global optimum is p_S = p_T on the student''s visited states, where the reverse KL is 0. There is no exploitable gap the way a learned reward model has one. A low KL always means the student behaves like the teacher.'
+      - 'The blog calls it "unhackable" in a specific sense: exact reverse KL has a known optimum (p_S = p_T on the visited states), and low exact KL always means teacher-like behaviour, unlike an unconstrained learned reward model. That does not guarantee safe optimisation of sampled, clipped or length-normalised surrogates: MiniLLM observes degenerate short or repetitive outputs while reverse KL falls, and adds remedies.'
   - type: mechanism
     q: 'The post says RL teaches O(1) bits per episode while distillation teaches O(N) bits for N tokens, and that on-policy distillation works with much smaller batches than RL. Explain both claims and how they lead to the reported compute savings.'
     covers:
@@ -38,7 +38,7 @@ questions:
       - 'The SFT-2M baseline is extrapolated from a log-linear fit, not run. The 9×/18×/30× range depends on whether teacher sampling cost and GPU efficiency are counted.'
       - 'The teacher in the main experiment was actually Qwen3-8B, with FLOPs computed as if it were 32B. Teacher-choice effects are therefore muddled with the cost accounting.'
       - 'OPD requires an existing strong teacher whose training cost (often RL itself) is not counted. RL needs no teacher and can exceed one.'
-      - 'The Qwen3 Table 21 numbers are vendor-reported, single-benchmark, single-seed figures. OPD and RL also start from different checkpoints and pipelines, so it is not a matched ablation.'
+      - 'Qwen3 Table 21 compares RL and OPD from the same off-policy-distilled Qwen3-8B checkpoint and reports six benchmarks. Remaining caveats: excluded teacher-development cost, training limited to math and code queries, no uncertainty estimates, and no breakdown of the GPU-hour accounting.'
   - type: ablation
     q: 'In the personalization experiment, Qwen3-8B is mid-trained on internal documents and loses instruction following (IF-eval 85% → 45% at a 100% document mix; 79% at a 70% mix). Then on-policy distillation from the original Qwen3-8B on unrelated Tulu3 prompts restores IF-eval to 83% while keeping knowledge at 41%. Why does OPD here not erase the new knowledge, and what control would confirm the mechanism?'
     covers:
@@ -93,9 +93,9 @@ $$
 A_t = -\big(\log\pi_\theta(x_{t+1}\mid x_{1..t}) - \log\pi_\text{teacher}(x_{t+1}\mid x_{1..t})\big)
 $$
 
-with discount factor 0, so each token is credited only with its own grade. This is a **sampled log-ratio advantage**: a single sampled token's $A_t$ can be positive or negative, and only its expectation over the student's next-token distribution at a prefix equals the negative reverse KL at that prefix. The authors report that a discount above 0 did not help in practice. The teacher needs just one forward pass over the student's sample; it never generates.
+with discount factor 0, so each token is credited only with its own grade. This is a **sampled log-ratio advantage**: a single sampled token's $A_t$ can be positive or negative, and only its expectation over the student's next-token distribution at a prefix equals the negative reverse KL at that prefix. Treating the rollout prefixes as fixed, this averages per-prefix reverse-KL gradients; it drops the term that credits a token for changing later prefixes, which [MiniLLM](/learning-stack/rl/pedagogy/minillm/) keeps. The authors call a discount above 0 "more mathematically correct" but report that it did not help in practice. The teacher needs just one forward pass over the student's sample; it never generates.
 
-**Why reverse KL.** It is mode-seeking: the student learns *the teacher's* behaviour, not a blur of all behaviours. It is also unhackable, because a low KL always means teacher-like behaviour, unlike a learned reward model.
+**Why reverse KL.** It is mode-seeking: the student learns *the teacher's* behaviour, not a blur of all behaviours. The blog calls it "unhackable" in the sense that exact KL has a known distribution-matching optimum and a low exact KL always means teacher-like behaviour, unlike a learned reward model. That does not guarantee safe optimisation with sampled, clipped or length-normalised surrogates: [MiniLLM](/learning-stack/rl/pedagogy/minillm/) observes short or repetitive outputs and adds stabilising remedies.
 
 <Diagram name="on-policy-distillation" caption="Original sketch. OPD occupies the on-policy, dense-reward cell. Each step samples from the student, gets one teacher forward pass, and turns the per-token log-probability gap into a sampled log-ratio advantage, whose expectation at a prefix is the negative reverse KL." />
 
@@ -136,7 +136,9 @@ All results are blog-reported, single runs on Tinker (no seeds or error bars).
 
 ## Connections
 
+- **Map of the family:** [On-policy distillation: a map](/learning-stack/rl/pedagogy/opd-map/) compares OPD variants and when to use OPD, RLVR or SFT.
 - **Before:** [GKD](/learning-stack/rl/pedagogy/gkd/) (this is GKD with λ = 1 and reverse KL on sampled tokens) and [PPO](/learning-stack/rl/fundamentals/ppo/) / [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/), the policy-gradient loop it reuses.
+- **Many teachers:** [MOPD](/learning-stack/rl/pedagogy/mopd/) uses this per-token advantage to merge several RL-trained domain specialists into one student. [MiniLLM](/learning-stack/rl/pedagogy/minillm/) is the earlier reverse-KL policy-gradient formulation with a cumulative return.
 - **Teacher = self with extra context:** [OPSD](/learning-stack/rl/pedagogy/opsd/) (teacher sees the reference solution), [SDFT](/learning-stack/rl/pedagogy/sdft/) (teacher sees a demonstration) and [π-Distill](/learning-stack/rl/pedagogy/pi-distill/) (teacher sees privileged tool traces).
 - **Train the teacher:** [RLT](/learning-stack/rl/pedagogy/rlt/) and [Pedagogical RL](/learning-stack/rl/pedagogy/pedagogical-rl/) make the teacher itself an RL learner optimised for the student's benefit.
 - **Opposite data source:** [LUFFY](/learning-stack/rl/pedagogy/luffy/) mixes teacher *trajectories* into on-policy RL instead of teacher *grades* on student trajectories.
