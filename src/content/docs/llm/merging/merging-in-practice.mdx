@@ -1,0 +1,255 @@
+---
+title: 'What Matters for Model Merging at Scale? Merging in LLM post-training and retrievers'
+description: 'Yadav et al. merge 2–8 fully fine-tuned PaLM-2 experts at 1B–64B and find that instruction-tuned bases, larger models and held-out evaluation all favour merging, and that merging methods behave alike at scale. Around that anchor, this page covers how Llama 3, Command A, OLMo, WARM/WARP, Tongyi DeepResearch, Perplexity and the Gemini, Qwen3 and Nemotron embedders use souping in 2024–2026, and how to evaluate a merge.'
+sidebar:
+  label: 'Merging in practice: LLMs & retrievers'
+  order: 50
+paper:
+  kind: paper
+  authors: Prateek Yadav, Tu Vu, Jonathan Lai, Alexandra Chronopoulou, Manaal Faruqui, Mohit Bansal, Tsendsuren Munkhdalai
+  year: 2024
+  venue: TMLR 2025
+  arxiv: '2410.03617'
+  links:
+    paper: https://arxiv.org/abs/2410.03617v1
+    site: https://openreview.net/forum?id=9sbetmvNpW
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [llm/merging/model-soups, llm/merging/task-arithmetic-ties-dare]
+  tags: [model-merging, model-soups, weight-averaging, task-arithmetic, slerp, post-training, reward-models, embeddings, dense-retrieval, generalization]
+  minutes: 40
+  rubric: {F: 1, S: 2, L: 2, T: 2, Q: 2, R: 1}
+  also:
+    - track: llm-frontier
+      main: 15
+questions:
+  - type: derive
+    q: 'Anchor Table 1, instruction-tuned bases, 8 experts, normalised held-in scores (Average, Task Arithmetic, Dare-TIES, TIES): 1B .83/.86/.86/.85, 24B .77/.92/.88/.86, 64B .93/.93/.93/.93. Compute the spread between methods at each size. Then explain why plain averaging is task arithmetic with λ = 1/N, and judge how well the data support "methods behave alike at scale".'
+    covers:
+      - 'Spreads (max − min): 1B .03, 24B .15, 64B .00. The trend is not monotone: 24B is the worst size for method choice, because Averaging (.77) falls well behind Task Arithmetic (.92).'
+      - 'Averaging gives θ = (1/N)Σθ_i = θ0 + (1/N)Στ_i, with task vector τ_i = θ_i − θ0. With N = 8, each expert keeps only 12.5% of its update, while Task Arithmetic tunes λ and can keep more.'
+      - 'The methods converge to the displayed precision only at 64B-IT. That is not evidence of exact equality or of a general scaling law. On held-out tasks the spread is small at every size: .00 at 1B, .02 at 24B and .01 at 64B.'
+      - 'The three seeds pick random task subsets, and the same picks are reused across sizes, bases and methods. They are not independently trained copies of each expert. At 8 experts every seed picks the full set, so they say nothing about training or merge noise, and arXiv v1 gives no uncertainty estimate for judging a .03 gap.'
+  - type: derive
+    q: 'Take a shared init θ0 = (4, 3) and two fine-tuned models θ1 = (5, 3) and θ2 = (4, 4). Compute the cosine between the full weight vectors and between their task vectors. Then compute LERP and WARP-style task-vector SLERP at t = 0.5 and the norm of each merged task vector, and say what this toy can and cannot tell you about WARP''s KL and reward results and about MergeKit''s linear fallback.'
+    covers:
+      - 'Full weights: cos = 32/(√34·√32) ≈ 0.97014, an angle of about 14.04°. Task vectors (1, 0) and (0, 1) are orthogonal: cos = 0 and Ω = 90°.'
+      - 'LERP: 0.5·(1, 0) + 0.5·(0, 1) = (0.5, 0.5), norm ≈ 0.707. SLERP: each coefficient is sin(45°)/sin(90°) ≈ 0.707, giving (0.707, 0.707) with norm 1.0. At this midpoint the two differ only in length, not direction.'
+      - 'LERP gives a shorter update in the same direction. No KL or reward can be computed from 2-D weight vectors alone: locally KL depends on a Fisher-weighted quadratic form, not the Euclidean norm. WARP measures lower KL for LERP and higher reward at slightly higher KL for SLERP in its RLHF setting; carrying that over needs assumptions about the model''s geometry and reward landscape.'
+      - 'Raw full-weight SLERP at t = 0.5 gives about (4.534, 3.526) versus LERP (4.5, 3.5), about 0.76% longer: close, but not identical. At cos ≈ 0.97014 this toy does not trigger MergeKit''s linear fallback, which needs |cos| > 0.9995.'
+  - type: mechanism
+    q: 'Command A trains six SFT experts and six RL experts and linearly merges each set. Explain why every expert starts from one shared instruct model, why each expert sees a little cross-domain data, what leave-one-out merges detect, and why a polishing stage still follows the final soup.'
+    covers:
+      - 'A shared init keeps coordinates aligned and makes low-loss linear interpolation more plausible, though it does not guarantee one basin. It also gives every expert trained special-token embeddings, such as tool-call tokens, and keeps long-context ability, which post-training tends to damage.'
+      - 'Cross-domain data acts as a regulariser that keeps experts compatible. The report finds that collisions also come from small style or formatting differences in the common data.'
+      - 'A leave-one-out merge drops one expert. If other domains improve, that expert is colliding with them. The report''s summary is that consistency matters more than any single expert''s peak score.'
+      - 'The linear merge loses about 1.8% on average against the experts, and code is the worst-preserved domain. Polishing (best-of-N SFT, then offline preference tuning and online RLHF) repairs merge artifacts and restores human-preference alignment. The report also finds that a few low-learning-rate SFT steps after a merge give significant gains.'
+  - type: ablation
+    q: 'Nemotron''s six ingredients have MMTEB means 67.27, 67.99, 68.00, 68.36, 68.38 and 68.62; their uniform merge scores 69.46. Qwen3''s no-merge training variant scores 62.56 versus 64.33 with merging. Compute both gains, then design ablations that separate averaging from the ingredient-selection budget and from altered data sampling. Which outcomes would weaken the claim that merging itself caused the improvement?'
+    covers:
+      - 'Nemotron: mean ingredient 68.1033, so the merge is +1.3567 over the mean and +0.84 over the best (M6, 68.62). Qwen3 0.6B: +1.77, but against a no-merge variant that balances tasks by data sampling, not against a best-ingredient oracle.'
+      - 'Fix the ingredients and their shared starting checkpoint, then compare the merge with the best ingredient and with an equally tuned single run.'
+      - 'Match the training compute, data sampling and dev-set selection budget between the merged and no-merge arms, so that extra runs or extra selection are not credited to averaging.'
+      - 'Report held-out task types and regressions separately; Nemotron''s merge loses on clustering (54.35 vs 54.91 for M4) while winning 8 of 9 types.'
+      - 'Repeat the whole pipeline with independent training and selection replicates. The claim weakens if an equal-budget single run or a selected checkpoint matches the merge, or if the gain disappears across replicates.'
+  - type: critique
+    q: 'The OLMo 2 report says souping "consistently equals or outperforms" the best single mid-training run, and the merging-at-scale paper''s text quotes 8B numbers that differ from its own table. Use these two cases to argue what a merge-evaluation report should always contain.'
+    covers:
+      - 'OLMo 2 Table 14, Mix E, as printed: the 3× soup lifts MMLU (62.2 → 63.1) but GSM* falls from 60.5 to 43.0. Nothing establishes which side of the caption/table discrepancy is wrong, so do not draw a general law from this one cell; it shows that an aggregate or a headline sentence can hide a regression.'
+      - 'Anchor §4.4 quotes 8B PaLM-2 held-in falling 0.66 → 0.39 and IT falling 0.91 → 0.86. Those are the 1B Task Arithmetic rows; the 8B rows are 0.68 → 0.42 and 0.95 → 0.88.'
+      - 'A report needs per-capability tables (not only means), held-in and held-out splits, ingredient scores next to the merge, seeds or variance, and leave-one-out merges.'
+      - 'Command A tracks about 500 metrics per merge for this reason: merging is cheap, but evaluation is the bottleneck.'
+  - type: design
+    q: 'You own a 7B LLM-based dense retriever and need a medical-domain version and a Japanese version, with only a few hundred labelled queries each. Design the build: when you would merge with a domain-adapted LM, fine-tune with LoRA, soup several fine-tuning runs, or distil; what must match between models; and how you would evaluate the result.'
+    covers:
+      - 'Merge option (Sasaki et al., CIKM 2025): linearly interpolate e5-mistral-7b-instruct with a domain-pretrained Mistral (BioMistral, japanese-stablelm-base-gamma), using separate α for layers 1–16 and 17–32. Grid search over 23 settings on dev nDCG@10. The tokenizer and embedding layer come from the retriever.'
+      - 'With 50 labelled queries (sampling repeated 10 times), the merge beats LoRA on 3 of 4 datasets with smaller variance (for example NFCorpus 40.36 vs 36.09). With full data, LoRA wins on SciFact (85.76 vs 77.63). MIRACL is scored on a restricted corpus of annotated documents and JQaRA on per-query candidate sets, so these are not full-corpus leaderboard numbers.'
+      - 'For direct weight merges: compatible tensor shapes and aligned token rows (or one side''s embeddings reused), preferably descendants of one shared checkpoint. Raw averaging of independently trained models generally fails; ensemble or distil instead.'
+      - 'Soup several fine-tuning runs of the final retriever (the Nemotron or Qwen3 recipe) and test whether the soup improves over the best selected run. Distil if inference cost matters more than training cost, or if the parents are not compatible.'
+      - 'Evaluate on held-in domain sets, on held-out general sets (MTEB or MMTEB retrieval) to catch forgetting, per task type, with paired significance tests.'
+      - 'A merged or souped embedder is a new encoder, so rebuild the index: re-embed the whole corpus (and encode queries) with the merged model. If a frozen old index must be kept, evaluate new-query/old-document retrieval against new-query/new-document retrieval on held-out queries; matching dimensions or high vector cosine is not a guarantee.'
+---
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Yadav et al. (Google, [arXiv 2410.03617](https://arxiv.org/abs/2410.03617), TMLR 2025) fully fine-tune PaLM-2 experts at 1B, 8B, 24B and 64B, then merge 2–8 of them with four methods. They report five findings. Instruction-tuned bases merge far better than pretrained ones. Larger models merge better. Merging improves zero-shot held-out performance. Larger models absorb more experts. At 64B the methods barely differ. Industry practice in 2024–2026 matches this. Almost every merge in a frontier report is a **soup**: a weight average of models fine-tuned from the *same* strong init, such as runs, seeds, checkpoints or domain experts. Teams add plenty of evaluation and usually a short repair stage after the merge. The same trick is now standard in embedding models.
+
+> **Skip on first read:** the per-method rows of the anchor tables and the optional "Further recipes" section. Read the TL;DR, the two comparison tables, worked example 2 and "Practical guidance".
+
+## Key idea
+
+**Plain words first.** Fine-tuning moves a model a short distance from its starting weights. If several fine-tunes start from the same point and land in the same low-loss valley, the point between them is usually also low-loss, and often better than each of them. A **soup** takes that point. An **expert merge** applies the same operation to models trained on *different* tasks. Their updates then compete, which is called **interference**.
+
+Notation: θ0 is the shared init, θ_i is fine-tuned model i, and the **task vector** τ_i = θ_i − θ0 is the update it learned. λ is a global delta scale and t is a SLERP position.
+
+$$
+\theta_{\text{soup}}=\sum_{k}\alpha_k\,\theta_k\;\;(\alpha_k\ge 0,\ \textstyle\sum_k\alpha_k=1),\qquad
+\theta_{\text{TA}}=\theta_{0}+\lambda\sum_{i=1}^{N}\tau_i .
+$$
+
+With uniform α_k = 1/N, the soup equals task arithmetic (TA) with **λ = 1/N**. So each expert keeps only 1/N of its update, and that dilution grows with N. TIES trims and resolves signs: it trims small deltas, elects a sign per entry and averages the agreeing entries. DARE randomly drops and rescales delta entries; it does no sign resolution unless composed with TIES ([sibling page](/learning-stack/llm/merging/task-arithmetic-ties-dare/)).
+
+Here we use **WARP's task-vector SLERP** (spherical linear interpolation). It interpolates two task vectors τ_1 and τ_2 along the arc between them rather than along the straight chord, where Ω is the angle between τ_1 and τ_2. MergeKit's `slerp` instead interpolates raw tensors; `nuslerp` with a distinct base supports delta-space interpolation ([MergeKit page](/learning-stack/llm/merging/mergekit/)). The simple constant-norm reading needs equal endpoint norms.
+
+$$
+\theta_{\text{slerp}}=\theta_{0}+\frac{\sin((1-t)\Omega)}{\sin\Omega}\,\tau_1+\frac{\sin(t\Omega)}{\sin\Omega}\,\tau_2 .
+$$
+
+**What the anchor measured.** PaLM-2 and PaLM-2-IT (PaLM-2 instruction-tuned on FLAN-v2, with the T0 tasks held out) are fully fine-tuned for 2,000 steps on 8 held-in T0 task categories (16 datasets). Four held-out categories (7 datasets) are never trained on. The grid is 4 sizes × 2 bases × 4 methods × 2/4/6/8 experts × 3 task-subset-selection seeds = 384 merges, about 9,000 evaluations. **Normalised held-in** = merged score ÷ the expert's score on that expert's task. **Normalised held-out** = merged score ÷ the base model's zero-shot score. Scores are averaged within a category, then across categories, then over seeds. The seeds only choose which experts are merged and are shared across sizes, bases and methods; at 8 experts every seed selects the full set.
+
+The table values and section references on this page are specifically **arXiv v1**, not a check of the later TMLR camera-ready version. "Strong base" is tested through an instruction-tuning intervention, not by isolating zero-shot quality from everything else instruction tuning changes.
+
+**IR analogy.** A soup is like an offline version of CombSUM run fusion, done in parameter space instead of score space. Diversity may help in both, but parameter averaging also needs compatible coordinates and a low-loss path between the models. Complementary ranked lists alone do not imply that their models' weights can be averaged safely. Raw parameter averaging of independently trained models generally fails because their coordinates are not aligned. Specialised alignment methods such as Git Re-Basin exist ([model soups](/learning-stack/llm/merging/model-soups/)), but there is no generally reliable fix like score normalisation for arbitrary LLMs; ensembling or distillation is the safer default.
+
+<KeyPoints>
+- A soup averages models from one init: runs, seeds, checkpoints or experts. Uniform averaging is task arithmetic with λ = 1/N.
+- The anchor finds that strong instruction-tuned bases and larger models merge better, and that merged models generalise better to held-out tasks. At 64B-IT, method choice barely matters.
+- In industry, Llama 3, Command A, OLMo, WARM/WARP, Tongyi, Perplexity, Gemini Embedding, Qwen3-Embedding and Llama-Embed-Nemotron all merge from a shared init.
+- The cited gains are modest and recipe-dependent, not a guaranteed 1–2 points. Larger single-capability regressions do happen, so evaluate per capability.
+- For the direct weight merges covered here, use compatible tensor shapes and aligned token rows, preferably descendants of one shared checkpoint. Otherwise, ensemble or distil instead.
+- A merged embedder is a new encoder: rebuild the index, or explicitly validate the old one.
+</KeyPoints>
+
+## Results
+
+### The anchor in numbers (arXiv v1 appendix, mean of 3 task-subset seeds)
+
+| Setting (8 experts unless noted) | Average | Task Arithmetic | Dare-TIES | TIES | Multitask |
+|---|---|---|---|---|---|
+| Held-in, PaLM-2 base, 1B | .26 | .39 | .37 | .33 | .87 |
+| Held-in, PaLM-2 base, 64B | .67 | .67 | .67 | .56 | .96 |
+| Held-in, PaLM-2-IT, 1B | .83 | .86 | .86 | .85 | .96 |
+| Held-in, PaLM-2-IT, 64B | .93 | .93 | .93 | .93 | .99 |
+| Held-out, PaLM-2-IT, 24B | 1.16 | 1.18 | 1.17 | 1.16 | 1.18 |
+| Held-out, PaLM-2-IT, 64B | 1.09 | 1.09 | 1.09 | 1.10 | 1.05 |
+| Held-out, PaLM-2 base, 64B | 1.25 | 1.35 | 1.24 | 1.15 | 1.72 |
+
+Read it as five findings. (1) **Base quality:** at 64B, IT merges keep .93 of expert performance, while base merges keep .67. (2) **Scale:** base held-in rises from .26–.39 at 1B to .56–.67 at 64B. (3) **Generalisation:** every IT held-out entry except one (1B Average, 2 experts: .99) is at least 1.0, so merging almost never hurts zero-shot performance there. (4) **More experts:** with 2 → 8 experts, base TA falls from .66 to .39 at 1B but only from .80 to .67 at 64B. (5) **Methods converge:** at 64B-IT all methods score .93. "Beats multitask" holds only for IT-64B held-out (1.09–1.10 vs 1.05). It ties at 24B, and for base models multitask wins clearly (1.72 at eight experts).
+
+### Who merges what in LLM post-training
+
+| Who (source) | What is merged | Method | Why |
+|---|---|---|---|
+| **Command A** ([2504.00698](https://arxiv.org/abs/2504.00698), 111B) | 6 SFT experts (code, safety, RAG, math, multilingual, long-context) → SFT soup → 6 RL experts → soup; top-k seeds; RL model with its parent | Linear, weights by manual and brute-force search; SLERP and task vectors gave "no significant performance improvements" | Decoupled expert teams, one model to serve |
+| **OLMo 2 / Olmo 3** ([2501.00656](https://arxiv.org/abs/2501.00656), [2512.13961](https://arxiv.org/abs/2512.13961)); [site page](/learning-stack/pretraining/reports/olmo/) | 3–4 mid-training runs of one mix with different data orders; Olmo 3: 2 seeds at 32B, last 3 long-context checkpoints, 2 SFT learning rates | OLMo 2: naïve checkpoint average. Olmo 3: averaging for mid-training and long-context; its final thinking-SFT checkpoint is a **linearly weighted merge** of two learning-rate runs, made with MergeKit | Better final base; Olmo 3 found gains at 32B but not at 7B |
+
+### Embedding and retrieval models
+
+| Who (source) | What is merged | Method | Evidence |
+|---|---|---|---|
+| **Gemini Embedding** ([2503.07891](https://arxiv.org/abs/2503.07891)); [site page](/learning-stack/ir/embeddings/gemini/) | Checkpoints "from the same training run" and "from different training runs" | Plain and weighted parameter averages; ingredients chosen by "intentional data variation as well as manual checkpoint selection" | No soup ablation: the ablations "exclude model souping" |
+| **Qwen3-Embedding** ([2506.05176](https://arxiv.org/abs/2506.05176)); [site page](/learning-stack/ir/embeddings/qwen3/) | Checkpoints saved during fine-tuning | SLERP, after Li et al. 2024 | 0.6B: MMTEB 62.56 → 64.33, MTEB English v2 68.18 → 70.70, CMTEB 64.76 → 66.33 |
+| **Llama-Embed-Nemotron-8B** ([2511.07025](https://arxiv.org/abs/2511.07025)); [site page](/learning-stack/ir/embeddings/llama-embed-nemotron/) | Six runs with different data mixes and hyperparameters | Uniform average | MMTEB 69.46 vs best ingredient 68.62; wins on 8 of 9 task types |
+| **Sasaki et al.** ([2509.21966](https://arxiv.org/abs/2509.21966), CIKM 2025) | e5-mistral-7b-instruct retriever + a domain-pretrained Mistral LM | Linear, separate α for lower and upper 16 layers, grid of 23 settings | nDCG@10: NFCorpus 39.02 → 40.59, MIRACL-ja 75.49 → 77.90 (restricted corpus of relevance-annotated documents, not full-corpus MIRACL), JQaRA 60.80 → 63.89 |
+
+Sasaki et al. restrict MIRACL test retrieval to 8,066 relevance-annotated documents and use per-query candidate sets for JQaRA. Their domain-adaptation gains and limited-data variance results hold within those setups; do not compare their absolute nDCG values with full-corpus leaderboard scores.
+
+The [recipes page](/learning-stack/ir/embeddings/recipes/) lists merging as a step in most current embedder recipes.
+
+## Worked example 1: reading normalised scores
+
+Normalisation turns raw accuracies into ratios. Suppose an expert scores 80% on its own task and the merge scores 74.4%: held-in = 74.4/80 = **.93**. Suppose the base model scores 50% zero-shot on a held-out task and the merge scores 54.5%: held-out = 54.5/50 = **1.09**. These two ratios are the IT-64B, 8-expert Average entries. (The raw accuracies here are illustrative; the paper reports only ratios.)
+
+Now compute the **method spread** (max − min across the four merge methods) for IT held-in with 8 experts, from Table 1:
+
+| Size | Avg / TA / Dare-TIES / TIES | Spread |
+|---|---|---|
+| 1B | .83 / .86 / .86 / .85 | .03 |
+| 8B | .85 / .88 / .88 / .88 | .03 |
+| 24B | .77 / .92 / .88 / .86 | **.15** |
+| 64B | .93 / .93 / .93 / .93 | .00 |
+
+The headline "methods converge at scale" is true at 64B, but 24B is the *least* converged size. There, averaging is .15 below tuned TA. Uniform averaging fixes λ = 1/8, while TA can choose another overall delta scale, so under-scaling is a plausible explanation. The table alone does not identify the optimal λ or prove the cause. Takeaway: tune λ, or check a TA merge, before concluding that "averaging is enough".
+
+## Worked example 2: delta-space SLERP vs LERP with cosine checks
+
+This example contrasts WARP-style task-vector SLERP with LERP. Raw-tensor SLERP arithmetic and MergeKit's actual fallback are covered on the [MergeKit page](/learning-stack/llm/merging/mergekit/).
+
+Shared init θ0 = (4, 3). Two fine-tunes: θ1 = (5, 3) and θ2 = (4, 4).
+
+1. **Full weights look collinear.** cos(θ1, θ2) = (20 + 12)/(√34·√32) = 32/32.98 ≈ **0.97**, about 14°.
+2. **Task vectors are orthogonal.** τ_1 = (1, 0) and τ_2 = (0, 1), so cos = 0 and Ω = 90°. WARP reports the same pattern for real RLHF policies: weights collinear, task vectors near-orthogonal.
+3. **LERP at t = 0.5:** (0.5, 0.5), norm ≈ **0.707**. The update shrinks by about 29%, so the merge moves back toward init.
+4. **SLERP at t = 0.5:** coefficients sin(45°)/sin(90°) ≈ 0.707 each give (0.707, 0.707), norm **1.0**. The update keeps its length.
+5. **Check:** cos(SLERP result, τ_1) = 0.707, the same as for LERP. **For this midpoint example**, the two methods differ only in *length*.
+
+In this equal-norm midpoint toy, LERP produces a shorter update in the same direction as SLERP. **No KL or reward can be computed from these two-dimensional weight vectors alone**; locally, KL depends on a Fisher-weighted quadratic form, not just the Euclidean norm. WARP measures lower KL for LERP and higher reward at slightly higher KL for SLERP in its RLHF setting; carrying that over requires assumptions about the model's local geometry and reward landscape. Self Positioning also finds that SLERP's longer merged vector lands in lower-loss regions than averaging's. If you SLERP the **full weights** instead (cos ≈ 0.97), the midpoint is about (4.534, 3.526) versus LERP's (4.5, 3.5), roughly 0.76% longer: close, but this toy does not trigger MergeKit's linear fallback, which needs |cos| > 0.9995.
+
+## Practical guidance
+
+**Which tool.**
+- **Soup checkpoints or runs** when you have several fine-tunes of one recipe (seeds, data orders, hyperparameters, late checkpoints). It is nearly free, and the cited gains are modest and recipe-dependent. Nemotron is +0.84 over its best ingredient; Qwen3 is +1.77 against its **no-merge training variant**, not a best-ingredient oracle; OLMo 2 is mostly positive. These are different comparisons, not a universal 1–2-point guarantee.
+- **Merge different-task experts** when separate teams or runs own capabilities (Command A). Budget for weight search, leave-one-out merges and a polishing stage.
+- **Ensemble** when the models do not share an init or architecture, or when you can afford N× inference. In IR terms, fuse scores instead of weights.
+- **Distil** when merge interference is large. MOPD's on-policy distillation reaches 0.937 where TA reaches 0.857.
+
+**What must match.** For the direct weight merges covered here, use compatible tensor shapes and aligned token rows, preferably descendants of one shared checkpoint. Sasaki et al. reuse the retriever's embedding layer. A strong instruct ancestor helps; Command A starts every expert from one long-context-capable instruct model.
+
+**Index migration.** A weight merge changes the encoder function. Keep pooling, normalisation, prompts and output dimension fixed so the comparison is interpretable, but this is configuration hygiene, not proof that the old index is still valid. By default, re-embed the corpus with the merged document encoder. If a frozen old index must be kept, evaluate new-query/old-document retrieval against new-query/new-document retrieval on held-out queries; a high per-vector cosine alone is not a guarantee.
+
+**How to evaluate.**
+- Report held-in scores (relative to each expert) *and* held-out scores (relative to the base), as the anchor does.
+- Show every ingredient next to the merge, with per-capability or per-task-type rows rather than one mean.
+- Use leave-one-out merges to find colliding experts.
+- Add seeds or paired significance tests.
+- Command A tracks about 500 metrics and notes that evaluation, not merging, is the cost.
+
+**Failure modes.**
+- **Reported single-capability regression:** OLMo 2 Table 14 Mix E GSM* 60.5 → 43.0, in tension with its caption.
+- **Dilution as N grows:** averaging at 24B gives .77 against TA's .92.
+- **Merging from weak bases:** 64B base merges keep .67 against .93 for IT.
+- **Format collisions** between experts (Command A).
+- **Weak domains:** code is the worst-preserved domain in Command A.
+- **No measured gain at small scale:** Olmo 3 7B.
+
+## Further recipes (optional)
+
+More organisations that merge from a shared init. These are reported recipe steps; most are not controlled estimates of souping's benefit.
+
+| Who (source) | What is merged | Method | Why |
+|---|---|---|---|
+| **Llama 3** ([2407.21783](https://arxiv.org/abs/2407.21783) §4.1.5) | Models from runs with "various versions of data or hyperparameters at each RM, SFT, or DPO stage", over six rounds; pretraining annealing checkpoints (Polyak averaging, §3.4.3); vision SFT top-K of a sweep (§7.5.2) | Weight averaging | Averaged models "consistently yield better results" than the best single model (vision) |
+| **WARM** ([2401.12187](https://arxiv.org/abs/2401.12187)); [site page](/learning-stack/rl/reward-hacking/warm/) | M reward models fine-tuned from one shared init | Uniform weight average | Robust RM at one model's cost; the policy wins 79.4% against a single-RM policy |
+| **WARP** ([2406.16768](https://arxiv.org/abs/2406.16768)) | M = 2 RLHF policies (Gemma 7B) from one init, then a pull back toward init | EMA anchor → SLERP of task vectors → interpolation toward init (η = 0.3), iterated | Better KL–reward Pareto front |
+| **Tongyi DeepResearch** ([2510.24701](https://arxiv.org/abs/2510.24701) §3.4.4); [site page](/learning-stack/agents/deep-research/tongyi-deepresearch/) | Variants of one base with different capability preferences | Σα_k θ_k with Σα = 1 | Claimed to be "comparable to the best-performing source model" in each area; no ablation |
+| **Perplexity Decider v1.2** ([HF card](https://huggingface.co/perplexity-ai/pplx-decider-v1.2)); [site page](/learning-stack/decisions/models/perplexity-decider/) | "several training runs" (27B); the distilled Flash model is also souped | Model souping (weight averaging) | "best compromise across all our evaluations rather than on any single benchmark" |
+| **MOPD** ([2606.30406](https://arxiv.org/abs/2606.30406)); [site page](/learning-stack/rl/pedagogy/mopd/) | RL domain specialists from one SFT checkpoint (Qwen3-30B-A3B) | Averaging and TA as *baselines* | Normalised score (see note below): averaging 0.328, TA 0.857, multi-teacher distillation 0.937. Merging is called "an unreliable integration tool" |
+
+MOPD uses a **different normalisation** from the anchor: (method − SFT)/(specialist − SFT), averaged across domains. So .937 means about 93.7% of the student-to-specialist improvement was recovered, not 93.7% of the specialist's absolute accuracy.
+
+| Who (source) | What is merged | Method | Evidence |
+|---|---|---|---|
+| **Self Positioning** (Li et al., [2410.15035](https://arxiv.org/abs/2410.15035), preprint) | STS and retrieval experts (BERT-base); Instructor experts (T5-large) | SLERP, with merge weights a_i and a separate norm scale λ optimised by gradient descent; the reported STS/retrieval experiment uses **Adam**, a balanced 32,000-example probe set, batch 32, learning rate 5×10⁻³ and 1,000 steps | Chinese average 51.2 (joint training) → 52.9; MTEB 61.6 (Instructor) → 62.3, only +0.1 over TIES |
+
+Self Positioning also explains *why* joint STS-plus-retrieval training underperforms. Task-vector norm grows with dataset size, so the larger dataset's direction dominates the joint task vector. Merging separately trained models lets you set that balance explicitly.
+
+## Caveats
+
+- This page covers only arXiv v1 of the anchor. The TMLR 2025 camera-ready version was not checked, so any changes it makes are not reflected here.
+- The anchor's §4.4 text quotes "8B" drops (0.66 → 0.39, 0.91 → 0.86) that are actually the 1B Task Arithmetic rows. The real 8B rows are 0.68 → 0.42 and 0.95 → 0.88.
+- PaLM-2 multitask held-in exceeds 1 at 8B and 24B (1.06, 1.25). The multitask model beats the experts there, which makes the base-model held-in ratios harder to interpret.
+- Gemini Embedding, Tongyi DeepResearch and Perplexity give no soup-vs-no-soup ablation. Their merges are reported recipe steps, not measured effects.
+- Self Positioning is a "working in progress" preprint whose gains are small (−0.1 to +0.3 over tuned SLERP on its own Table 2). Sasaki et al. is a 5-page short paper with one backbone.
+- The anchor fine-tunes all parameters. Merging LoRA adapters ([LoRA page](/learning-stack/llm/adaptation/lora/)) is a different regime and is not covered by these results.
+
+## If you want to try it (optional)
+
+Use MergeKit ([sibling page](/learning-stack/llm/merging/mergekit/)): `merge_method: linear` with uniform weights over two or three fine-tuning seeds of a small embedder, then `slerp` with `t: 0.5` (raw-tensor SLERP, not WARP's delta-space version). Re-embed the corpus for each merge. Evaluate each ingredient and each merge on a few MTEB retrieval tasks, plus one task type you did not train on.
+
+## Connections
+
+- [Model soups](/learning-stack/llm/merging/model-soups/): the theory (linear mode connectivity) behind every row of both tables.
+- [Task arithmetic, TIES, DARE](/learning-stack/llm/merging/task-arithmetic-ties-dare/): the methods the anchor compares, and why their differences shrink at 64B-IT.
+- [MergeKit](/learning-stack/llm/merging/mergekit/): the tool OLMo 3 and Sasaki et al. used.
+- [WARM](/learning-stack/rl/reward-hacking/warm/): souping reward models to resist reward hacking; [RM ensembles](/learning-stack/rl/reward-hacking/rm-ensembles/) are the N×-cost alternative.
+- [MOPD](/learning-stack/rl/pedagogy/mopd/) and [knowledge distillation](/learning-stack/llm/adaptation/knowledge-distillation/): what to use instead when expert merging interferes.
+- [OLMo](/learning-stack/pretraining/reports/olmo/) and [Llama 3](/learning-stack/pretraining/reports/llama-3/): souping and checkpoint averaging at pretraining and mid-training scale.
+- [Gemini Embedding](/learning-stack/ir/embeddings/gemini/), [Qwen3 Embedding](/learning-stack/ir/embeddings/qwen3/), [Llama-Embed-Nemotron](/learning-stack/ir/embeddings/llama-embed-nemotron/), [recipes](/learning-stack/ir/embeddings/recipes/): merging as the last step of an embedder recipe. Evaluate with [MTEB/MMTEB](/learning-stack/ir/eval/mteb-mmteb/) per task type.
+
+## You should now be able to…
+
+- Write a soup, task arithmetic and SLERP as equations, and explain why uniform averaging means λ = 1/N.
+- Compute normalised held-in and held-out scores, and read the anchor's tables critically.
+- Given a report, distinguish its ingredient selection, merge operation, post-merge recovery, evaluation denominator and deployment cost.
+- Choose between souping, expert merging, ensembling and distillation, list what must match, and plan an index migration for a merged embedder.
+- Design a merge evaluation that would catch a regression like OLMo 2 Mix E's GSM* drop.

@@ -1,0 +1,341 @@
+---
+title: 'Liquid d1: three readouts and typed decisions on hybrid backbones'
+description: Liquid AI's decision models from October 2026. They are built on two very different backbones (a causal hybrid conv/attention VLM and a bidirectional encoder). Typed span, number, interval and box answers are read without generation. Vendor claims are set against Hamel Husain's independent numbers.
+sidebar:
+  label: Liquid d1
+  order: 35
+paper:
+  kind: blog
+  authors: Liquid AI
+  year: 2026
+  links:
+    blog: https://www.liquid.ai/blog/d1-open
+    site: https://huggingface.co/LiquidAI/d1-2B
+    code: https://huggingface.co/LiquidAI/d1-2B/tree/main
+  track: decisions
+  tier: core
+  era: frontier
+  prereqs: [decisions/models/jev, decisions/foundations/calibration, decisions/foundations/lm-as-classifier, decisions/evaluation/hamel-decision-model-evals]
+  tags: [decision-models, liquid, lfm, hybrid-architecture, short-convolution, sliding-window-attention, bidirectional-encoder, typed-answers, pointer-readout, edge, calibration, open-weights]
+  minutes: 45
+  rubric: {F: 1, S: 1, L: 2, T: 2, Q: 1, R: 2}
+questions:
+  - type: derive
+    q: 'Hamel and Saha evaluated 98 traces with 61 failures. Liquid d1 at threshold 0.5 has precision 0.778 and recall 0.459; repeated cross-validation reports mean precision 0.697, recall 0.923, F1 0.794 and 80.75 flagged traces per repeat. Reconstruct the default confusion matrix, compute the flag-all baseline, and assess the tuned model. Why can you not reconstruct one exact tuned operating point from these means?'
+    covers:
+      - 'Default TP 28, FP 8, FN 33 and TN 29; F1 = 56/97 ≈ 0.577. Flag-all F1 = 122/159 ≈ 0.767.'
+      - 'Tuned F1 beats flag-all by only about 0.027, while the mean workload is 80.75/98 ≈ 82.4% of traces; precision stays below the 0.80 floor.'
+      - 'Different folds pick different thresholds. The mean threshold 0.093 is not a threshold whose full-data confusion matrix equals the mean validation results.'
+      - 'Average F1 is not in general the F1 of average precision and recall. Ranking, calibration, workload and error costs must be judged separately from the vendor demos.'
+  - type: mechanism
+    q: 'Compare d1-3B, d1-omni-600M and d1-2B as three ways to score several questions about one state. For each, explain where answer scores are read, which computation is shared, and whether changing or reordering another question can affect the answer. Which parts resemble monoT5, monoBERT and a joint cross-encoder?'
+    covers:
+      - '3B reads vocabulary logits at one answer slot, max-pools allowed token forms (yes/Yes/YES), then normalises over options: a monoT5-style label readout on a decoder-only backbone.'
+      - '3B shares a causal state trunk with isolated question branches, so unrelated questions pass no information to each other; small numeric batching differences are a separate issue.'
+      - '600M scores option markers with two transformer head layers and a shared MLP. The text state is encoded separately per question; the vision or audio tower output is computed once per request and reused.'
+      - '2B global layers let state tokens see all questions and question tokens see the state and their own question. Convolution and SWA layers also carry earlier questions forward along the packed sequence.'
+      - '2B grouping and order can therefore matter. The trained default of 16 questions per set is neither a guarantee of question independence nor a universal best group size.'
+  - type: mechanism
+    q: 'Explain how d1-2B turns one forward pass into a span, a parsed number, an estimated interval and a box. Distinguish raw readout probabilities from API fields. In particular, why can raw text presence 0.55 still produce no answer, and why can calibration change the median and interval of an estimate?'
+    covers:
+      - 'Start/end slot vectors score state-text positions by a dot product divided by sqrt(d). Position zero means nothing; span caps are 512 text tokens, or 32 for numbers and dates.'
+      - 'Raw presence is 1 − P(start = 0). The code first gates raw spans at 0.5, then maps presence through a type-specific table; raw text presence 0.55 maps to about 0.488 and is rejected.'
+      - 'Numbers and dates are parsed from the kept source span, not generated or unit-converted. Unparseable values keep their source text.'
+      - 'Estimates softmax over grid-value tokens or option codes. Quantile calibration changes the CDF levels read: the page example moves from raw median 6 and interval [2, 8] to served median 4 and interval [0, 6].'
+      - 'A box has a presence probability and four edge distributions; medians stop unsure edges drifting to the image centre. Its raw 512-draw IoU confidence is then calibrated too.'
+  - type: ablation
+    q: 'd1-2B takes 5.7/7.6/52 ms on H100 and 18.6/26.5/753 ms on M5 Pro for one question, three questions and a 5K-token state. Its text backbone has 13 kernel-7 convolutions, five causal 256-token SWA layers and six bidirectional global layers. Predict the effect of replacing the 18 non-global layers with global attention, and design a fair test that separates architecture from kernel and device effects.'
+    covers:
+      - 'Three-question ratios are 1.33× and 1.42×, but long-state ratios are 9.12× and 40.48×. These numbers alone do not show whether compute or memory is the bottleneck.'
+      - 'For a 5K-token state alone, bidirectional global attention scores 25M pairs per head and causal SWA 1.24736M. The hybrid totals 156.24M versus 600M for 24 global layers.'
+      - 'The pair-count ratio is about 3.84×, not an end-to-end speed prediction. Global KV storage grows with state length; SWA storage stays window-bounded and convolution state is local.'
+      - 'Match device, precision, compilation, shapes, state and question lengths, batching and warmup; profile operators and peak memory, and retrain the changed architecture before comparing quality.'
+      - 'Do not divide the 21 ms three-question RTX 4090 result by the compiled 8 ms one-question result: the comparable uncompiled figure is 16 ms, giving 1.31×.'
+  - type: critique
+    q: 'Assess Liquid''s sub-10B Decision Index lead and d1-ultra''s claim to beat Jev 1.14 across all tasks. Separate genuine reporting gaps from explainable changes in benchmark selection or rounding, then propose the minimum independent comparison needed before choosing a model for failure detection.'
+    covers:
+      - 'The old lead is on Decision Index 0.2.1 with vendor-run scoring, not a timeless claim across later versions or all decision tasks.'
+      - 'HelpSteer2 is left out of the joint table because the 600M card reports possible training overlap. On the eight-row 3B card, 3B still leads Decider 4B, 77.1 versus 76.2.'
+      - 'Liquid and HF print different d1-3B row scores, yet both seven-row means honestly round to 82.9. Which checkpoint and evaluation produced each set remains unresolved.'
+      - 'The 2B card average uses 25 shared public benchmarks, not the shortened page table. Ultra''s 112 per-evaluation results and its base model are not given in its blog text.'
+      - 'Hamel tests Jev 1.13 on one 98-trace task, not Jev 1.14 across all tasks. Its default F1, calibration and held-out threshold results are separate evidence, not confirmation of the universal claim.'
+      - 'Use a labelled set from the target task, fixed prompts and versions, held-out threshold selection, uncertainty intervals, flag-all and task-specific baselines, and workload and cost measurements.'
+  - type: design
+    q: 'Design inspection for a factory line using one 1024×1024 frame per part: decide whether a defect exists, classify it and locate it. The local Jetson-class budget is 50 ms per part; uncertain parts may be held for slower review. Compare the open d1 models and hosted d1-ultra, identify which fallback requirements they cannot meet, and cost sending presence and type questions for 10% of 1,000 parts, assuming 200 text tokens per question.'
+    covers:
+      - 'Only the two 2B models return boxes; 3B, 600M and hosted ultra do not. Pick a box-capable local path or add a localisation or review step, rather than pretending cloud classification supplies a box.'
+      - 'No 2B Jetson measurements are published. H100 and M5 Pro picture and box timings do not establish full 1024px three-question latency, and 3B already takes 83 ms per 384px image on AGX Orin.'
+      - 'Each cloud question bills 1,536 image tokens plus 200 text tokens. Two questions for 100 parts bill 347,200 tokens, about 0.01458 USD at 0.042 USD per million.'
+      - 'Budget network and queueing latency separately; held parts leave the fast local path. Measure end-to-end tail latency and quality on the real device, resolution and lighting.'
+      - 'Tune presence/type thresholds and box acceptance on held-out labelled parts, validate the whole cascade, and recheck after version, grouping or camera-distribution changes.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** In October 2026 Liquid AI shipped a whole family of System One decision models. These are models that read a state and typed questions in one forward pass and return probabilities, with zero output tokens.
+
+- **Hosted d1** (Oct 5): text and images, 200–300 ms per text decision.
+- **Open d1-3B and d1-omni-600M** (Oct 7): built on two opposite backbones, a causal decoder VLM (vision-language model) and a bidirectional encoder with vision and audio towers.
+- **Hosted d1-ultra** (Oct 15): an undisclosed "larger open-weight model", trained for calibration.
+- **Open d1-2B and d1-Omni-2B** (Oct 27, with the [LFM3 announcement](https://www.liquid.ai/blog/lfm3); Hugging Face repositories created Oct 24): built on the new LFM3 hybrid backbone (13 short-convolution, 5 sliding-window and 6 global-attention layers). They add typed **span, number, date, interval and box** answers, still without generation.
+
+Almost every number below is vendor-reported. The one independent test, [Hamel Husain and Antaripa Saha's study](/learning-stack/decisions/evaluation/hamel-decision-model-evals/), shows d1 needs a very low threshold and d1-ultra is well calibrated.
+
+**Why it matters now.** The model repos ship their readout code, so you can see exactly how a decision is produced. The sections below describe these **Transformers implementations** (for d1-2B: [`prompt.py`](https://huggingface.co/LiquidAI/d1-2B/blob/main/prompt.py), [`attention.py`](https://huggingface.co/LiquidAI/d1-2B/blob/main/attention.py), [`api.py`](https://huggingface.co/LiquidAI/d1-2B/blob/main/api.py), [`calibration.py`](https://huggingface.co/LiquidAI/d1-2B/blob/main/calibration.py); for omni-600M: [`encoder.py`](https://huggingface.co/LiquidAI/d1-omni-600M/blob/main/encoder.py)), not an inferred architecture of the hosted APIs. API field names alone do not imply identical semantics across models. Read that way, the family is a tour of the reranker design space an IR person already knows:
+
+| d1 model | Reranker family | Readout |
+|---|---|---|
+| d1-3B | monoT5-style label-token readout, on a decoder-only backbone | answer-token logits |
+| d1-omni-600M | monoBERT-style cross-encoder | bidirectional encoder plus a small scoring head |
+| d1-2B | extractive-QA reader | adds pointer and bin readouts for structured answers |
+
+It is also the clearest case of edge-first design: a 2B model answers one question in 5.7 ms on an H100.
+
+**What to skip on a first read.** Skip the latency tables row by row (just note the ratios), the Omni audio results, and the calibration-table details. The essentials are the three readouts, raw-versus-calibrated typed answers, and the vendor-versus-independent comparison; billing and hardware tables are deployment references.
+
+## Key idea
+
+### 1. The family at a glance
+
+| Model | Date | Backbone | Access | Inputs |
+|---|---|---|---|---|
+| d1 (now `d1.1`) | Oct 5 | not disclosed | hosted; launch footnote 0.04 USD/M, list now 0.02 USD/M | text, images |
+| d1-3B (3.12B) | Oct 7 | LFM2.5-VL-3B, causal hybrid (22 conv + 8 attention layers in its config) | open weights | text, images |
+| d1-omni-600M (587M) | Oct 7 | LFM2.5-Encoder-350M, **bidirectional** hybrid (10 conv + 6 attention) + SigLIP2 vision + FastConformer audio | open weights | text + images *or* audio |
+| d1-ultra | Oct 15 | "a larger open-weight model", base not named | hosted, 0.042 USD/M | text, images |
+| d1-2B (1.92B) | Oct 27 | LFM3-VL-2B: 13 gated short conv + 5 SWA + 6 global attention | open weights | text, pictures, video |
+| d1-Omni-2B (2.17B) | Oct 27 | LFM3-Omni-2B, same 24-layer stack | open weights | adds audio and spoken questions |
+
+The 13/5/6 and 22/8 splits count **text-backbone** layers, not the vision or audio towers. Keep three things apart below: sharing a media tower's output, sharing text-state computation, and billing the state once.
+
+The question types are the TypeSafe set shared with [Jev](/learning-stack/decisions/models/jev/):
+
+- **Noul**: a yes/no question; the answer is P(yes).
+- **Choice**: pick one named option. The newer d1-2B and d1-Omni-2B also support `multiple: true`, returning a separately scored P(yes) for each option.
+- **Score**: an ordered scale of 2–10 levels. The returned Score is the expected level for d1-3B and omni-600M, but defaults to the **median level** for the two 2B models; their Transformers API accepts `score_readout="mean"` to request the expectation.
+
+So numeric answers do not all mean the same thing:
+
+| Answer | What the number is |
+|---|---|
+| 3B / 600M Score | mean (expected) level |
+| 2B Score | median level by default |
+| 2B estimate | calibrated quantile readouts |
+| 2B box confidence | calibrated localisation-confidence statistic |
+
+### 2. Two backbones, two reranker families
+
+**d1-3B: a decoder that reads its answer off the LM head (monoT5-style label-token scoring).** The prompt ends with "Reply with the option code only", and the model is run up to that answer slot without decoding anything. Each option gets a single-token code: A, B, … for choices, yes/no for a Noul, the digits 0–9 for a Score. The answer is a softmax over just those tokens. In plain words, ask "which option token would the model write next?" and renormalise over the legal ones. Formally, for question $q$ with options $k=1..K$, let $G_k$ be the token ids that spell option $k$ (for example yes, Yes, YES) and $\pi(t)$ the model's next-token probability:
+
+$$
+p(k \mid q) = \frac{\exp s_k}{\sum_{j=1}^{K} \exp s_j}, \qquad s_k = \max_{t \in G_k} \log \pi(t \mid \text{state}, q).
+$$
+
+The Score answer is the *expected* level $\sum_k k\,p(k)$. This is exactly how monoT5 scores relevance from the logits of "true"/"false" (see [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/)), but on a decoder-only backbone. RankLLaMA shares the decoder-only cross-encoder setup but uses a scalar classification head, not this label-token readout.
+
+The engineering trick is in `hybrid.py`. A request is packed as a **tree**: the state is the *trunk*, and each question is a *branch* that continues it. Branches attend to the trunk and to their own tokens, never to each other. A convolution layer continues each branch from the trunk's last inputs. The trunk's keys are read once for all questions. So questions are isolated, as in Jev, but the state is paid for once. Three questions cost about 1.3× one on edge devices.
+
+**d1-omni-600M: a bidirectional encoder with a scoring head (monoBERT cross-encoder style).** A **hidden state** is the feature vector at a token position; a **readout head** maps those features to answer scores. Here the head reads the option-marker positions, whereas d1-3B reads one answer position through the vocabulary weights. The trunk is LFM2.5-Encoder-350M. It is the same conv/attention block design made bidirectional, with a centred 3-tap convolution and no causal mask. Each question becomes one sequence:
+
+`<bos> <state> state <q> instructions <opt> <mask> option_0 </opt> <opt> <mask> option_1 </opt> … <decide>`
+
+A small head adds a question-type embedding, runs two transformer layers over the text positions, and scores the hidden state at each `<mask>` with one shared MLP (a small feed-forward network). If $\tilde h_{m_k}$ is the head's output at option $k$'s marker:
+
+$$
+z_k = \mathrm{MLP}(\tilde h_{m_k}), \qquad p(k \mid q) = \mathrm{softmax}_k\!\left(z_k / T_{\text{type},K}\right),
+$$
+
+Here $T$ is a temperature looked up by question type and option count (e.g. 1.75 for a two-option Choice). It is stored in `config.json` and applied to text questions only. Because every option attends to every other option and to the whole state, this is a true cross-encoder. As with monoBERT, it has a cost: **each question separately re-encodes the text state** through the trunk and decision head. The vision/audio tower is run once per request and its output embeddings are reused across questions, although those prefix positions still pass through the trunk in each question row. An image or audio clip enters as a prefix of embeddings that sees only itself, so the media encoding does not depend on the text.
+
+**d1-2B: a decoder made partly bidirectional ("set" attention).** The d1-2B config sets `d1_attention: set` with `d1_set_size: 16`. On the 6 global-attention layers:
+
+- State tokens see the whole state and every question in the set.
+- Each question token sees the state and its own question.
+
+The convolution and sliding-window layers stay causal **over the whole packed sequence**, not separate branches. Later questions can therefore receive earlier-question information directly through these layers, as well as indirectly through the state in subsequent global layers (see the module notes in [`attention.py`](https://huggingface.co/LiquidAI/d1-2B/blob/main/attention.py)). This resembles making a decoder bidirectional for retrieval, as in [LLM2Vec](/learning-stack/ir/embeddings/llm2vec/), and the joint reading of [Perplexity Decider v1.2](/learning-stack/decisions/models/perplexity-decider/). Because the state reads all questions in its set, questions can influence each other. The docs say a larger `set_size` "is faster and costs some accuracy on text".
+
+### 3. Why a hybrid conv/attention stack suits edge decisions
+
+A decision model never generates, so its whole cost is **prefill**: reading the state once. In a standard transformer every layer is attention, so each layer's work grows with the square of the input length, and every layer holds keys and values in memory. LFM3 replaces most layers with cheaper operators:
+
+- **Gated short convolution** (kernel 7): each token mixes only the previous 6 tokens' features. The cost is linear in length, and there is no key/value memory.
+- **Sliding-window attention (SWA)** with a 256-token window: each token attends to at most 256 keys.
+- **Global attention**: only 6 of the 24 layers see the whole input. These use partial RoPE (rotary positional encoding, with half the frequencies rotated), head-wise sigmoid gates and sandwich norms (LFM3 blog).
+
+**Worked count: the served set model, not a causal decoder.** Ignore the relatively short questions and take a 5,000-token state, the length in d1-2B's latency table. In d1-2B's global layers the state attends bidirectionally, so each head scores $T^2 = 25$M state–state pairs. A causal 256-token sliding window scores $\sum_{i=1}^{T}\min(i,256)=1{,}247{,}360$ pairs. Compare two 24-layer stacks:
+
+| Stack | Attention-score pairs per head |
+|---|---|
+| All global (bidirectional) | $24 \times 25\text{M} = 600$M |
+| LFM3 hybrid | $6 \times 25 + 5 \times 1.24736 \approx 156.24$M |
+
+That is roughly 3.84× fewer attention-score pairs. It is not a wall-clock speedup prediction: projections, feed-forward layers, convolution, media encoding and kernel overhead still cost time.
+
+Long-context key/value storage is needed in the six global-attention layers; the five SWA layers additionally need a bounded 256-key window, and the convolutions have bounded local state. These are architectural storage requirements, not a claim that a zero-generation call keeps a decoding cache. d1-3B's isolated trunk/branch packing is different: d1-2B runs convolution and SWA causally over the whole packed set, and its state representations depend on the questions.
+
+Liquid chose the layer mix with a hardware-in-the-loop search over 14 device/backend combinations. It reports LFM3 about 25% faster per parameter than LFM2-1.2B at 8K context.
+
+### 4. Typed answers without generation (d1-2B, d1-Omni-2B)
+
+The same single pass also yields structured values. Each typed answer uses its own readout (from the repo's `pointer.py`, `grid.py` and `box.py`).
+
+- **Span (`text`, `number`, `date`).** This works like an extractive-QA reader (BERT on SQuAD). The question has start and end answer slots. Each slot's hidden state $h_s$ is scored against every state token's hidden state $h_i$, which needs no extra weights:
+
+  $$\ell(i) = \frac{h_s \cdot h_i}{\sqrt{d}} .$$
+
+  Here $d$ is the hidden-state dimension. Position 0 is a template token meaning "nothing". Write $r=1-\mathrm{softmax}(\ell_{\mathrm{start}})_0$ for the **raw** presence score; the API reports `found` after a type-specific monotone calibration map. The code ([`pointer.py`](https://huggingface.co/LiquidAI/d1-2B/blob/main/pointer.py)) first suppresses the span if raw $r<0.5$, then can suppress it again if calibrated `found` is below 0.5. These are not interchangeable: raw text presence 0.55 maps to about 0.488 in the shipped table and returns no text. The early raw gate also means a later upward calibration cannot recover an already discarded span. Otherwise the best start/end pair is taken within 512 tokens (32 for numbers and dates). Then numbers and dates are **parsed from the span**: "Values are read, not converted". So `1 234,50 EUR` becomes 1234.5 with unit EUR, and an unparseable span keeps its text with value None. For a JSON state, a found span mapped to exactly one JSON string can also carry an RFC 6901 `path`, the slash-separated location of that string. Do not assume every extraction returns a path.
+- **Estimate (`number` with `range` and `step`).** An estimate uses an equally spaced grid including `low` and `high`, with at most 128 values. With a supplied step, the code chooses $\min(128, \mathrm{round}((\text{high}-\text{low})/\text{step})+1)$ values, so the effective spacing can become coarser if the cap binds. It reads literal number tokens only when all scaled values are single-token integers; otherwise it assigns option codes to the grid values. The answer is a softmax over them at the answer slot, read as a cumulative distribution. Example with range [0, 10], step 2 and probabilities .05, .10, .30, .35, .15, .05: the cumulative sums are .05, .15, .45, .80, .95, 1.0. **Without quantile calibration**, p10 = 2, median = 6 (the first value reaching 0.5) and p90 = 8. The shipped checkpoint instead inverts its `estimate` calibration table before reading the cumulative distribution: nominal levels (0.1, 0.5, 0.9) become about (0.03, 0.3075, 0.77084). For this same illustrative raw distribution the default returned `number` is therefore 4 and `interval` is [0, 6]. These are calibrated quantile readouts, not a distribution-free coverage guarantee. Estimates have no `found`.
+- **Box.** A box has a presence probability and four edges (top, bottom, left, right). Each edge is a distribution over fractions of the picture (thousandths 0–999), and each edge is its **median**, because "an unsure edge's mean drifts to the picture's middle". Raw box confidence is the fraction of 512 deterministic Halton-sequence draws from the four edge distributions whose boxes have intersection-over-union (IoU) at least 0.5 with the returned box. The API then passes that fraction through its `box` calibration table, so the reported confidence is not in general the raw fraction.
+- **Boxes.** Up to 16 blocks by default. Block $k$'s presence is $P(\text{count} \ge k)$.
+- **Multiple choice** (2B models only). This returns an independent P(yes) per option and selects those at or above 0.5.
+
+**Calibration.** d1-2B ships `calibration.json` with one global temperature (1.337). It also has monotone tables, fitted on held-out rows, for each typed probability (found, box confidence, P(count ≥ k), estimate quantile levels). It is a sensible design: temperature for the option softmax, and isotonic-style maps where a single temperature cannot apply (see [calibration](/learning-stack/decisions/foundations/calibration/)).
+
+Limits from the card:
+
+- Typed answers run only in Transformers; llama.cpp supports Noul, Choice and Score only.
+- Box questions need exactly one picture.
+- Answers "get less reliable past about 64K tokens of state".
+
+### 5. How the open models were trained
+
+From the open-d1 posts:
+
+- **d1-3B** started from a merged base: the weights of LFM2.5-2.6B averaged with the text backbone of LFM2.5-VL-3B. Several fine-tunes with different seeds and data mixtures were then merged again.
+- **omni-600M** was trained in stages:
+  1. Fine-tuning on text decisions.
+  2. Adding audio: a FastConformer encoder plus adapter, trained with the text trunk frozen.
+  3. Adding vision: LFM2.5-VL-450M's encoder, frozen, with an adapter and LoRA updates active only on image inputs.
+  4. A full fine-tune, then a weight average with the previous checkpoint "to regularize".
+
+The headline lesson: "Training on long inputs, shuffling answer options, and fixing shortcuts in the data made a bigger difference than more advanced techniques." Option shuffling is the decision-model version of position-bias control in listwise reranking. omni-600M was trained in fp32. In bf16 its top answer changed on 0.8% of text rows and 1.7% of audio rows; fp16 kept every top answer it checked. **Not disclosed:** the training datasets for any d1 model, and anything about d1-ultra's base model or data beyond "calibration training".
+
+### 6. Billing, with a worked example
+
+Hosted d1 bills **input tokens only**. "Each question is billed as its own prompt, including its text and all images". Images cost 1.5 tokens per 32×32 patch:
+
+$$
+\text{image tokens} = \Big\lceil 1.5 \,\lceil w/32 \rceil \lceil h/32 \rceil \Big\rceil.
+$$
+
+Let $r$ be the input price in **USD per million tokens**. Then
+
+$$
+\mathrm{bill}_{\mathrm{USD}}=\frac{r}{10^6}\sum_q\left(\mathrm{text}_q+\sum_{\mathrm{images}}\mathrm{image\ tokens}\right).
+$$
+
+**Worked example.** One 1024×1024 frame and three questions, with about 200 text tokens per question (state text included):
+
+1. The frame is $32 \times 32 = 1{,}024$ patches, so it costs 1,536 tokens.
+2. Each question costs $1{,}536 + 200 = 1{,}736$ tokens.
+3. Three questions cost 5,208 tokens.
+4. At d1-ultra's 0.042 USD per million that is about 0.00022 USD per frame, or 0.22 USD per 1,000 frames. At d1.1's current 0.02 USD per million it is about 0.10 USD per 1,000 frames.
+
+A 1920×1080 frame is $60 \times \lceil 33.75 \rceil = 2{,}040$ patches, so 3,060 tokens per question. The point: hosted cost grows **linearly with the number of questions**, even though local d1-3B compute for three questions is only about 1.3× one. Perplexity's 27B API bills the state once per request instead.
+
+In a deployment, a cloud decision model can reconsider presence or type, but d1-ultra cannot return a box. A complete inspection system needs a local localisation fallback, another box-capable service, or a policy to hold the part for review, and the network call needs its own latency budget.
+
+<KeyPoints>
+- **Same API, three readouts.**
+  - d1-3B reads option-token logits from a causal decoder, with a state trunk shared by isolated question branches.
+  - omni-600M scores `<mask>` markers with a small head on a bidirectional encoder, re-encoding the text state per question (media embeddings are shared).
+  - d1-2B makes the global layers bidirectional and packs up to 16 questions per state.
+- **Hybrid stacks make prefill cheap.** Only 6 of 24 LFM3 layers attend globally, so extra questions are relatively cheap, although long states remain substantially more expensive: 5.7 → 7.6 ms for 1 → 3 questions on an H100.
+- **Structured answers need no generation.** Spans come from a pointer over state tokens, estimates from a softmax over a number grid, and boxes from per-edge distributions read at the median. "Not found" is the probability mass on position 0.
+- **Calibration is shipped with the weights:** per-type temperatures (omni text), or a global temperature plus monotone tables (d1-2B).
+- **Billing is per question.** Every question re-bills its text and all images; plan cost by questions × tokens, not requests.
+- **Vendor vs independent.** Hamel found d1 needs a threshold near 0.09 (F1 .577 → .794), while d1-ultra works at 0.5 (F1 .803). The "beats Jev" claims are only partly checkable.
+</KeyPoints>
+
+## Results
+
+**Vendor-reported selected results from the [d1-2B card](https://huggingface.co/LiquidAI/d1-2B).** Each benchmark is scored on the same items across the four models; only the first row is the Decision Index v0.3 public split. The final aggregate comes from the card's full panel, not the rows reproduced here.
+
+| Benchmark | d1-2B | d1-omni-600M | d1-Omni-2B | d1-3B |
+|---|---|---|---|---|
+| Decision Index v0.3 | 51.1 | 18.3 | 49.0 | 49.0 |
+| DecisionBench | 77.1 | 58.7 | 76.4 | 73.1 |
+| JevBench v1.4.1 | 77.9 | 58.0 | 75.3 | 76.2 |
+| ImajevBench | 75.5 | 21.7 | 72.3 | 64.0 |
+| WorkflowEvals | 81.6 | 48.8 | 77.1 | 74.4 |
+| Typed Decisions | 61.3 | 57.5 | 63.1 | 65.0 |
+| Liquid's own board (>100 benchmarks) | 63.2 | – | 61.8 | 58.8 |
+| Full-card mean: 25 shared public benchmarks | 70.2 | 42.8 | 67.7 | 65.4 |
+
+That mean includes seven decision benchmarks and eighteen vision benchmarks. It excludes Fast Decisions and Liquid's private/public board, which lack omni-600M scores. The omitted seventh decision benchmark here is Decision Bench (decisionbench.ai) v4, distinct from Hanno Labs' DecisionBench.
+
+On the older Decision Index 0.2.1, the open-d1 blog gave d1-3B 48.57, "ahead of every model under 10B", against 47.11 for a 35B-A3B Decider, and 15.95 for omni-600M. d1-3B's weak category is Knowledge, at 23.8 against 33.8 for Winnow-12B. On the blog's 7-benchmark text table, the means are 82.9 (d1-3B), 78.4 (omni-600M), 81.1 (Decider 4B) and 77.1 (Decider 2B). The seven-row comparison follows the 600M card's stated overlap exclusion of HelpSteer2. The d1-3B card adds it as an eighth row (36.7 vs 42.0 for Decider 4B), so its headline cannot be compared directly with the seven-row means; 3B still leads that eight-row table, 77.1 vs 76.2. On vision, d1-3B averages 74.1 over 11 benchmarks against 73.9 for its base; with the images removed, the same questions score 45.1.
+
+**Vendor-reported latency** (bf16, one question unless noted):
+
+| Model, device | 1 question | 3 questions | long state | 384px picture | 64 states packed |
+|---|---|---|---|---|---|
+| d1-2B, H100 PCIe | 5.7 ms | 7.6 ms | 52 ms (5K tokens) | 12.3 ms | 1,132/s |
+| d1-2B, M5 Pro | 18.6 ms | 26.5 ms | 753 ms | 45.2 ms | 109/s |
+| d1-3B, RTX 4090 | 8 ms (16 without CUDA graphs) | 21 ms | 102 ms (3.4K) | 17 ms | 475/s |
+| d1-3B, Jetson Orin Nano | 50 ms | 73 ms | 1,640 ms | 202 ms | 38/s |
+
+**Vendor-reported, hosted models.**
+
+- **d1** (Oct 5): "matches or beats GPT-6.1 Sol on four" of six applications, costs 19×–200× less, and is faster on all of them. The per-application numbers are in figures.
+  - Visual inspection on VisA parts reached 85–97% accuracy without training for the task; each model saw a good reference part beside the part under test.
+  - Games: Wordle 12/12 in 3.8 guesses on average.
+- **d1-ultra** (Oct 15): beats Jev 1.14 across 112 evaluations "at the same price" and leads every other decision model on the Artificial Analysis Decision Index "by at least 8 points". It was trained to produce "more reliable probabilities".
+
+**Independent: Hamel Husain and Antaripa Saha** (98 agent traces, 61 failures; costs in cents per 100 runs, d1 repriced to the Oct 17 list price; AUROC from the re-analysis on the Hamel page):
+
+| Model | P / R / F1 at 0.5 | Tuned held-out P / R / F1 | Mean threshold | AUROC | Cost |
+|---|---|---|---|---|---|
+| Liquid d1 | .778 / .459 / .577 | .697 / .923 / .794 | .093 | .715 | 0.72 |
+| d1-ultra | .803 / .803 / .803 | .759 / .817 / .787 | .402 | .813 | 1.52 |
+| Jev 1.13 (reference) | F1 .788 | F1 .781 | – | .765 | – |
+
+**Worked check (d1 at 0.5).**
+
+1. Recall .459 of 61 gives about 28 true positives.
+2. Precision .778 means about $28/.778 \approx 36$ flagged, so 8 false positives and 33 misses.
+3. $F_1 = 56/(56+8+33) \approx 0.577$.
+
+Across repeated cross-validation, d1 averages about 56.3 true failures caught and 80.75 flagged traces per 98-trace repeat. These summarise different training-selected thresholds, not one confusion matrix obtained by applying the mean threshold 0.093 to all traces. F1 0.794 is the reported average validation F1; the harmonic mean of average precision and recall merely happens to be very close here. The flag-everything baseline already scores $F_1 = 122/159 \approx 0.767$.
+
+d1-ultra's Brier score moves only from 0.173 to 0.172 after Platt scaling, which is consistent with Liquid's calibration claim. Under the 0.80 precision and recall floors, it was infeasible in 29 of 100 training splits.
+
+## Caveats
+
+- **Version and price drift.** The Oct 5 footnote costed d1 at 0.04 USD per million; the pricing page now lists `d1.1` at 0.02, and Hamel repriced d1 to the Oct 17 list price. Thresholds tuned on d1 must be revalidated on d1.1.
+- **Benchmark selection.** The blog's text table omits HelpSteer2, a row d1-3B loses; the omni card excludes it because it "may overlap" with training data, and 3B still leads the eight-row table. The Liquid and Hugging Face blogs print different per-row d1-3B scores (SQuAD 85.3 vs 83.3, PubMedQA 66.0 vs 68.3). Both seven-row means (82.886 and 82.871) legitimately round to 82.9, so the issue is unresolved row provenance or checkpoint, not impossible arithmetic.
+- **Undisclosed.** d1-ultra's base model, its training data, and the 112 per-evaluation numbers are not given in the text. Neither is the hosted d1's architecture. The training datasets for the open models are not listed.
+- **Demo methodology.** Each application was run once per model. Six of 15 code questions and 2 of 4 compaction sessions were written after d1's pipeline was set. Chat models answered batched questions in JSON at their default reasoning setting.
+- **Different Jev.** Liquid compares with Jev 1.14, Hamel with Jev 1.13, on one task. With 98 traces one trace shifts F1 by about 0.01, so d1-ultra's lead over Jev there (.803 vs .788) is suggestive, not decisive.
+- **Context-dependent answers.** Under d1-2B's set attention an answer can change with the set it is packed in and with `set_size`. Keep the grouping fixed when tuning thresholds, as with Perplexity v1.2.
+- **Range and modality limits.**
+  - Answers degrade past about 64K tokens of state.
+  - Free-quantity estimates are less reliable than counts and scores.
+  - omni-600M cuts text to 896 tokens when an image is present, takes images or audio but not both, and was trained on English assistant requests for audio.
+  - At the October 7 release, Liquid described dedicated audio decision benchmarks as an open problem. The newer [d1-Omni-2B card](https://huggingface.co/LiquidAI/d1-Omni-2B) reports its own held-out audio tests and read-aloud decision suites. Do not conflate asking a question aloud with supplying its evidence aloud: held-out spoken questions score 44.7 versus 45.2 written, whereas spoken short states score 22.8 versus 42.0. The read-aloud Belebele passages score 41.8 versus 83.6 written. These are the card's effective-accuracy scores (chance = 0, perfect = 100), not necessarily raw percent correct.
+
+## Connections
+
+- **Evaluation anchor:** [Hamel Husain and Antaripa Saha's decision-model evals](/learning-stack/decisions/evaluation/hamel-decision-model-evals/) for the independent d1 and d1-ultra numbers, and [thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/) for why the default 0.5 is arbitrary. The family's dates and prices are summarised in [other decision models](/learning-stack/decisions/models/other-decision-models/).
+- **Reranker analogies:**
+  - d1-3B's answer-token readout is the [monoT5](/learning-stack/ir/rerankers/monot5/) recipe.
+  - Its trunk/branch packing keeps candidates pointwise while sharing the query prefix, unlike [RankGPT](/learning-stack/ir/rerankers/rankgpt/)'s listwise context.
+  - omni-600M is a cross-encoder with an encoder trunk. See the [reranker map](/learning-stack/ir/rerankers/reranker-map/).
+- **Other decision models:**
+  - [Jev](/learning-stack/decisions/models/jev/) defines the Noul/Choice/Score interface.
+  - [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/) is the closest relative of d1-2B's set attention. It also has a marker readout like omni-600M, and bills the state once.
+  - [Sarvam Prism](/learning-stack/decisions/models/sarvam-prism/) isolates options with a block mask instead.
+- **Backbones:** LFM3's hybrid sits alongside other ways of escaping all-layer attention, such as [Mamba](/learning-stack/pretraining/architecture/mamba/) and [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/). [LLM2Vec](/learning-stack/ir/embeddings/llm2vec/) is the retrieval precedent for making a decoder bidirectional.
+- **Readouts and calibration:** [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/) and [calibration](/learning-stack/decisions/foundations/calibration/). d1-2B's span pointer is the extractive-reader idea, and its token-to-token scores resemble [ColBERT](/learning-stack/ir/late-sparse/colbert/)'s late interaction applied inside one model.
+
+## If you want to try it (optional)
+
+`AutoModel.from_pretrained("LiquidAI/d1-2B", trust_remote_code=True)`, then `model.system_one(state, {"total": {"type": "number", "instructions": "Total due?"}})`. Treat local `usage.input_tokens` as processed model positions, not the hosted image-billing formula; compute the hosted bill separately. Compare `set_size=1` with the trained default 16 for probability and latency changes.
+
+## You should now be able to…
+
+- Explain how d1-3B, d1-omni-600M and d1-2B read a decision out of one forward pass, and name the IR reranker each resembles.
+- Say why 13 convolution + 5 windowed + 6 global layers make extra questions cheap and long states cheaper than in an all-attention stack, and why that is not a wall-clock guarantee.
+- Describe how a span, an interval and a box are produced without generating tokens, and how "not found" is encoded.
+- Compute a hosted bill from image sizes and question counts.
+- Reconcile Liquid's "beats Jev" claims with Hamel's numbers, and list what Liquid did not disclose.

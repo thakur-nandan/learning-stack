@@ -1,0 +1,296 @@
+---
+title: 'How decision models are built: backbones, data, objectives and readouts compared'
+description: 'A synthesis of how current decision (System One) models are trained: backbone family and size, readout, how questions share the state, objective, data and calibration, for Jev, Perplexity Decider, Sarvam Prism, LLM-as-Jev, Bespoke Nimble, CLM-8B, Liquid d1, Clef, Strands Decider and AnyJev, with worked cost and temperature examples.'
+sidebar:
+  label: 'Training recipes compared'
+  order: 15
+onTracks:
+  - track: decisions-frontier
+    main: 9
+    minutes: 60
+questions:
+  - type: derive
+    q: 'For a 3,000-token state and five 60-token questions including options, compare independent passes, an ideal state-only prefix cache, a joint sequence and Prism-style per-question sequences. Then compare a hypothetical three-chunk choice over 600 twenty-token actions, followed by a fresh choice over the three winners, with a dual encoder whose actions are already cached. Derive the token counts and explain which assumptions prevent these ratios from predicting latency or quality.'
+    covers:
+      - 'Independent and per-question Prism sequences read 15,300 token positions; ideal shared-prefix and joint sequences read 3,300, a ratio of about 4.64. Shared tokens do not imply identical attention work or question interactions.'
+      - 'Three chunks of 200 actions read 21,000 tokens; the fresh three-winner choice adds 3,060, giving 24,060 before template overhead. Chunk probabilities cannot be compared directly across their different softmax denominators.'
+      - 'Cached actions cost 12,000 encoding tokens once; the ideal per-step state is 3,000 tokens plus 600 vector scores. The screening-only ratio is 7, while the complete two-stage ratio is 8.02.'
+      - 'This tournament is a proposed algorithm, not TypeSafe''s documented independently-score-then-choose implementation. Shortlist recall and changes in candidate context can alter the final answer.'
+      - 'Actual Nimble includes the full schema in its shared prefix and uses different MLX/CUDA paths. Jev discloses state sharing but not a specific KV implementation. CLM appends the question to the state, so distinct questions require distinct encodings.'
+      - 'Separate token positions, attention to cached keys, batching, memory traffic, API billing and observed latency. State whether each baseline can reuse a prefix; a causal pointwise baseline need not repeat all state computation.'
+  - type: mechanism
+    q: 'Compare CLM, Nimble or Strands, Decider v1.2, Prism and d1-2B by tracing how information can move among the state, question text, option text and readout. Which representations can be cached, and what controlled experiment would test whether a conditional option or a grouped facet benefits from additional interaction?'
+    covers:
+      - 'CLM joins separately encoded state-plus-question and action vectors only at similarity scoring. Cached actions are state-independent, but that does not prove they cannot encode conditional semantics.'
+      - 'Strands isolates question suffixes after a state prefix and compares answer-marker and option-end vectors with a pointer head. Nimble isolates answer branches but exposes every field''s schema text in the shared prefix.'
+      - 'Decider v1.2 mixes questions in its noncausal full-attention layers while linear-attention layers remain causal. Prism uses separate question sequences, isolated option blocks and a small head that mixes option representations.'
+      - 'd1-2B set-mode questions interact through the state on global-attention layers and through preceding tokens on causal convolution/sliding-window layers; it is not an isolated-question cache.'
+      - 'Only representations unaffected by the changed inputs can be reused. Preserve the backbone and data while varying readout or grouping where possible; measure conditional-rule minimal pairs, order sensitivity and calibration.'
+      - 'Perplexity reports SATA +11.3 and ACOS +7.8 for 27B grouping, but ToolRet −4.8 and Flash ACOS −20.1. These motivate a grouping ablation rather than a universal facets-versus-candidates rule.'
+  - type: ablation
+    q: 'CLM reports hard-negative accuracy of 52.1% after pretraining, 69.2% after mid-training, and a 62.4% peak when hard negatives are used from the start. With agentic post-training, replay gives 68.5% versus 56.2% without replay. What do these comparisons establish, and what controls would you need before transferring the recipe to a fine-tuned decision decoder?'
+    covers:
+      - 'The reported gains are 17.1 percentage points from mid-training, 6.8 over the from-start peak, and 12.3 from replay versus no replay. Each comparison concerns its stated hard-negative evaluation, not every downstream capability.'
+      - 'The roughly 60M QA, 30M synthetic-negative and 1M trajectory stages use 40% QA replay in the agentic mixture. The post separately rounds the pre-agent replay baseline to 69%; do not combine it with 69.2 as though all numbers came from one identical run.'
+      - 'The frozen backbone and roughly 20M projection heads make head ablations inexpensive; the reported RTX 4090 hour excludes precomputing the frozen embeddings. Full decoder fine-tuning changes what can forget.'
+      - 'Check near-positive or incorrect synthetic negatives, generator-specific artifacts, equal compute and agentic exposure, seed variance, downstream agentic scores and calibration, not only the hard-negative test.'
+      - 'Use disjoint task/query families and fixed held-out evaluation; released training data and teacher choices matter. Cross-vendor index scores on different suite versions cannot replace a matched recipe ablation.'
+  - type: derive
+    q: 'For a two-option decision with logits 2 and 0, calculate the top probability at T = 1, 1.382, 1.554 and 2.179. Explain why a global positive temperature preserves the choice but can change a deployed decision policy, and use Nimble, Sarvam and the disclosed Liquid or Strands calibrators to design a validation protocol.'
+    covers:
+      - 'Using p = 1/(1 + exp(−2/T)) gives 0.881, 0.810, 0.784 and 0.715. The fixed-choice argmax is unchanged, but threshold actions, ordinal summaries and interval outputs need not be.'
+      - 'Nimble''s separate check has 300 rows including 24 soft targets; ECE on the hard-label subset moves from 0.128 to 0.066, while Brier moves from 0.348 to 0.295. The 64-row rating slice worsens from 0.105 to 0.177 ECE.'
+      - 'Training with smoothed CE plus Brier and fitting a post-hoc temperature are combinable, not exclusive. Sarvam''s Clef result of 15.3% actual versus 3.9% expected errors on confident Indian-language answers shows why training-time claims do not transfer automatically.'
+      - 'Tie calibration to a checkpoint, readout, precision and serving format. Nimble''s original adapter fit is not a fit for its latest checkpoint; omni-600M uses text-only bucketed temperatures, Strands uses primitive-specific temperatures, and d1-2B also publishes typed monotone maps.'
+      - 'Fit on a calibration split and evaluate on an untouched check split with per-type reliability, Brier and error/coverage at the intended policy threshold. Neither a lower aggregate ECE nor an unchanged argmax proves the deployment policy is better.'
+  - type: design
+    q: 'Design a relevance filter for 50 roughly 400-token passages per query and three facets per passage: on topic, answers the sub-question, and primary source. You have 5,000 query-passage pairs labelled for all three facets and an open 9B model. Choose and justify a readout, sharing implementation, objective, data recipe and calibration protocol, including the ablations that could overturn your choices.'
+    covers:
+      - 'Start with a permitted-code or pointer readout and independently scored passages. Compare shared-prefix facet branches with a trained joint format; do not assume a single last-token readout supplies three distributions or that every backend supports prefix reuse.'
+      - 'Separately ablate facet grouping and candidate grouping. A dual encoder is a baseline, not automatically unsuitable because the passages vary; repeated corpus passages may still be cacheable, and cost depends on reuse and the required quality.'
+      - 'Use same-query hard negatives with false-negative checks, fact-flipping minimal pairs, long-context examples and option shuffling. Split by query or source family so near-duplicate passages and pair variants do not cross evaluation boundaries.'
+      - 'Restricted CE with LoRA is one baseline; compare Brier or smoothing rather than assuming they calibrate. If preserving generation matters, test the three LLM-as-Jev anchors against an unanchored control, including generative behavior.'
+      - 'Fit calibration on separate data and test it on an untouched set. Measure per-facet probability quality, precision and evidence recall at the threshold, downstream retrieval or agent success, and sensitivity to order and grouping.'
+      - 'Measure actual p50/p95 latency, throughput, memory and billed or processed tokens for the chosen backend, including every branch and fallback. Compare on one versioned suite with disclosed train-split exposure rather than importing cross-vendor headline scores.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** For Noul, single-choice and ordinal-score tasks, these models return distributions over a supplied answer set instead of free-form answers. Some releases also expose extraction, multi-select, numeric-interval and box readouts. This page focuses on their no-free-generation decision paths; LLM-as-Jev additionally studies a budgeted-thinking path. Under that shared interface the recipes differ on seven axes:
+1. **Backbone:** a decoder LLM, a bidirectional encoder, or a frozen LLM used as an embedder.
+2. **Readout:** answer-code logits, a trained head at a marker, a pointer head, a listwise head, a routing head, or a cosine.
+3. **How questions share the state:** separate passes, a shared prefix with isolated continuations, one joint pass, block masks, or cached embeddings.
+4. **Objective:** cross-entropy over allowed codes, smoothed CE plus Brier, InfoNCE, distillation, or "RLCD".
+5. **Data:** public human-labelled sets, benchmark train splits, synthetic minimal pairs, synthetic hard negatives, teacher distributions, agent trajectories.
+6. **Calibration:** a temperature or other calibrator fitted afterwards, a calibration-oriented term in the loss, or nothing reported.
+7. **Serving cost**, which follows from 1–3.
+
+A **state** is the payload being judged; a **question** specifies one decision task; its **options** are the allowed alternatives. Keep three interactions separate: a question with the state, alternatives within one question, and different questions about one state. Sharing an API request, a cached prefix, or a head does not mean the same thing.
+
+The open-weight releases (Perplexity, Sarvam, Bespoke, CLM, Liquid's open models, Clef, Strands) disclose enough to fill most cells, often through released configs and code rather than the model-card prose. Jev, hosted d1 and d1-ultra disclose almost nothing about training.
+
+**Why it matters.** For an IR person this is the bi-encoder vs cross-encoder vs listwise-reranker question again, plus the hard-negative and distillation questions. The choices constrain computation and suggest failure modes to test; accuracy and probability reliability still require evidence on the target distribution. All numbers below are vendor- or author-reported unless marked.
+
+**Before this page.** [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/), [calibration](/learning-stack/decisions/foundations/calibration/), [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/), [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/) and [Sarvam Prism](/learning-stack/decisions/models/sarvam-prism/). [Contrastive LM](/learning-stack/decisions/models/contrastive-lm/) is a useful optional companion.
+
+**First read.** Follow four reference designs: CLM's cached dual encoder, Nimble/Strands' shared-prefix branches, Decider v1.2's joint questions, and Prism's isolated-option backbone plus joint head. Read the two worked examples as token accounting and probability scaling, not speed/quality predictions. Use the release tables as lookup material; defer detailed training hyperparameters and the multi-stage/multimodal variants until a second pass.
+
+## The design space
+
+### Backbone family and size
+
+The backbone decides what each token can see.
+- A **decoder** (causal LM) reads left to right. Most open LLMs are decoders, so long-context pretrained checkpoints are easy to start from. Examples: Qwen3.8-27B for Decider and Clef, Qwen3.5-9B for Nimble, LFM2.5-VL-3B for d1-3B, Gemma-4 and Qwen3.5-2B-Base for Strands.
+- A **bidirectional encoder** lets every token see every other token, like BERT. Bidirectional visibility lets each token representation use both left and right context. Whether that improves a decision task depends on pretraining, capacity, fine-tuning and the readout; the small d1-omni checkpoint, which starts from LFM2.5-Encoder-350M, does not isolate an encoder-versus-decoder effect.
+- Several decoders are made **partly bidirectional** for decisions. Decider v1.1 lifts the causal mask in its full-attention layers. Prism makes the state+question block bidirectional, which Sarvam credits with about +3 points on the Jev Decision Index.
+- A **frozen LLM used as an embedder**, as in CLM-8B: Qwen3-8B is never updated, and only a 20M-parameter head on its last-token state is trained.
+
+Sizes run from 0.6B (d1-omni, 587M total) to a 105B mixture-of-experts (MoE) model (Prism). Parameter count affects capacity and deployment cost, but does not by itself determine knowledge or accuracy; for an MoE, total stored parameters and active parameters per token are different quantities.
+
+### Readout: where the probability comes from
+
+- **Answer-code logits at the last token.** List the options with short codes and read the logits of the allowed codes at the answer position, then softmax over only those codes. Nimble, LLM-as-Jev (with `[1]…[K]` and a short trie for multi-token codes), d1-3B and AnyJev (training-free) do this. Single-token code readouts can read all legal-code logits at one answer position after one prefill. LLM-as-Jev scores complete, prefix-free suffixes such as `12]` with a cached trie and a few additional teacher-forced forward steps. It avoids open-ended generation, not necessarily all extra forward passes. AnyJev needs additional prefills when averaging rotations. d1-3B max-pools each option's score over spelling variants such as `yes`/`Yes`/`YES`. In IR terms this resembles a listwise LLM reranker such as [RankGPT](/learning-stack/ir/rerankers/rankgpt/), read without generation.
+- **A trained head at a marker.** A **head/readout** maps hidden vectors to answer scores. Decider v1 applies a bias-free 255-row linear head to the last hidden state, initialised from the LM-head rows of 255 single-token answer codes and masked to the request's valid options. Decider v1.1 keeps a separate BF16 [255, 5120] matrix: 255 answer slots over the 5,120-dimensional hidden state. v1.2 applies its 255-row head at a `<|fim_suffix|>` marker after each question. d1-omni-600M adds a question-type embedding, runs two transformer-encoder layers, and scores each option's mask-marker state with a shared LayerNorm–MLP scalar head. **BF16** is a 16-bit floating-point format; an **MLP** is a feed-forward neural network.
+- **A pointer head.** Strands projects the final answer-marker state as a query and each option's last-token state as a key; scaled dot products give the option logits, so no learned parameter is tied to a fixed answer slot. d1-2B uses parameter-free start/end pointers (dot products divided by √hidden-size) into the state for extraction, alongside answer codes, number grids and box distributions.
+- **A listwise head over option states.** Prism takes the hidden state at the end of each option and at an answer token, runs two unmasked self-attention blocks over them, and scores each option against the answer state.
+- **A routing head.** Clef's head lets each option pull evidence from the prompt and lets fields cross-attend before scoring.
+- **Cosine similarity.** CLM embeds state and action separately and scores them by cosine, like a [bi-encoder](/learning-stack/ir/embeddings/recipes/).
+
+Two training terms recur in the tables. **LoRA** trains low-rank weight updates while keeping base weights fixed. A **model soup** merges compatible trained weight updates; this is distinct from averaging predictions at runtime.
+
+### How several questions share one state
+
+A request usually asks several questions about one state. These schemes are not a single ranking from less to more interaction. Compare separately what the backbone lets tokens see, what the readout mixes, and which intermediate computations can be reused.
+1. **Independent passes.** Re-read the state for each question. Decider v1 and v1.1 run one question per pass. Flash's API accepts several questions in one request but evaluates each separately and bills the state once per question.
+2. **Shared prefix, isolated continuations.** Reuse computations for the identical prefix, then score separate question/field suffixes. Strands and d1-3B keep question branches separate after a state prefix. Nimble's MLX path shares state **and the complete schema**, then forks field-selector branches; its CUDA path repeats the prompt per field. Jev documents one state ingestion and isolated questions, but not a KV-cache implementation.
+3. **Joint attention.** Put the state and all questions in one sequence and let them attend to each other. Decider v1.2 does this on its full-attention layers; its linear-attention layers stay causal. Clef's head also lets fields cross-attend. d1-2B's set mode (trained with up to 16 questions) is partial: on global-attention layers state tokens read all questions and each question reads the state plus itself, while its convolution and sliding-window layers stay causal over the packed sequence, so questions influence each other through the state.
+4. **Block masks.** Prism runs one sequence per question; options see the block but not each other. Because the state+question block is bidirectional, the state depends on the question and is re-encoded for every question. d1-omni-600M's bidirectional trunk likewise re-encodes the state per question; only its vision and audio tower outputs are computed once per request.
+5. **Cached embeddings.** In CLM, state and actions meet only at the similarity score, so action embeddings are computed once and reused at every step. Each distinct question is appended to the state before encoding, so different questions need different state encodings.
+
+Prism isolates option blocks but mixes their representations in its head; Strands isolates question suffixes but uses a pointer head; Nimble shares the whole schema across otherwise separate answer branches; d1-2B has set-level interactions through the state. "Block mask" alone therefore does not name a complete sharing strategy.
+
+### Objective: what the gradient rewards
+
+**CE/NLL** mean cross-entropy/negative log-likelihood; **KL** measures one distribution's divergence from a reference; **InfoNCE** is a contrastive identification loss. **ECE** (expected calibration error) summarizes empirical confidence-versus-accuracy gaps and depends on binning.
+
+Most models end in a softmax over the $K$ allowed answers. In words: divide each answer's score by a temperature, exponentiate, and normalise. With score $z_k$ for answer $k$ and temperature $T$,
+
+$$
+p_k = \frac{\exp(z_k / T)}{\sum_{j=1}^{K} \exp(z_j / T)} .
+$$
+
+The same softmax equation can describe a learned training scale, a post-hoc fitted temperature, or an API knob. Those are different provenance claims. Record which weights, question format, calibration split and serving implementation the value belongs to.
+
+**Cross-entropy over allowed codes** (Nimble, Decider v1) is $-\log p_y$ for the gold answer $y$. Restricting the softmax to legal codes means the model is never paid for mass on tokens that are not answers. Decider v1.1's released code adds an optional weighted Brier term whose trainer default weight is 0.
+
+**Label smoothing plus Brier** (Prism, Clef) changes the target and adds a second term. For illustration, using the standard uniform smoothing convention, the target is $(1-\varepsilon)$ on the gold class plus $\varepsilon/K$ on every class, so the model is not pushed to infinite logits. Sarvam states 5% smoothing but does not give the exact convention in the blog. The Brier score $\sum_k (p_k - \mathbb{1}[k=y])^2$ is the squared distance between the predicted distribution and the one-hot answer; it punishes confident mistakes but, unlike log loss, does not explode near zero. Sarvam uses $\varepsilon = 0.05$ with equal weights; Cloudflare does not state its $\varepsilon$.
+
+**Soft targets plus anchors** (Strands) combine decision cross-entropy, ordinal soft targets for score questions, a KL term to teacher distributions on rows where the teacher's answer agrees with gold, and a KL anchor to a frozen earlier Strands checkpoint (teacher weight 1, reference weight 0.3).
+
+**Anchored listwise NLL** (LLM-as-Jev) renormalises the next-token distribution over legal tokens along the gold path and adds three KL terms to the frozen model with weight $\lambda = 1$, so the model can still generate after fine-tuning.
+
+**InfoNCE** (CLM) is the retrieval loss. In a batch of $B$ matched (state, action) pairs with cosine scores $s_{ij}$, each state must pick its own action among the $B$ actions, and each action its own state:
+
+$$
+\mathcal{L} = -\frac{1}{2B}\sum_{i=1}^{B}\left[\log\frac{e^{s_{ii}/\tau}}{\sum_{j} e^{s_{ij}/\tau}} + \log\frac{e^{s_{ii}/\tau}}{\sum_{j} e^{s_{ji}/\tau}}\right],
+$$
+
+where $\tau$ is a temperature (CLM learns a `logit_scale`). The post explicitly gives the $\tfrac{1}{2B}$ bidirectional average. Its mid-training equation augments the state-to-action denominator with hard negatives. The README prints a different hard-negative denominator, so the version described here is the post's.
+
+**Distillation on full distributions** (Decider flash) trains the 4B student to match the 27B teachers' whole output distributions, "not just their answers". The standard form is a KL divergence $\sum_k p^{\text{teacher}}_k \log (p^{\text{teacher}}_k / p^{\text{student}}_k)$; the card does not state its exact loss. This is [knowledge distillation](/learning-stack/llm/adaptation/knowledge-distillation/), and in IR it is the cross-encoder-to-small-model distillation used in [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/).
+
+**RLCD** is a name used by two companies for different things. TypeSafe calls Jev's method Reinforcement Learning for Calibrated Decisions and describes only its goal, probabilities that are "epistemically honest". Cloudflare uses the same name for a secondary objective that gives partial credit to adjacent ordinal choices and penalises drift from a reference.
+
+### Data
+
+- **Public human-labelled sets** converted to the decision format: Decider v1, tasksource added in v1.1, and LLM-as-Jev (public human-annotated data only, no teacher labels).
+- **Official benchmark train splits**, decontaminated against the test sets: Decider v1.2.
+- **Synthetic contrastive minimal pairs**: Nimble writes two examples that differ in one fact that flips the label (at most 8 changed words), with model checks but no human review.
+- **Synthetic permutations**: Clef permutes field orders, prompts and schemas; Liquid credits "shuffling answer options, and fixing shortcuts in the data" for its open models, and Strands shuffles options in training.
+- **Mixed public, generated and teacher-labelled data**: Strands Gemma-12B trains on 123,339 rows plus 12,263 execution-checked code rows, drawn from 25 Hub datasets plus author releases and generated-and-checked rows; Strands Qwen-2B uses 246,678 rows with extra gap-fill and rule-application data. Teachers and mixtures are checkpoint-specific.
+- **Synthetic hard negatives and agent trajectories**: CLM generates about 30M plausible wrong answers with Gemini 2.5 Flash-Lite, then trains on about 1M agent trajectories with 40% replay of the original question–answer data.
+
+The IR parallels are close: minimal pairs are a hand-built form of hard negatives, and replay is how retrievers avoid forgetting when fine-tuned on a narrow domain.
+
+### Calibration
+
+- **One post-hoc temperature**: fit one $T$ on held-out data after training (Decider v1 2.2076, v1.1 1.0087, v1.2 1.382, flash 1.554, Nimble 2.179). It changes probabilities but never the argmax of a fixed choice. See [calibration](/learning-stack/decisions/foundations/calibration/).
+- **Several post-hoc calibrators**: Strands fits one temperature per primitive after souping; d1-omni-600M publishes text-only temperatures by question type and option-count bucket; d1-2B ships a default temperature of 1.337 plus monotone maps for typed found/confidence outputs, multi-select probabilities and estimate quantiles. d1-3B's default loader supplies no calibrator.
+- **Trained-in**: smoothed CE plus Brier (Prism, Clef) or RLCD (Jev; method not disclosed). Liquid says it trained d1-ultra for "more reliable probabilities" without saying how.
+- **Nothing beyond the softmax scale**: CLM has a `logit_scale` and an API temperature that defaults to 1. AnyJev's prior correction and rotations target label and order bias, not confidence.
+
+<KeyPoints>
+- Readout and question sharing decide what can interact: options with the state, options with each other, questions with each other.
+- A cached representation can be reused only while every input that influences it is unchanged. It may contain fixed question/schema text; it cannot adapt to a changed question without recomputation.
+- These objectives overlap. Unsmoothed cross-entropy and Brier are proper probability scores; contrastive losses discriminate matched candidates, and distillation may use cross-entropy or KL against soft targets. Smoothing changes the target and does not itself establish calibration. Any of these can be followed by held-out calibration.
+- Data recipes share one idea: make the model see near-misses (minimal pairs, hard negatives, shuffled options, shortcut removal).
+</KeyPoints>
+
+## Comparison table 1: backbone and readout
+
+Dates are 2026. "Not disclosed" means not specified in the inspected source: the linked, versioned release, including its configuration and code. "Claimed" marks a vendor assertion; "code" marks an implementation-visible fact; "measured" marks a reported experiment. Missing a field from the model-card prose does not make it undisclosed if the release contains the configuration or implementation.
+
+| Model (org, date) | Backbone (family, size) | What is trained | Readout | How questions share the state |
+|---|---|---|---|---|
+| [Jev](/learning-stack/decisions/models/jev/) (TypeSafe; launch Sep 15; 1.14 released Oct 14) | not disclosed | not disclosed; closed weights | not disclosed ("parallel sampler"); Choice up to 255 options; above that, candidates are scored independently and then an explicit choice is made | interface level: state ingested once, questions answered in isolation; cache implementation not disclosed |
+| [Decider](/learning-stack/decisions/models/perplexity-decider/) v1 (Perplexity, Oct 1) | Qwen3.8-27B decoder | full fine-tune of the retained backbone weights and the decision readout (`full_retained_weights` in the released recipe; code) | bias-free 255-row linear head over the last hidden state, initialised from the LM-head rows of 255 single-token answer codes; softmax masked to the valid options (code) | one question per pass, causal |
+| Decider v1.1 (Oct 5) | Qwen3.8-27B | backbone and separate decision head trainable in the released trainer; no LoRA adapter (code) | BF16 [255, 5120] head instead of `lm_head`, last token | one question per pass; causal mask lifted in full-attention layers |
+| Decider v1.2 (Oct 15) | Qwen3.8-27B | fine-tuned in several runs and merged by model souping; card and released inference files do not establish full vs adapter fine-tuning | 255-row head at a `<\|fim_suffix\|>` marker after each question | joint: full-attention layers noncausal over the whole request, linear-attention layers causal |
+| Decider flash-v1.2 (Oct 15) | Qwen3.5-4B | distilled student; souped | same marker readout | API accepts several questions per request but evaluates them separately, one question per sequence; state billed per question |
+| [Sarvam Prism](/learning-stack/decisions/models/sarvam-prism/) (Sarvam, Nov 3) | Sarvam 105B MoE ("105B-10B", 128 experts) | LoRA adapter plus decision head | 2 self-attention blocks over [type, option ends, answer token]; dot product of projections / √512 | one sequence per question; bidirectional state+question block; options isolated in the backbone, meet in the head |
+| [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/) (Microsoft researchers, Oct 1) | any instruct LLM; tested on Qwen3.5-4B, Qwen3-0.6B | nothing, or LoRA / full with anchors | `[1]…[K]` codes after `Best answer: [`, trie over suffixes, softmax over candidates | all options of one question in one prompt |
+| [Bespoke-Nimble-9B](/learning-stack/decisions/models/nimble/) (Bespoke Labs, Sep 18) | Qwen3.5-9B decoder | LoRA rank 16 | allowed answer-code logits, softmax | MLX: shared prefix (state plus every field's schema description and code map) prefilled once, cache forked per field; CUDA: full prompt per field. A field can depend on sibling field wording but cannot read a sibling branch's predicted answer |
+| Nimble-v4 / v4-max (Oct 13) | 9B / 27B; backbone not disclosed | not disclosed | not disclosed | not disclosed (API only) |
+| [CLM-8B](/learning-stack/decisions/models/contrastive-lm/) (Stanford / NVIDIA, Sep 23) | frozen Qwen3-8B, last-token pooling | 20M-parameter MLP projection heads (state and action) | cosine of state and action embeddings, softmax with `logit_scale` | dual encoder; action embeddings cached across steps. Each distinct question is appended to the state before encoding, so different questions generally require different state encodings |
+| [d1](/learning-stack/decisions/models/liquid-d1/) hosted (Liquid, Oct 5) | not disclosed | not disclosed | not disclosed | API bills each question as its own prompt (a billing statement, not a compute-sharing disclosure) |
+| d1-3B (Oct 7) | LFM2.5-VL-3B decoder, 3.12B; base = average of LFM2.5-2.6B and the VL text backbone | fine-tuned with several seeds and mixtures, then merged | LM-head answer-token scores, max-pooled over the valid spelling/token variants for each option, then softmax over options (code) | shared state trunk with separately masked question branches; branches do not read other questions (code). Separately measured: three questions take 1.3× the time of one |
+| d1-omni-600M (Oct 7) | LFM2.5-Encoder-350M bidirectional + 17-layer FastConformer audio encoder + SigLIP2 vision tower from LFM2.5-VL-450M; 587M total (381M trunk and head, 94M vision, 112M audio) | staged: text fine-tune, audio encoder and adapter (text frozen), vision adapter and image-only LoRA, then full fine-tune, LoRA merge and averaging with the previous checkpoint | typed marker readout: question-type embedding, two transformer-encoder layers, each option's mask-marker state scored by a shared LayerNorm–MLP scalar head (code) | one state-plus-question sequence per question; the bidirectional text trunk re-encodes the state for each. Vision/audio tower outputs are computed once per request and reused |
+| d1-2B (Oct 27) | LFM3-VL-2B, 1.92B; 13 gated short-conv, 5 sliding-window, 6 global attention layers | post-trained from LFM3-VL-2B; exact trainable-weight subset not specified | answer-code scores for categorical decisions; parameter-free start/end pointers into the state for extraction, then number/date parsing; categorical number grids for median/interval estimates; presence and edge-grid distributions for boxes (code) | sets of up to the trained default 16 questions. Global-attention layers let state tokens read all questions and each question read the state plus itself; cross-question influence also passes through the state and the causal convolution/sliding-window layers. Not isolated-question prefix caching |
+| d1-ultra (Oct 15) | "a larger open-weight model" with "Liquid-specific heavy customizations" | not disclosed | not disclosed | API bills each question as its own prompt; actual compute sharing not disclosed |
+| [Clef / Clef-flash](/learning-stack/decisions/models/other-decision-models/) (Cloudflare, Oct 1) | frozen Qwen3.8-27B / Qwen3.5-9B, prefill only | routing head jointly with rank-256 LoRA | two-stage attention routing head, schema-bound scoring | joint: fields cross-attend to each other and to the payload |
+| Strands Decider (Amazon, Oct 9) | instruction-tuned Gemma-4 E2B, E4B, 12B, 26B-A4B; Qwen3.5-2B-Base | rank-16 LoRA plus a trained fp32 pointer head per seed; the three-seed soup stores the exact average LoRA update as rank 48 and averages the three head scores, then calibrates | pointer head: the final answer-marker state as query, each option's last-token state as key; scaled dot products give option logits, with no parameter tied to a fixed answer slot (code) | shared state prefix, KV/recurrent state forked across question suffixes; questions do not see one another's text. A no-prefix-cache batched fallback exists |
+| AnyJev (paper, Sep 30) | any instruct LM | no backbone updates in the L0/L1 readouts discussed here | restricted single-token option probabilities; optional label-prior correction and a separate log-space cyclic-rotation average over pre-prior probabilities | one prefill per rotation, with reusable state prefix. Measured: 7.3 of 18 rotations with same-split threshold selection; about 10.6 of 18 with disjoint selection and verification. Not a universal budget |
+
+## Comparison table 2: data, objective and calibration
+
+| Model | Training data | Objective | Calibration | Reported result (source) |
+|---|---|---|---|---|
+| Jev | not disclosed; workflow evals "not in our training distribution" | RLCD; details not disclosed | trained-in (claimed); docs admit a first-option lean | Decision Index public 57.96 for 1.13 (Bespoke's README) |
+| Decider v1 | public human-labelled sets converted with Bespoke's Nimble converters; Nimble benchmark subsets pinned by record ID and checksum to stay out. The exact curated corpus and images are not bundled; the released builder makes an earlier 96,000-row corpus | cross-entropy over the valid answer codes; historical curated run of 73,000 rows, checkpoint selected at update 200 of 286 completed updates (code) | post-hoc T = 2.207568, fitted on a separate 3,500-row temperature fold and saved with the checkpoint | 85.71 reported Overall on an 11-set panel vs Jev 84.51, base 74.76 (vendor) |
+| Decider v1.1 | more data, including tasksource; Nimble data "only a small share" | released code: cross-entropy plus an optional weighted Brier term, trainer default weight 0; the selected run's coefficient is not established (code) | saved T = 1.008742, applied once before the valid-option softmax | Decision Index 61.56 vs 56.4 for v1 (vendor) |
+| Decider v1.2 | adds official train splits of several Decision Index benchmarks, "decontaminated against the test sets", plus other decision data; sequences up to about 32k tokens | not disclosed | post-hoc T = 1.382 (joint format); dev ECE 0.033 → 0.014; held-out ECE about 0.05 | Decision Index 0.3: 68.09 joint, 67.75 single (vendor) |
+| Decider flash-v1.2 | the 27B models' training requests | distillation on full teacher distributions (loss form not stated) | T = 1.554; dev ECE 0.057 → 0.021 | 60.05 single, 58.88 joint (vendor) |
+| Sarvam Prism | not disclosed, nor decontamination | CE with 5% label smoothing + Brier, equal weight | trained-in (claimed); separately, options sorted into a canonical order (measured flip rate 4.0% → 0 of 2,000), an order property rather than calibration | Jev Decision Index panel 67.0 (vendor-run) |
+| LLM-as-Jev | public human-labelled intent, reasoning and long-context datasets converted to the same decision template, without teacher-generated labels; 13-word overlap and identical sentences of at least 6 words filtered against evaluation material. Later mixture choices were informed by public JevBench error analysis, so those comparisons are exploratory; intent-only data drops JevBench 81.4 → 74.9 | NLL over legal tokens + three KL anchors (λ = 1); options shuffled; at most 1 epoch | none beyond the softmax; reports ECE | public JevBench 81.4 training-free, 84.0 LoRA (paper) |
+| Bespoke-Nimble-9B | 2,676 synthetic contrastive examples (1,338 pairs) from 34 source families; model-checked, not human-reviewed | CE over allowed answer codes, hard labels; 1 epoch, 335 updates | post-hoc T = 2.179 for revision 93ec5d6; latest checkpoint T = 1, no fit | holdout 90.12% vs Jev 1.13 93.21%, base 66.36% (vendor) |
+| Nimble-v4 / v4-max | not disclosed | not disclosed | not disclosed | public suite 63.70 / 68.46 (Bespoke's own run) |
+| CLM-8B | about 60M Nemotron DQA pairs → about 30M synthetic hard negatives → about 1M agent trajectories (40% replay) | bidirectional InfoNCE; hard negatives added in mid-training | `logit_scale`; API temperature default 1; no calibration study | up to 9× lower latency than Jev; DeepSWE 81.6% as fine-tuned verifier, not the zero-shot model (authors) |
+| d1 hosted | not disclosed | not disclosed | not disclosed | matches or beats GPT-6.1 Sol in 4 of 6 applications (vendor) |
+| d1-3B | long inputs, shuffled options, shortcuts fixed; mixtures not listed | not disclosed | the released loader constructs its runner with no post-hoc calibration object; the readout accepts an optional one, but none is supplied (code) | Decision Index 0.2.1: 48.57 (vendor) |
+| d1-omni-600M | complete corpus/mixture not disclosed; the card specifies English speaker–assistant audio requests with utterance-type, topic and intent tasks, clips capped at 30 s. HelpSteer2 is excluded from evaluation because it may overlap training | not disclosed | text-only temperatures by question type and option-count bucket in `config.json` (e.g. binary Choice 1.7465, Noul 1.6663, 3–5-level Score 1.7301); image/audio use the trained softmax without them | Decision Index v0.2.1: 15.95, Liquid's official-scorer run, not a leaderboard submission (vendor) |
+| d1-2B | not disclosed | not disclosed | released default temperature 1.337398, plus monotone maps fitted on held-out rows for typed found/confidence outputs, multi-select probabilities and estimate quantiles (code) | Decision Index public v0.3: 51.1 (vendor) |
+| d1-ultra | not disclosed | not disclosed | "specifically trained" for reliable probabilities; method not disclosed | beats Jev 1.14 across 112 evaluations (vendor) |
+| Clef / Clef-flash | internal synthetic data permuting field orders, prompts and schemas | label-smoothed CE + Brier; RLCD as secondary target | trained-in | BANKING77 macro-F1 94.20 vs Jev 79.74 (vendor) |
+| Strands Decider | Gemma-12B: 123,339 hobson-v21 rows plus 12,263 code rows; 25 Hub datasets plus author-release, generated/checked and execution-verified sources. Qwen-2B: 246,678 rows with extra gap-fill and rule-application data. Teachers (Qwen3.5-4B for Gemma-12B; Gemma-4-31B-it for Qwen-2B) and mixtures are checkpoint-specific | decision cross-entropy with ordinal soft targets for score questions; agreement-gated teacher-distribution KL and a KL anchor to a frozen earlier checkpoint. Teacher weight 1, reference weight 0.3, option shuffling, three seeds (code) | one held-out-short-task temperature per primitive, fitted after souping and published with each checkpoint. Gemma-12B: Noul 0.77482, Choice 0.62464, Score 0.91071 | public JevBench 200/231 = 86.58% for Gemma-12B (self-reported) |
+| AnyJev | unlabelled inputs estimate the label prior and stopping threshold; the prior-strength hyperparameter (α = 0.75) was selected on a 230-pair gold-labelled sweep, and optional temperature fitting uses labelled calibration examples | no backbone gradient objective in L0/L1; prior/stopping estimation and optional supervised temperature fitting are distinct steps | prior correction and rotations target label/order bias, not reliable confidence; optional L1 temperature fitted on 100–500 labelled examples of the same question | order-flip rate 0.33 → 0.14 and 0.18 (paper) |
+
+## What the differences predict
+
+Each paragraph below is a hypothesis suggested by the comparison; the tables change many factors at once, so none is a controlled result.
+
+**Dual encoders amortize action encoding, but their quality trade-off must be measured.** With a fixed action inventory, CLM caches action vectors and only re-encodes the changing state-plus-question. Scoring and reading $N$ action vectors still cost $O(Nd)$, even if much cheaper than $N$ backbone passes. Unlike a cross-encoder, its action representation cannot condition token-by-token on the current state. That is a representational restriction, not proof that it cannot learn a conditional rule: either vector can encode the relevant semantics. The authors report 13× lower latency near 1,000 candidates; their published comparisons do not isolate long conditional options as the weakest case.
+
+**Grouping has task- and model-dependent effects; related facets are a hypothesis to test.** Decider v1.2's joint format lets questions see each other on its full-attention layers, while its linear-attention layers stay causal. On tasks where the questions are aspects of one judgement the reported effect was positive: SATA +11.3, ACOS +7.8, PhishNChips +5.1. It hurt these reported candidate-scoring tasks: ToolRet −4.8, BRIGHT −2.9, BFCL −1.1, and BEIR with 8 candidates per request −0.5 macro. This is not a universal result for candidate grouping; BEIR's macro change hides task variation, and Flash reverses the ACOS gain seen in the larger model (ACOS −20.1, BFCL −15.4 when grouped). The listwise-reranker intuition, that context from neighbours helps relative judgements but can bias absolute ones, is a reason to run a grouping ablation on your own task, not a rule.
+
+**Option isolation reduces structural order dependence; canonical sorting removes caller-order variation in Prism's evaluated pipeline.** In Prism each option uses the same position origin and cannot attend to other options. Nevertheless, Sarvam measured 4.0% prediction flips in the unsorted implementation; sorting produced 0 flips in its 2,000-item test. Re-encoding the state per question is caused by the state/question bidirectionality, not by option isolation itself. Liquid, Strands and LLM-as-Jev instead shuffle options in training, and AnyJev averages over rotations at test time. These are different answers to the [position bias](/learning-stack/decisions/foundations/lm-as-classifier/) that Jev's own docs admit.
+
+**Synthetic-only labels need held-out families.** Nimble trains on 2,676 synthetic examples arranged in 1,338 minimal pairs, with no human review, and reaches 90.12% on a holdout from 6 source families disjoint from its 34 training families. Minimal pairs teach which fact should flip a decision, which is what a hard negative teaches a retriever. The risk is that the labeller and the checker share blind spots. The honest test is the disjoint-family holdout plus public sets, which Bespoke reports.
+
+**Benchmark train splits make leaderboards less comparable.** Decider v1.2 trains on official train splits of Decision Index benchmarks, decontaminated against the tests. That is how a production model should be trained, but it means its index score is partly in-domain, while Prism and Nimble-v4 do not say what they trained on. Compare models on [sealed or independent suites](/learning-stack/decisions/evaluation/decision-benchmarks/) instead.
+
+**A calibration loss is not a calibration guarantee.** Prism and Clef both train with smoothed CE plus Brier. In Sarvam's table at top probability ≥ 0.9, Prism makes fewer mistakes than predicted (3.3% expected, 2.2% actual in English), while Clef in Indian languages makes 15.3% against 3.9% expected. Hamel and Saha found one Clef Flash reliability bin predicting about 8% failures where 60% failed. Calibration is a property of model plus data distribution, so whichever recipe you pick, check it on your slice and [tune thresholds](/learning-stack/decisions/evaluation/thresholds-and-metrics/).
+
+**Distribution distillation does not guarantee matching the teacher's behaviour.** Flash learns from the 27B teachers' distributions and reports dev ECE 0.021 after temperature scaling. On the card's Decision Index v0.3 comparison it trails by 9.21 points in joint format or 7.70 in single format, and some grouping effects differ sharply. These observations compare complete systems of different sizes and recipes; they do not isolate distillation as the cause of a general loss of robustness. Test held-out tasks and grouping changes directly.
+
+## Worked example 1: what sharing a state costs
+
+Take an agent step with a state of $S = 2{,}000$ tokens and $Q = 4$ questions, each $q = 50$ tokens including options. Count the token positions the backbone newly processes:
+
+| Scheme | Tokens read | Who uses it |
+|---|---|---|
+| Independent passes | $Q(S+q) = 4 \times 2{,}050 = 8{,}200$ | Decider v1 / v1.1; flash (one question per sequence) |
+| Shared prefix, isolated continuations | $S + Qq = 2{,}000 + 200 = 2{,}200$ | ideal state-only prefix scheme, exemplified by Strands; actual Nimble adds all-schema prefix and field-selector costs. Jev discloses interface-level state sharing, not this exact implementation |
+| Joint attention | $S + Qq = 2{,}200$, in one pass | Decider v1.2 |
+| Block mask per question | $Q(S+q) = 8{,}200$ | Prism (state re-encoded for each question) |
+
+The shared and joint schemes read 8,200 / 2,200 ≈ 3.7× fewer tokens. These are newly processed token positions, not attention FLOPs, memory traffic, billed tokens or latency; suffixes still attend to the cached state keys. Real latency moves less than the token count: on d1-3B, Liquid reports three questions take 1.3× the time of one (16 → 20 ms on a Jetson AGX Thor).
+
+Now the agent must choose one of $N = 1{,}000$ actions of 20 tokens each.
+- **Answer-code readout, hypothetical chunk-and-rerank.** Jev and the Decider head allow at most 255 options, so split into 4 calls of 250. Each reads $2{,}000 + 250 \times 20 = 7{,}000$ tokens, so 28,000 for the screening stage. These are four local-choice calls in a hypothetical chunk-and-rerank algorithm, not TypeSafe's documented implementation. Their probabilities are normalized over different candidate sets and cannot be compared directly. A fresh choice over the four winners would read another 2,080 tokens, bringing this toy's no-cache total to 30,080 before template overhead. TypeSafe instead describes independently scoring candidates and then making an explicit choice; its source does not specify this chunk-winner algorithm.
+- **Pointwise cross-encoder.** One yes/no question per action reads $1{,}000 \times 2{,}020 = 2{,}020{,}000$ tokens, 72× the screening stage. This deliberately assumes no prefix reuse; a causal pointwise scorer could also cache its repeated state. This is the monoT5-style cost from the [reranker map](/learning-stack/ir/rerankers/reranker-map/).
+- **Dual encoder.** CLM embeds the 20,000 action tokens once, offline. Each step then reads only the 2,000-token state and computes 1,000 dot products. Four screening calls read 14× as many tokens as this idealized 2,000-token cached-action state pass; including the fresh four-winner call makes that 15.04×. These are token-accounting ratios, not an explanation or prediction of CLM's reported 13× latency result.
+
+At Jev's price of 0.042 USD per million input tokens, the screening subtotal costs 0.001176 USD; the complete toy including the final call costs 0.00126336 USD at that rate, before prompt overhead. Whether this is economically negligible depends on request volume, deployment cost and the quality lost during screening. Neither chunk winners nor independently scored shortlists are guaranteed to keep the best option under a context-sensitive final scorer, so measure shortlist recall.
+
+## Worked example 2: what a temperature does
+
+Take a two-option question whose logits are $z = (2, 0)$. With temperature $T$ the top probability is $p = 1/(1 + e^{-2/T})$:
+
+| $T$ | Used by | $p$ |
+|---|---|---|
+| 1 | raw softmax | 0.881 |
+| 1.382 | Decider v1.2 | 0.810 |
+| 1.554 | Decider flash-v1.2 | 0.784 |
+| 2.179 | Nimble-9B (revision 93ec5d6) | 0.715 |
+
+The winner of a fixed choice never changes, so accuracy is identical; only the confidence moves. A common temperature does not, however, preserve threshold decisions, expected ordinal scores, medians or interval endpoints. Nimble's numbers show why the confidence matters. At $T = 1$ the mean probability of the picked answer was 0.89 while only 73% of picks were right. With $T = 2.179$, on a separate 300-row check set in which 24 rows have soft reference distributions, ECE on the 276 hard-labelled rows fell from 0.128 to 0.066; Brier, which also uses the soft targets, fell from 0.348 to 0.295. But on the 64 rating questions in the holdout, ECE rose from 0.105 to 0.177. One global temperature cannot fix a model that is over-confident on one question type and not on another, which is why Strands, d1-omni and d1-2B publish per-type calibrators. Any threshold tuned at one temperature must be re-tuned at another.
+
+## Caveats
+
+- **Almost every number is vendor-reported** and on a suite of the vendor's choosing, often in different index versions (0.2.1, 0.3, the Jev panel, public JevBench). The tables record recipes; they are not a ranking.
+- **Disclosure is uneven.** Jev, hosted d1, d1-ultra and Nimble-v4 disclose no backbone, data or loss. Perplexity v1 publishes full-weight training and cross-entropy; v1.1 publishes a cross-entropy/optional-Brier implementation. The v1.2 release does not specify its exact loss or full-versus-adapter training, and Flash does not specify the exact distribution-distillation loss. Strands publishes its pointer head, cache sharing, objective code, teacher/reference choices and post-soup temperatures; some exact data builders/artifacts are not fully released, so complete data reproduction remains limited.
+- **Released code is not reproducible data.** Perplexity v1's recipe ships, but its exact curated corpus and images are not bundled.
+- **Same name, different method.** "RLCD" means a calibration-targeted RL method at TypeSafe (undisclosed) and a secondary objective with ordinal partial credit at Cloudflare.
+- **Temperatures are tied to weights.** Nimble's 2.179 was fitted on the unmerged adapter and not rechecked on merged weights; its latest checkpoint uses $T = 1$.
+- **Clef's "frozen" backbone still has LoRA adapters**: the base weights are frozen, but the effective model is not.
+
+## Connections
+
+- **Per-model pages:** [Jev](/learning-stack/decisions/models/jev/) (the closed reference), [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/) (the grouping experiments), [Sarvam Prism](/learning-stack/decisions/models/sarvam-prism/) (block masks and the listwise head), [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/) (training-free readout and anchors), [Nimble](/learning-stack/decisions/models/nimble/) (contrastive minimal pairs), [Contrastive LM](/learning-stack/decisions/models/contrastive-lm/) (dual encoder), [Liquid d1](/learning-stack/decisions/models/liquid-d1/) (small decoders and encoders), and [other decision models](/learning-stack/decisions/models/other-decision-models/) (Clef, Strands, AnyJev).
+- **Side by side on access and price:** [the decision-model landscape](/learning-stack/decisions/models/landscape/) compares the same models on access, price and headline claims; this page compares how they were trained.
+- **IR counterparts:** [embedding recipes](/learning-stack/ir/embeddings/recipes/) is the same exercise for embedders (hard negatives, InfoNCE, merging); [NV-Retriever](/learning-stack/ir/embeddings/nv-retriever/) shows false-negative filtering of mined negatives; the [reranker map](/learning-stack/ir/rerankers/reranker-map/) and [monoT5](/learning-stack/ir/rerankers/monot5/) cover pointwise vs listwise reading.
+- **Readout and calibration foundations:** [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/), [calibration](/learning-stack/decisions/foundations/calibration/), [LoRA](/learning-stack/llm/adaptation/lora/), [knowledge distillation](/learning-stack/llm/adaptation/knowledge-distillation/).
+- **Using the models:** [thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/), [Hamel Husain and Antaripa Saha's evals](/learning-stack/decisions/evaluation/hamel-decision-model-evals/), [decision models as judges](/learning-stack/decisions/uses/decision-models-as-judges/), [routing and agents](/learning-stack/decisions/uses/routing-and-agents/).
+
+## The research-design takeaway
+
+To explain a performance difference, hold backbone, data, budget, readout and serving format fixed except for the factor under test. The cross-vendor table generates hypotheses; within-model grouping, replay and anchor ablations test narrower ones. Compare calibration and quality on the same held-out tasks, not on unrelated headline suites.
+
+## You should now be able to…
+
+- Place any decision model on the seven axes and say which cells its release leaves unspecified, and whether a cell rests on a claim, code or a measurement.
+- Explain why a dual encoder can cache actions while a block-masked or joint model must recompute the state for a new question, and what each gives up.
+- Use Perplexity's grouping results to formulate a task-specific grouping hypothesis and design the ablation that can accept or reject it.
+- Compute the token cost of a request under each sharing scheme, including the 255-option cap and the second stage it forces.
+- Distinguish post-hoc temperature from trained-in calibration, and say why neither removes the need to check calibration on your own data.
+- Read a vendor's Decision Index number in the light of which train splits it used.

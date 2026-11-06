@@ -132,6 +132,7 @@ export default defineConfig({
 						group('3 · Long context', 'llm/long-context', true),
 						group('4 · Efficient attention & inference', 'llm/efficiency', true),
 						group('5 · Adaptation & distillation', 'llm/adaptation', true),
+						group('6 · Model merging & pruning', 'llm/merging', true),
 					],
 				},
 				{

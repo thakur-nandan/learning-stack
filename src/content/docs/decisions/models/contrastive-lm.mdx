@@ -1,0 +1,242 @@
+---
+title: 'Contrastive Language Models (CLM): a dual-encoder System One model'
+description: Stanford and NVIDIA's CLM-8B scores each candidate action by the cosine between a state embedding and an action embedding, both from a frozen Qwen3-8B plus small trained heads. It is a DPR-style bi-encoder used as a decision model, so action embeddings can be cached.
+sidebar:
+  label: Contrastive LM (CLM)
+  order: 27
+paper:
+  kind: blog
+  authors: Jacky Kwok, Hangoo Kang, Tarun Suresh, Jon Saad-Falcon, Marco Pavone, Christopher Ré, Azalia Mirhoseini (Stanford University, NVIDIA Research)
+  year: 2026
+  venue: Notion blog (Sep 23 2026)
+  links:
+    blog: https://contrastive-lm.notion.site/
+    code: https://github.com/Contrastive-LM/CLM
+    site: https://huggingface.co/Contrastive-LM/CLM-v0.1-8B
+  track: decisions
+  tier: core
+  era: frontier
+  prereqs: [decisions/models/jev, decisions/foundations/calibration, evals/methods/statistics-and-judge-calibration]
+  tags: [decision-models, system-one, bi-encoder, dual-encoder, contrastive-learning, infonce, hard-negatives, embedding-cache, verifier, best-of-n, scaling-laws, open-weights]
+  minutes: 45
+  rubric: {F: 1, S: 1, L: 2, T: 2, Q: 1, R: 2}
+  also:
+    - track: decisions-frontier
+      main: 8
+questions:
+  - type: derive
+    q: 'A CLM batch has three states and their three gold actions, with cosine matrix rows (0.8, 0.3, 0.1), (0.2, 0.6, 0.5), (0.0, 0.4, 0.7), where row i is state i and the diagonal holds the gold pairs, and τ = 0.1. Compute the state-to-action loss term for state 2, the full bidirectional loss, and the term for state 2 after adding one hard negative with cosine 0.65. Then say what τ = 1 would do to the probability CLM reports for the gold action of state 2.'
+    covers:
+      - 'Logits are cosine/τ: row 2 becomes (2, 6, 5). p(gold) = 1/(1 + e^−4 + e^−1) ≈ 0.721, so the term is −ln 0.721 ≈ 0.327.'
+      - 'Row terms ≈ 0.0076, 0.3266, 0.0495 (mean 0.1279); column terms ≈ 0.0028, 0.1698, 0.1291 (mean 0.1006); bidirectional loss = (0.1279 + 0.1006)/2 ≈ 0.1142.'
+      - 'With the hard negative (logit 6.5) in the blog''s denominator (in-batch plus hard), p(gold) falls to ≈ 0.33 and the term rises to ≈ 1.11. The README''s version drops the in-batch sum and gives ≈ 0.97; the two printed equations differ. The released fine-tuning code has its own in-batch objectives and does not reveal which printed hard-negative equation was used in original mid-training.'
+      - 'At τ = 1 the gold probability is 0.3883, with unchanged ranking. Probabilities depend on example-specific cosine margins, the shared scale and the offered candidate set. The learned contrastive scale is not a guarantee of calibrated downstream correctness.'
+  - type: design
+    q: 'A tool router has 50 fixed candidate descriptions of 30 tokens each. At each of 1,000 steps it asks three distinct Choice questions over that same candidate set, each with a new state of about 2,000 tokens including instructions. CLM caches action vectors but needs a distinct state vector per question. Count logical encoder input tokens, compare with an ideal joint model that reads the 2,000-token shared state and 1,500 candidate tokens once per step, and design a fair latency comparison. When could action caching or encoder-prefix reuse change the result?'
+    covers:
+      - 'CLM encodes 1,500 action tokens once and about 6,000,000 state tokens over the run: 6,001,500 logical input tokens in total, assuming no repeated full state strings.'
+      - 'The stipulated ideal shared-state baseline processes about 3,500,000 tokens, ignoring small instruction and output overheads. This accounting alone does not establish latency, memory use or FLOPs.'
+      - 'Different questions prevent reuse of the final state vector, but a compatible encoder may still cache their common token prefix. Test actual prefix-cache behaviour rather than assuming either perfect sharing or none.'
+      - 'Measure cold and warm caches, batching, throughput and tail latency on matched hardware with identical decisions and labels. Large stable action sets favour CLM; three unrelated decisions cannot in general be merged into one unchanged Choice.'
+      - 'Keep candidate descriptions state-independent to retain action caching, then probe cases that need candidate-specific interaction with the state.'
+  - type: mechanism
+    q: 'For a Noul, CLM encodes context plus instructions as the state and separately encodes its true and false candidate texts. Derive the decision in terms of the state vector and the difference between the two action vectors. Explain what the state encoder can compute before pooling, what interaction the final dot product excludes, and why caching follows from the same design. Design a probe that separates those limitations without assuming that every bi-encoder must fail on negation or counting.'
+    covers:
+      - 'The binary logit gap is the positive learned scale times z_state · (z_true − z_false); its sigmoid gives P(true), before any extra API temperature.'
+      - 'The state vector is conditioned on this question. Nonlinear processing of context plus instructions can encode a comparison, conjunction or polarity before the last token is pooled.'
+      - 'There is no joint token-level state–candidate attention. The dot-product factorization restricts which candidate-specific compatibility patterns can be represented across many states and actions (the embedding-limits result).'
+      - 'Candidate independence is what permits cached action vectors; late-interaction (ColBERT, MICE) or cross-attention designs buy more interaction with extra compute and storage.'
+      - 'Probe with matched topical and interaction-sensitive questions, with raw-embedding, trained-head and joint-encoder controls; separate a measured failure from a general representational impossibility.'
+  - type: ablation
+    q: 'Under a fixed compute budget, pre-training on Q&A pairs and then briefly mid-training with synthetic hard negatives reaches 69.2% top-1 (from 52.1% after pre-training alone), while training on hard negatives from the start peaks at 62.4% and then overfits. Separately, post-training on agent traces with 40% Q&A replay keeps hard-negative accuracy at 68.5% (from 69%), versus 56.2% without replay. Explain both effects and predict what happens to a fine-tuned verifier head trained without replay.'
+    covers:
+      - 'The reported fixed-budget experiment supports this curriculum on this setup: 52.1% after pre-training, 69.2% after mid-training, versus a 62.4% peak with hard negatives from the start. A plausible explanation is that broad pre-training improves the geometry before fine discrimination, while early hard-negative training overfits. The experiment does not show that hard negatives are informative only after pre-training, or that generator artefacts are the cause.'
+      - 'Synthetic negatives can also be false negatives or stylistically distinguishable from gold answers; NV-Retriever-style filtering is the IR analogue.'
+      - 'Without replay, the head updates can forget earlier Q&A discrimination as they adapt to the agent-trace distribution: 69% → 56.2%. Replay acts as a regulariser that keeps the old pairs separable.'
+      - 'Testable prediction: a verifier head fine-tuned only on one benchmark''s traces may gain in-domain and lose zero-shot typed-question quality; the released fine-tune starts from the post-trained head but does not report replay, so measure general accuracy before and after.'
+  - type: critique
+    q: 'The CLM figure reports 81.6% on 38 DeepSWE tasks at best-of-4 and 87.6% on 30 Terminal-Bench tasks at best-of-5. CLM is fine-tuned; Jev is zero-shot. The evaluator averages expected selected reward over random candidate subsets and rounds rate × task count when printing a resolved count. Explain why a binomial interval on the printed 31/38 is not automatically appropriate, identify the other comparison risks, and design a paired evaluation that would support a stronger verifier claim.'
+    covers:
+      - 'Task contributions can be fractional expectations, not Bernoulli outcomes; request per-task paired contributions and bootstrap their differences over tasks with complete candidate pools retained.'
+      - 'Use the same candidate pools, budgets and generators for all selectors; include random selection, oracle selection and a cross-encoder or reward model fine-tuned on the same training traces.'
+      - 'Separate training, model-selection validation and final test tasks. The public autonomous tuning guide optimizes held-out best-of-N, so document whether the reported test tasks were repeatedly consulted.'
+      - 'Separate uncertainty over the current finite candidate pools from uncertainty over newly generated trajectories. Use multiple generators and task splits; no universal ten-point resolution limit follows from the task count.'
+      - 'The final-12-step cosine mean is a scoring rule, not a calibrated probability of task success. Report paired gains over the 73.7% and 84.0% random-selection (Pass@1) baselines as well as the fine-tuned-versus-zero-shot comparison.'
+  - type: research
+    q: 'CLM shows that action-embedding caching makes a decision model up to 13× faster than Jev at about 1k candidates, but its single-vector, frozen-backbone design limits how options can interact with the state. Propose a project that recovers some of that interaction while keeping the action side cacheable, with a hypothesis, a minimal experiment and a falsifier.'
+    covers:
+      - 'Hypothesis: a late-interaction head (multi-vector state tokens with MaxSim against cached multi-vector actions, as in ColBERT) or a light cross-attention from a cached action vector into state token vectors closes most of the gap to a cross-encoder on interaction-heavy questions, at a small cost.'
+      - 'Minimal experiment: same frozen Qwen3-8B, same three-stage data; compare the released single-vector head, a late-interaction head and a cross-encoder fine-tune on a probe set split into negation, numeric comparison, multi-hop and plain topical questions.'
+      - 'Measure accuracy, calibration (ECE after one temperature) and latency per step at N = 4, 50 and 1,000 candidates with caching on.'
+      - 'Falsifier: with adequate power and a successful training control, no improvement from the proposed interaction mechanism rejects that proposal under the tested budget. It does not by itself identify the frozen backbone as the bottleneck; separate pooling, optimization, data and backbone limits with further controlled ablations.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** CLM (Stanford and NVIDIA Research, blog of Sep 23 2026) is a System One decision model built as a **bi-encoder**, the same shape as DPR. A state encoder and an action encoder each map their text to one vector; the score of a (state, action) pair is their cosine. The softmax over a question's candidates is the answer distribution. Both encoders share a frozen Qwen3-8B; only small multilayer perceptron (MLP) projection heads (about 20M parameters) are trained, with bidirectional InfoNCE, in three stages: ~60M Nemotron Q&A pairs, ~30M synthetic hard negatives, ~1M agent trajectories. The authors report CLM-8B on par with [Jev](/learning-stack/decisions/models/jev/) zero-shot on computer-use, gaming and tool-calling tasks, with up to 9× lower latency. Fine-tuned as a trajectory verifier, it reaches 81.6% on DeepSWE and 87.6% on Terminal-Bench 2.1. Code and weights are Apache 2.0.
+
+**Why it matters now.** Every other decision model on this site ([Jev](/learning-stack/decisions/models/jev/), [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/), [Sarvam Prism](/learning-stack/decisions/models/sarvam-prism/)) is described as reading the state and the question in one transformer pass, with an answer read out from that pass. Decider and Prism document reading the options in the same pass too; Jev's internals are closed. That is a **cross-encoder** pattern. CLM is the first one on the opposite side of the oldest trade-off in neural IR: encode the two sides separately, so one side can be precomputed, and pay for it in expressiveness. If you know why a DPR retriever is fast and a monoT5 reranker is accurate, you already know most of what is good and bad about CLM. This page makes that mapping exact.
+
+**First read.** Read the Key idea and the worked example, then the Caveats. Skip the scaling-law subsection and the vector-cache details until you need them.
+
+## Key idea
+
+### Two towers and a cosine
+
+In plain words: turn the situation into a point on a sphere, turn every possible action into a point on the same sphere, and pick the action whose point is closest. Training moves the points so that the action actually taken lies closest to its situation.
+
+Write $s$ for the state text (the agent's context, plus the question), $a$ for one candidate action (an answer, tool, move or option description), and $E(\cdot)$ for the frozen Qwen3-8B. The released code takes the last token's 4096-d hidden state ("last-token pooling", as in [E5-Mistral](/learning-stack/ir/embeddings/e5-mistral/)), L2-normalises it, and passes it through a projection head: $g_s$ for states, $g_a$ for actions. Each head is an MLP to 512 dimensions, and its output is normalised again:
+
+$$
+z_s = \frac{g_s(\hat E(s))}{\lVert g_s(\hat E(s)) \rVert}, \qquad z_a = \frac{g_a(\hat E(a))}{\lVert g_a(\hat E(a)) \rVert}, \qquad \text{score}(s,a) = \frac{z_s^\top z_a}{\tau}
+$$
+
+where $\hat E$ is the normalised last-token state and $\tau$ is a temperature. The checkpoint stores a learned `logit_scale` $= \log(1/\tau)$, capped so that $1/\tau \le 100$, as in CLIP. For a question with candidates $a_1,\dots,a_K$ the answer distribution is a softmax over the scores, $p(a_k \mid s) = \exp(\text{score}(s,a_k)) / \sum_j \exp(\text{score}(s,a_j))$.
+
+Only the heads (and $\tau$) are trained; the post says the LLM "remains frozen and never receives gradients". Because the backbone is frozen, the Qwen3-8B embeddings can be computed once and reused to train many heads. After those frozen-backbone embeddings have been precomputed, the authors report that fitting the heads on Nemotron DQA takes about an hour on one RTX 4090; that excludes the cost of encoding the text corpus in the first place. The heads are small: with the fine-tuning script's defaults (width 1536, depth 3), two heads hold about 18.9M parameters, which matches the post's "20M-parameter projection head" and the README's 75 MB checkpoint at 4 bytes per weight (our arithmetic). With those defaults, one head has three affine layers, 4096→1536→1536→512, plus a hidden LayerNorm. Including biases that is 9,443,840 parameters per head, or 18,887,680 for both, plus one scalar temperature parameter.
+
+### The loss: bidirectional InfoNCE, then hard negatives
+
+In plain words: in a batch of $B$ matched (state, action) pairs, each state should pick its own action out of all $B$ actions, and each action should pick its own state out of all $B$ states. Each direction is an InfoNCE-style cross-entropy over a $B$-way classification problem. Averaging both directions gives the CLIP-style symmetric objective; original DPR uses only the query-to-passage direction. With $s_i, a_i$ now standing for the normalised embeddings:
+
+$$
+\mathcal{L}_{\text{CLM}} = -\frac{1}{2B}\sum_{i=1}^{B}\left[\log\frac{e^{s_i^\top a_i/\tau}}{\sum_j e^{s_i^\top a_j/\tau}} + \log\frac{e^{a_i^\top s_i/\tau}}{\sum_j e^{a_i^\top s_j/\tau}}\right]
+$$
+
+The first term is state→action (rows of the $B\times B$ similarity matrix), the second is action→state (columns). In mid-training, each state $s_i$ also gets synthetic hard negatives $h_{ik}$, plausible but wrong answers, added to the state→action denominator:
+
+$$
+\mathcal{L}^{\text{hard}}_{s\to a} = -\frac{1}{B}\sum_i \log\frac{e^{s_i^\top a_i/\tau}}{\sum_j e^{s_i^\top a_j/\tau} + \sum_k e^{s_i^\top h_{ik}/\tau}}
+$$
+
+This is the blog's form. The README prints a version whose denominator has only the positive and the hard negatives, with no in-batch terms. The two sources disagree; the worked example shows both. The public fine-tuner uses symmetric in-batch cross-entropy for trajectory pairs, with same-step masking, and a batch-wide distinct-option objective for typed decisions. It does not include the original Nemotron mid-training loop, so the code cannot settle the blog/README discrepancy for the reported mid-training experiment.
+
+The released fine-tuning script adds one detail an IR person will recognise: it masks out in-batch "negatives" that come from the same (task, step) group, the false-negative problem of in-batch training.
+
+### Worked example: a 3 × 3 batch by hand
+
+Take $B = 3$, $\tau = 0.1$, and this cosine matrix (row $i$ = state $i$, column $j$ = action $j$, diagonal = gold):
+
+| | $a_1$ | $a_2$ | $a_3$ |
+|---|---|---|---|
+| $s_1$ | **0.8** | 0.3 | 0.1 |
+| $s_2$ | 0.2 | **0.6** | 0.5 |
+| $s_3$ | 0.0 | 0.4 | **0.7** |
+
+1. Divide by $\tau$: row 2 becomes (2, 6, 5). $p(a_2 \mid s_2) = 1/(1 + e^{-4} + e^{-1}) = 1/1.386 \approx 0.721$, so its loss term is $-\ln 0.721 \approx 0.327$.
+2. Rows 1 and 3 give 0.008 and 0.049, so the state→action mean is 0.128. Columns give 0.003, 0.170 and 0.129, mean 0.101. The bidirectional loss is $(0.128 + 0.101)/2 \approx 0.114$.
+3. Add a hard negative for $s_2$ with cosine 0.65, slightly *above* the gold 0.6. Blog form: denominator gains $e^{6.5}$, $p(a_2 \mid s_2)$ falls to 0.33 and the term jumps to 1.11. README form (gold plus hard negative only): 0.97. One near-duplicate wrong answer contributes far more gradient than the two easy in-batch negatives together, which is why hard negatives sharpen the boundary, and why they are dangerous if they are actually correct answers.
+4. Same cosines with $\tau = 1$: $p(a_2 \mid s_2) = e^{0.6}/(e^{0.2} + e^{0.6} + e^{0.5}) \approx 0.39$. The ranking is identical; only the reported probability changed.
+
+### Why calibration works differently here
+
+Step 4 is the calibration story. In a cross-encoder decision model ([LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/)) the probability comes from token logits computed *after* the model has read state and options together, then is usually fixed with a fitted temperature. In CLM:
+
+- **One shared scale multiplies example-specific margins.** Training learns $1/\tau$ for the contrastive objective, not directly for downstream decision calibration. The current state and candidate vectors determine each question's cosine margins. The API's optional `temperature` is a separate post-hoc divisor that you can fit on held-out deployment labels ([calibration](/learning-stack/decisions/foundations/calibration/)).
+- **Probabilities are relative to the candidate set.** The HF model card says so directly. Adding a near-duplicate option takes mass from the others; a Noul's $p(\text{true})$ is a two-way softmax between two candidate texts, not an absolute truth probability.
+- **Cosines are bounded, but margins still vary by example.** Before any extra API temperature, the scale cap of 100 bounds a two-option logit gap by 200. As a sensitivity illustration, cosine gaps of 0.01 and 0.02 at scale 100 give binary probabilities 0.731 and 0.881. These are hypothetical gaps, not a measured distribution from the release. Neither the shared scale nor the cosine margins are automatically calibrated.
+
+### How typed questions become retrieval
+
+The package exposes a TypeSafe-compatible `POST /v1/systemone` (Noul, Choice, Score). In the code (`schema.py`), each question becomes a tiny retrieval problem:
+
+- **State side:** the state text, a blank line, then the question's instructions. So the question lives in the *state* vector, and two questions on the same state need two state encodings.
+- **Choice:** each option's description (or its key) is a candidate, embedded verbatim.
+- **Score:** each ordered level's text is a candidate; the returned score is the expected level index.
+- **Noul:** two candidates, "true: Yes. This is true: …" and "false: No. This is false: …" (or your own true/false criteria). Yes/no is decided by which of two almost identical texts sits closer.
+- **Confidence:** for $K > 1$, CLM uses top probability minus the mean of the other probabilities, $p_{\max} - (1 - p_{\max})/(K-1) = (p_{\max} - 1/K)/(1 - 1/K)$. This is exactly Jev's Choice confidence. CLM also uses it for Score, whereas Jev's Score confidence depends on distances between ordinal levels. Neither API returns a separate Noul confidence.
+
+### Caching and the cost arithmetic
+
+Because $z_a$ never depends on $s$, an action's vector can be computed once and reused for every state, exactly like a document index in dense retrieval. In the post's Super Mario demo there are 4 fixed actions. Without caching, each step costs 5 encoder passes (1 state + 4 actions); with cached actions it costs 1. Over $T$ steps with $N$ fixed actions:
+
+$$
+\text{passes}_{\text{no cache}} = T(N+1), \qquad \text{passes}_{\text{cache}} = N + T.
+$$
+
+For $N = 4$, $T = 2{,}000$: 10,000 vs 2,004 passes, about 5×. The gap grows with $N$; at about 1k candidates the post reports CLM 13× faster than Jev. The serving code keeps state and action vectors in a pre-reserved GPU "vector cache". On one RTX 4090 a revisited state answers in 0.6 ms instead of 1.7 ms, but a never-seen state still costs about 28 ms either way (README). The flip side, the bi-encoder bargain: the action vector cannot look at the state, so anything that requires the option to be read *in light of* the state (negation, "is this number above the limit", combining two facts) must be captured by the question-conditioned state vector and the candidate vector before they meet in one dot product. The [embedding-limits](/learning-stack/ir/reasoning/embedding-limits/) page shows that single vectors of fixed dimension cannot represent every top-k pattern.
+
+### Data recipe in three stages
+
+1. **Pre-training:** ~60M Nemotron DQA question–answer pairs, question as state and answer as action. Learns broad semantic geometry.
+2. **Mid-training:** ~30M synthetic hard negatives, "semantically similar but incorrect" answers written by Gemini 2.5 Flash-Lite, added with the hard-negative loss.
+3. **Post-training:** ~1M agent trajectories from the Agent Data Protocol (ADP) dataset plus Endless-Terminals and LiteCoder-Terminal-SFT terminal traces. Each step is a (context, action taken) pair. The mixture is 60% trajectories and 40% Nemotron DQA replay.
+
+**As a verifier**, the released `bon_eval.py` scores every step of a candidate trajectory with the fine-tuned heads, averages the cosine over the final 12 steps, and picks the highest-scoring candidate. It reports the expected success over random N-subsets of the candidates. The fine-tuning loss is the same in-batch InfoNCE over (step state, step action) pairs; pass/fail labels are used to build folds and to evaluate, not in the loss shown.
+
+### Scaling laws (skip on first read)
+
+The test InfoNCE loss on held-out Nemotron DQA follows a [Kaplan-style](/learning-stack/pretraining/scaling/kaplan-scaling-laws/) power law in each of compute $C$, data $D$, head size $N$ and encoder size $N_{\text{enc}}$, when the others are not bottlenecks: $L(X) \approx (X_c/X)^{\alpha_X}$. Encoder size gives "the strongest gains". Iso-FLOP curves of loss against head size are parabolas in log-parameters, and the optimal head grows as $N^* \propto D^{1.02}$, about **310 tokens per head parameter**. Compare [Chinchilla's](/learning-stack/pretraining/scaling/chinchilla/) roughly 20 tokens per parameter for a whole LM. For a 20M head, 310 tokens per parameter means about 6.2B training tokens (our arithmetic). The head never sees tokens, only one vector per text, so read "tokens" as encoder tokens behind those vectors. The fitted constants and exponents are only in the figures.
+
+<KeyPoints>
+- **A bi-encoder decision model.** State and action are encoded separately and meet only in a cosine; the softmax over candidates is the answer. This is DPR, not monoT5.
+- **Frozen backbone, trained heads.** Qwen3-8B last-token states, two MLP heads to 512-d, about 20M trainable parameters; training runs on cached embeddings.
+- **Caching is the payoff.** Fixed or repeated actions are encoded once; Super Mario drops from 5 encoder passes per step to 1, and at about 1k candidates CLM is 13× faster than Jev.
+- **Expressiveness is the price.** The state encoder sees the question, but options never attend to the state: the only interaction is one dot product between two pooled vectors. Noul is two near-identical texts competing.
+- **Probabilities are relative and not fitted for calibration.** They come from example-specific cosine margins, one shared InfoNCE scale and what else is in the candidate set; fit a temperature and threshold on your own labels.
+- **Curriculum matters.** Hard negatives help as a refinement (52.1% → 69.2%) but not from scratch (peak 62.4%); 40% replay protects the Q&A geometry during agent post-training.
+</KeyPoints>
+
+## What the numbers say
+
+Every number is author-reported. The authors report the following results in the blog, model card and repository figures. The zero-shot figure ([`assets/zero-shot.png`](https://github.com/Contrastive-LM/CLM/blob/main/assets/zero-shot.png)) is a small demonstration suite, not an equivalence test:
+
+| Task | CLM success | Jev success | CLM / Jev latency |
+|---|---:|---:|---:|
+| T-Rex | 5/5 | 5/5 | 16.5 / 149.8 ms |
+| BFCL v4 | 95.2% | 99.2% | 76.8 / 125.5 ms |
+| WikiRacing | 26/30 | 30/30 | 79.8 / 225 ms |
+| Super Mario | 5/5 | 5/5 | 33.5 / 132.6 ms |
+
+"On par" is the authors' summary, not uniform equality: CLM trails in BFCL and WikiRacing, and the game demos have only five trials each. The four latency speedups are about 9.08×, 1.63×, 2.82× and 3.96×; the separate 13× claim concerns a different setting with about 1,000 candidates. The other reported numbers:
+
+| Claim | Number | Setting |
+|---|---|---|
+| Zero-shot vs Jev | "on par", up to 9× lower latency | Computer use, gaming, tool calling (T-Rex, BFCL v4, WikiRacing, Super Mario per the README figure) |
+| Many candidates | 13× faster than Jev | About 1k candidates |
+| Super Mario caching | 5 → 1 encoder pass per step | 4 cached actions |
+| Verifier, DeepSWE | 81.6% (README: 31/38); Pass@1 73.7%, Jev 71.1% | 38 held-out tasks, best-of-4, candidates from Opus 5 |
+| Verifier, Terminal-Bench 2.1 | 87.6%; Pass@1 84.0%, Jev 83.1% | 30 held-out tasks, best-of-5, candidates from Fable 5 |
+| Verifier latency | 79 vs 449 ms (5.7×), 32 vs 131 ms (4.1×) | DeepSWE, Terminal-Bench; H100 |
+| Jev as verifier | below Pass@1 (random selection) | Same tasks, zero-shot |
+| Pre-training alone | 52.1% top-1 | ~100K held-out questions, 1 gold + 10 hard negatives |
+| + short mid-training | 69.2% | same |
+| Hard negatives from scratch | peaks at 62.4%, then overfits | same compute |
+| Post-training with 40% replay | 69% → 68.5% | Nemotron hard-negative top-1 |
+| Post-training without replay | 56.2% | same number of agentic steps |
+| Pre-training sanity check | Shakespeare ranked 1st at 54.2% | Qwen3-8B raw embeddings rank it 3rd |
+| Optimal head size | $N^* \propto D^{1.02}$, ~310 tokens/parameter | Nemotron DQA |
+
+The mid-training gap is 69.2 − 62.4 = 6.8 points (the blog writes "7% higher"). The 87.6% on 30 tasks is not a multiple of 1/30 because the evaluator reports an expectation over random candidate subsets. A **robotics** predecessor, CoVer-VLA ([arXiv 2602.12281](https://arxiv.org/abs/2602.12281)), uses the same contrastive-verifier idea to choose instructions and action chunks for vision-language-action policies. A multimodal CLM-35B was announced as in training, for release in early October.
+
+## Caveats
+
+- **Tiny verifier test sets, with an expectation-valued metric.** The README summarizes DeepSWE as 31/38, but `bon_eval.py` computes each task's expected selected reward over random candidate subsets and uniform tie-breaking, then averages those contributions. Its printed `resolved` count is `round(rate × n_tasks)`, not necessarily a count of Bernoulli successes. If 31/38 were 31 independent binary outcomes, a Wilson 95% interval would be 66.6%–90.8%, but that is only an illustration here. Estimate uncertainty from the paired per-task contributions, resampling tasks and keeping each candidate pool. No universal ten-point resolution threshold follows from the task count alone, and there is one candidate generator per benchmark.
+- **Unequal verifier comparison.** CLM's verifier heads are fine-tuned on traces from the same benchmark (task-disjoint), while Jev is zero-shot. The model card itself says the SOTA numbers "come from fine-tuned heads, not this checkpoint zero-shot". No fine-tuned cross-encoder or reward-model baseline is reported in the text.
+- **Held-out selection risk.** The repo's fine-tuning guide describes an automated loop that keeps a change only if the held-out best-of-N rate improves. It does not say the reported heads were produced this way, but if they were, the held-out tasks were used for model selection.
+- **Incomplete evaluation protocol.** The figures give aggregate results and the verifier candidate budgets, but not a full per-task prediction release, an uncertainty analysis or a clearly identified Jev checkpoint. Treat the zero-shot and "SOTA" summaries as author-reported.
+- **Frozen backbone, one vector.** The nonlinear heads can learn a new mapping of the information preserved in Qwen3-8B's pooled representation. They cannot recover information that pooling discarded, change the frozen backbone's token representations, or introduce joint state–candidate attention, which may cap performance on interaction-heavy questions. The scaling result that encoder size matters most points the same way.
+- **Short context by default.** The quickstart serves a 2,048-token encoder window and truncates longer states. Agent traces usually need the larger limits (with more GPU memory).
+- **Distinct questions need distinct state vectors.** Appending different instructions produces different state strings, so the CLM vector cache does not reuse one final vector across them. This does not rule out KV-prefix reuse inside a compatible causal encoder backend: the package's embedder example enables vLLM prefix caching, so measure whether your pooling backend actually reuses the shared prefix. Counting $K$ logical 2,000-token inputs is not proof of $K$ times the prefill FLOPs or wall time.
+- **Synthetic hard negatives.** All 30M come from one generator and may include false negatives or stylistic tells; the post reports no filtering.
+
+## Connections
+
+- **The IR core:** CLM is a dual encoder trained like the models in [embedding recipes](/learning-stack/ir/embeddings/recipes/), with last-token pooling as in [E5-Mistral](/learning-stack/ir/embeddings/e5-mistral/) and [LLM2Vec](/learning-stack/ir/embeddings/llm2vec/). Its synthetic hard negatives raise the false-negative issue that [NV-Retriever](/learning-stack/ir/embeddings/nv-retriever/) filters for. [Is DPR retrieving?](/learning-stack/interp/ir/dpr-is-it-retrieving/) argues contrastive training reorganises knowledge already in the encoder, which is all a frozen-backbone head can do.
+- **Bi- vs cross-encoder:** Decider, Prism and monoT5 ([reranker map](/learning-stack/ir/rerankers/reranker-map/), [monoT5](/learning-stack/ir/rerankers/monot5/)) let options attend to the state; CLM does not. [ColBERT](/learning-stack/ir/late-sparse/colbert/) and [MICE](/learning-stack/ir/rerankers/mice-p/) sit in between: precomputable document side, richer interaction. [Embedding limits](/learning-stack/ir/reasoning/embedding-limits/) bounds what one vector per side can express.
+- **Decision models:** [Jev](/learning-stack/decisions/models/jev/) defines the Noul / Choice / Score contract CLM's API copies. [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/) and [Sarvam Prism](/learning-stack/decisions/models/sarvam-prism/) are the cross-encoder designs it trades against, and [LLM-as-Jev](/learning-stack/decisions/models/llm-as-jev/) is the training-free readout. The [landscape](/learning-stack/decisions/models/landscape/) page compares them.
+- **Calibration and thresholds:** [calibration](/learning-stack/decisions/foundations/calibration/) for why one InfoNCE temperature is not a fitted calibration; [thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/) for setting cuts on your own labels.
+- **Verifiers and agents:** best-of-N selection with a learned verifier is the [test-time compute](/learning-stack/llm/reasoning/test-time-compute/) setting. A scalar [reward model](/learning-stack/rl/rlhf/reward-modeling/) is the usual alternative to CLM's step-cosine score, and [routing and agents](/learning-stack/decisions/uses/routing-and-agents/) covers decision models as controllers.
+- **Scaling:** [Kaplan scaling laws](/learning-stack/pretraining/scaling/kaplan-scaling-laws/) for the power-law form; [Chinchilla](/learning-stack/pretraining/scaling/chinchilla/) for the tokens-per-parameter comparison.
+
+## If you want to try it (optional)
+
+The README serves Qwen3-8B as a vLLM pooling encoder and runs `clm-serve` for the API and a playground. A useful 30-minute probe is to compare `clm-latest` with the `clm-raw` ablation (cosine in the raw encoder space, no heads) on 20 Noul questions involving negation and numbers.
+
+## You should now be able to…
+
+- Explain why CLM is a bi-encoder and map its speed/expressiveness trade-off onto DPR versus a cross-encoder reranker.
+- Compute a bidirectional InfoNCE loss by hand, with and without a hard negative, and say what $\tau$ does to the reported probabilities.
+- Estimate encoder passes or tokens with and without action caching, and spot when caching does not help (new questions, unique states).
+- Design probes for candidate–state interaction and distinguish a single-vector limitation from missing information in the frozen backbone.
+- Read the verifier claims critically: sample size, fine-tuned vs zero-shot baselines, and held-out selection.
