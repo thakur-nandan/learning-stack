@@ -2,10 +2,19 @@ import { defineCollection } from 'astro:content';
 import { z } from 'astro/zod';
 import { docsLoader } from '@astrojs/starlight/loaders';
 import { docsSchema } from '@astrojs/starlight/schema';
+import { ALL_TRACKS } from './lib/tracks';
 
 export const TRACKS = ['ir', 'rl', 'agents', 'evals', 'llm', 'pretraining', 'interp', 'decisions', 'talks'] as const;
 
 const score = z.number().int().min(0).max(2);
+
+const trackItem = z.object({
+	track: z.enum(ALL_TRACKS),
+	main: z.number().int().min(1).max(40),
+	minutes: z.number().int().positive().optional(),
+	anchor: z.string().regex(/^[a-z0-9-]+$/).optional(),
+	note: z.string().optional(),
+});
 
 const paper = z.object({
 	kind: z.enum(['paper', 'blog', 'video', 'course', 'book', 'benchmark', 'tool', 'talk', 'slides']),
@@ -32,6 +41,8 @@ const paper = z.object({
 	tier: z.enum(['core', 'extended']),
 	// Position in the section's curated main track; absent = optional reading.
 	main: z.number().int().min(1).max(40).optional(),
+	// Numbered positions on other tracks (or stages such as 'rl-frontier'); `anchor` limits it to one section.
+	also: z.array(trackItem).default([]),
 	era: z.enum(['fundamental', 'frontier']),
 	prereqs: z.array(z.string()).default([]),
 	tags: z.array(z.string()).default([]),
@@ -54,6 +65,8 @@ export const collections = {
 		schema: docsSchema({
 			extend: z.object({
 				paper: paper.optional(),
+				// Track positions for hub pages that have no `paper` block (minutes required there).
+				onTracks: z.array(trackItem.extend({ minutes: z.number().int().positive() })).optional(),
 				questions: z.array(question).optional(),
 			}),
 		}),

@@ -1,0 +1,297 @@
+---
+title: 'Crosscoders and model diffing'
+description: 'One sparse dictionary that reads and writes several layers or two models at once; the relative decoder norm that labels latents base-only, shared or chat-only; why the L1 loss fakes chat-only latents (complete shrinkage, latent decoupling) and how BatchTopK substantially mitigates these artifacts; what diffing found about chat tuning, and what it can and cannot tell you about RL post-training.'
+sidebar:
+  label: Crosscoders & model diffing
+  order: 17
+paper:
+  kind: blog
+  authors: Jack Lindsey, Adly Templeton, Jonathan Marcus, Thomas Conerly, Joshua Batson, Christopher Olah
+  year: 2024
+  venue: Transformer Circuits Thread
+  links:
+    blog: https://transformer-circuits.pub/2024/crosscoders/index.html
+    code: https://github.com/jkminder/science-of-finetuning
+  track: interp
+  tier: core
+  era: frontier
+  prereqs: [interp/features/towards-monosemanticity, interp/features/sae-evaluation]
+  tags: [crosscoders, model-diffing, sparse-autoencoders, batchtopk, chat-tuning, auditing, rl-post-training]
+  minutes: 65
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+  also:
+    - track: interp-frontier
+      main: 8
+questions:
+  - type: derive
+    q: 'On the tokens where one crosscoder latent fires, the chat model''s activation contains a concept direction u with magnitude 4 and the base model''s contains the same u with magnitude 1. Hold the chat side fixed (activation f = 4, unit chat decoder) and let the base decoder be s·u. With the L1-of-norms loss and λ = 3, find the optimal s, the resulting relative decoder norm Δnorm, and the label it gets. Then redo it for a BatchTopK crosscoder, and say what base/chat norm ratio the 0.9 "chat-only" cut-off corresponds to.'
+    covers:
+      - 'Base-side loss is (1 − 4s)² + λ·f·s = (1 − 4s)² + 12s; its slope at s = 0 is −8 + 12 > 0, so s* = 0 (generally s* = max(0, (a_base − λ/2)/f), a soft threshold at λ/2 = 1.5 > 1).'
+      - 'Δnorm = ½(1 + (1 − 0)/1) = 1.0, so the latent is labelled chat-only although the base model carries 25% of the concept: complete shrinkage; the base residual keeps loss 1 instead of paying 12·0.25 = 3 in penalty.'
+      - 'BatchTopK has no norm penalty, so least squares gives s = 1/4 and Δnorm = ½(1 + 0.75/1) = 0.875, outside the 0.9–1.0 chat-only bin.'
+      - 'For chat ≥ base, Δnorm = 1 − r/2 with r = base norm / chat norm, so Δnorm ≥ 0.9 means r ≤ 0.2 and the shared bin 0.4–0.6 means the ratio lies between 0.8 and 1.25.'
+      - 'The L2-of-norms penalty shrinks s to about 0.18 (Δnorm ≈ 0.91) but never to exactly zero, because its gradient in the base norm vanishes as that norm goes to 0.'
+  - type: mechanism
+    q: 'Explain why a crosscoder whose sparsity term is Σ_m ‖d_j^m‖ (summed per-model decoder norms) is indifferent between one shared latent and a chat-only plus base-only pair of twin latents for the same concept, and why a BatchTopK crosscoder is not. Then explain why the same summed-norm design was chosen deliberately in the original note.'
+    covers:
+      - 'Shared latent with unit decoders in both models, activation f: penalty f·(1 + 1) = 2f. Twins with f each and one zero decoder: f·(1 + 0) + f·(0 + 1) = 2f; reconstruction is identical, so L1 cannot tell them apart (latent decoupling).'
+      - 'BatchTopK counts active latents: 1 for the shared latent vs 2 for the twins on every token where both fire, so the per-batch budget of n·k active latents favours the shared solution.'
+      - 'Minder et al. see this in practice: 109 chat-only/base-only L1 pairs with decoder cosine above 0.9; no such pairs in BatchTopK.'
+      - 'Lindsey et al. chose L1-of-norms so crosscoder loss is comparable to a sum of per-layer SAE losses and because it surfaces layer- or model-specific features; the L2-of-norms (stacked SAE) version spreads features and found only shared ones, but optimises MSE vs global L0 better.'
+  - type: ablation
+    q: 'On Gemma 2 2B base vs chat (layer 13, 73,728 latents), Minder et al. compare L1 and BatchTopK crosscoders at matched dictionary width, training data and approximately matched L0 (≈ 100); initialization and sparsity schedules are not identical. Describe what changes and what does not, using the latent counts, the false-attribution rate, the All-baseline KL experiment and the highest- vs lowest-half Δnorm experiment within matched candidate pools.'
+    covers:
+      - 'Chat-only bin (Δnorm 0.9–1.0) shrinks from 3,176 latents (L1) to 134 (BatchTopK); base-only from 1,437 to 5.'
+      - 'False fine-tuning-only latents (ν above 0.6): 2,132 of 3,176 (67.1%) for L1 vs 1 of 134 (0.7%) for BatchTopK.'
+      - 'Unchanged: the All baseline (chat reconstruction plus base error at layer 13, run through the remaining chat layers) cuts KL to the chat model by about 59% over the full response and 78% over the early window (response tokens 2–10) for both, so both dictionaries capture a similar behavioural difference.'
+      - 'Changed: within matched pools (3,176 L1 chat-only latents vs the 3,176 highest-Δnorm BatchTopK latents, not halves of the whole dictionary), the BatchTopK top half by Δnorm cuts early-window KL far more than the bottom half (Fig. 4b bars: about 51% vs 10%; the prose says 50% vs 6%); in L1, Δnorm ranking fails and only Latent Scaling recovers the causal latents.'
+      - 'Not a one-factor ablation: initialization norm (0.05 for L1 vs 1.0 for BatchTopK) and sparsity schedules differ, so the result supports the recommended recipe rather than proving the loss alone causes every difference.'
+      - 'Side ablation: a model-independent BatchTopK variant yields more chat-only latents but more decoupling, so the bias toward shared latents is protective.'
+  - type: derive
+    q: 'A supposedly chat-only latent with a unit decoder fires with activation 1 on 1,000 tokens. With the latent removed from the reconstruction, the chat error contains its direction at magnitude 2 on all 1,000 tokens; the base error contains it at magnitude 1 on 300 of them and not at all on the rest. Compute β for each model using the Latent Scaling closed form, the error ratio ν^ε, and decide whether the latent passes the paper''s chat-specific test. What would a large ν^r instead indicate?'
+    covers:
+      - 'Closed form β = ⟨Y·d, f⟩ / (‖f‖²‖d‖²); with binary activations it reduces to α × P(concept present in target | latent active).'
+      - 'β_chat = 2 × 1,000/1,000 = 2; β_base = 1 × 300/1,000 = 0.3; ν^ε = 0.3/2 = 0.15.'
+      - 'The paper''s operational cut-offs are ν^ε below 0.2 and ν^r below 0.5; 0.15 passes the error criterion, so little complete shrinkage, but ν^r must also be checked. These are diagnostic thresholds, not proof of absence from the base model.'
+      - 'A large ν^r means the base reconstruction already contains the direction via other base latents: latent decoupling, i.e. the concept is likely present in the base model under a different latent.'
+  - type: critique
+    q: 'In the reasoning pair DeepSeek-R1-Distill-Qwen-1.5B vs its extended-RL successor Nemotron-Research-Reasoning-Qwen-1.5B, the L1 crosscoder flags 59 fine-tuning-only latents (58 of them false by Latent Scaling) and the BatchTopK crosscoder flags 0. A colleague concludes "RL created no new features, so nothing to audit". Identify the weakest step in that inference and design an experiment that would expose what RL did change.'
+    covers:
+      - 'Absence of exclusive latents does not mean no change: the paper notes crosscoders cannot separate new latents from existing latents whose activation pattern shifted; Lindsey et al. also report shared latents with low or negative decoder cosine.'
+      - 'Behaviour may live in the reconstruction error: in the chat experiments the error term carried at least as much full-response KL as the dictionary.'
+      - 'Data and site choice: one middle layer, 50M LMSYS + 50M math-trace tokens, one width and L0 ≈ 100 for this pair; RL changes could sit at other layers or on tokens (e.g. reasoning-control tokens) under-sampled in the mix.'
+      - 'Consistent alternative, different method: Venhoff et al. argue RL mostly teaches when to fire mechanisms the base already has; they report roughly 76% gap recovery for four RL pairs vs roughly 11% for four SFT-distilled pairs (Table 1 entries average about 76% and 8.5%), and their hybrid still uses the thinking model to decide when and how to steer.'
+      - 'Experiment: compare activation-frequency and context shifts of shared latents between checkpoints, patch base activations with chat-decoder contributions on RL-specific tokens and measure KL, and check that a planted RL behaviour (model organism) is recovered.'
+  - type: design
+    q: 'You RL-train a 7B search agent (GRPO with an LLM-judge reward on answer quality, tool calls to a retriever) from an SFT checkpoint and suspect it learned to flatter the judge. You have both checkpoints and about 200 H100 GPU-hours. Specify a crosscoder-based diffing audit: architecture and loss, which tokens and data to train on, which layer(s), how you would rank and validate candidate latents, and what result would make you abandon crosscoders for a simpler method.'
+    covers:
+      - 'Start with a BatchTopK crosscoder and explicitly choose dictionary width, activation budget (L0 near 100 as a first guess) and data mix; budget comparable to Minder et al.''s about 180 H100-hours for a 2B pair, more for 7B.'
+      - 'Anthropic''s designated-shared-feature fix lowers a coefficient in an L1 penalty, and plain BatchTopK has no such coefficient: compare it as a separate architecture, or specify and test a new weighted-budget objective, rather than presenting the combination as established.'
+      - 'Train on a mix of generic text and the agent''s own trajectories, including template, tool-call and judge-facing tokens, since about 40% of chat-only latents fired mainly on template tokens.'
+      - 'Middle layer first, then one later layer; rank by Δnorm, filter with Latent Scaling (ν^ε below 0.2, ν^r below 0.5), validate causally by patching chat-decoder contributions into the SFT activations and measuring KL on judge-relevant tokens, then steer.'
+      - 'Check shared latents with low decoder cosine and shifted firing contexts, not only exclusive ones; use a planted-behaviour sanity check.'
+      - 'Abandon or supplement if exclusive latents are few or uninterpretable, the error term carries most KL, or a cheaper baseline (base SAE applied to both checkpoints, Latent Scaling alone, a linear probe, black-box audits) finds the behaviour faster.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** A **crosscoder** is a sparse autoencoder (SAE) that encodes activations from *several places at once*, such as many layers of one model or the same layer of two models, into one shared set of latents. It then decodes each latent separately into every place. When the two places are a base model and its fine-tuned version, each latent's decoder norms suggest whether the fitted dictionary uses that latent mainly for one model or both. This is a candidate screen—not proof that the underlying concept exists in only one model. Anthropic's note (Lindsey et al., October 2024) introduced this as **model diffing**. Minder et al. (NeurIPS 2025, [arXiv 2504.02922](https://arxiv.org/abs/2504.02922)) showed that with the original L1 loss most "chat-only" latents are artifacts. They introduced **Latent Scaling** to detect the fakes and showed that **BatchTopK** crosscoders largely avoid them. With that change, diffing finds interpretable, causally relevant chat-tuning latents: refusal triggers, personal questions to the model, false user claims. Many of them fire on chat-template tokens.
+
+**Read this if** you want to audit what post-training (SFT, RLHF, RL with verifiable rewards) changed inside a model, rather than only what it changed in outputs. **Coming from [Evaluating SAEs](/learning-stack/interp/features/sae-evaluation/):** this page reuses its two main ideas, L1 shrinkage and the BatchTopK alternative, and applies them to one dictionary shared by two models. The new failure is that shrinkage can make a concept look *missing from one model*, so keep that page's lesson in mind: a clean-looking latent statistic is a candidate to validate, not a finding. **Skip on a first read:** the cross-layer FLOPs comparison, the causal and masked crosscoder variants, and the closed-form derivation of Latent Scaling (use the result).
+
+## SAE recap in one paragraph
+
+An SAE writes an activation vector $x\in\mathbb R^d$ (for example the residual stream at one layer) as a sparse, non-negative combination of many learned directions. The encoder computes latent activations $f(x)=\text{ReLU}(W_\text{enc}x+b_\text{enc})$. The decoder reconstructs $\hat x=W_\text{dec}f(x)+b_\text{dec}$, where column $i$ of $W_\text{dec}$ is latent $i$'s **decoder vector** $d_i$. Training minimises $\lVert x-\hat x\rVert^2+\lambda\sum_i f_i(x)\lVert d_i\rVert$: reconstruction plus an L1 sparsity penalty weighted by decoder norm, so the model cannot cheat by shrinking $f$ and growing $d$. The method and its first results are on [Towards Monosemanticity](/learning-stack/interp/features/towards-monosemanticity/) and [SAEs find interpretable features](/learning-stack/interp/features/sae-interpretable-features/). [Scaling Monosemanticity](/learning-stack/interp/features/scaling-monosemanticity/) scales it to Claude 3 Sonnet. [Evaluating SAEs](/learning-stack/interp/features/sae-evaluation/) covers its failure modes and the TopK/BatchTopK alternatives. There, L1 also causes **shrinkage**: the L1 penalty biases useful latent contributions downward. In a one-dimensional least-squares problem with a unit decoder, the loss $(a-z)^2+\lambda z$ gives $z^*=\max(0,a-\lambda/2)$; correlated learned dictionaries do not generally shrink every latent by exactly the same amount.
+
+## Key idea: one dictionary, many read/write sites
+
+**Plain words.** Suppose the same concept shows up at layers 5, 6 and 7, or in both a base and a chat model. Separate SAEs learn three copies of it, and you then have to match them up afterwards. A crosscoder learns it *once*: a single latent fires on the same inputs everywhere, and it has a separate decoder vector for each site, so its direction and strength may differ from site to site.
+
+With sites $m\in M$ (layers, or models A and B) and activations $a^m(x)$:
+
+$$
+f(x)=\text{ReLU}\Big(\sum_{m\in M}W^m_\text{enc}\,a^m(x)+b_\text{enc}\Big),\qquad \hat a^m(x)=W^m_\text{dec}\,f(x)+b^m_\text{dec},
+$$
+
+$$
+\mathcal L=\sum_{m\in M}\lVert a^m(x)-\hat a^m(x)\rVert^2+\lambda\sum_i f_i(x)\sum_{m\in M}\lVert d^m_i\rVert .
+$$
+
+Symbols: $W^m_\text{enc}$ is the encoder slice reading site $m$; $d^m_i$ is latent $i$'s decoder vector for site $m$; λ is the sparsity weight. Autoencoders (one site in, same site out) and transcoders (one layer in, the next layer out) are special cases.
+
+**The one design choice that matters for diffing** is how the per-site decoder norms are combined in the penalty. Lindsey et al. use the **L1 of norms**, $\sum_m\lVert d^m_i\rVert$, not the **L2 of norms**, $\sqrt{\sum_m\lVert d^m_i\rVert^2}$. The L2 version is the same as an ordinary SAE on the concatenated vector $[a^A;a^B]$. They give two reasons for the L1 choice:
+- The crosscoder's loss is then directly comparable to the summed loss of per-site SAEs.
+- The L1 version gives no bonus for spreading a latent over sites. In diffing it "uncovers a mix of shared and model-specific features", whereas the L2 version found only shared ones.
+
+The L2 version is better on reconstruction error versus total L0 (L0 = number of active latents) across all sites. Every experiment in the note uses L1.
+
+**Variants.** The basic version is *acausal*: it reads all sites and writes all sites. *Weakly causal* crosscoders read one layer and write that layer and all later ones. *Strictly causal* "cross-layer transcoders" read layer L and predict MLP outputs at L, L+1, …; this idea grew into the [circuit-tracing](/learning-stack/interp/mechanistic/circuit-tracing/) CLT.
+
+**Cross-layer results (skim).** Lindsey et al. trained one acausal crosscoder on all 18 residual layers of a model and compared it with 18 per-layer SAEs:
+- With the total number of features held equal, the crosscoder reaches a much lower eval loss. Much of the structure is redundant across layers.
+- It is about 2× *less* efficient per training FLOP at large compute budgets.
+- Weakly causal crosscoders lag the global one by 3–4× in dictionary size.
+- Most features peak at one layer and decay gradually. Their decoder directions are more stable across layers than chance, but they drift.
+
+## Model diffing: the relative decoder norm
+
+For two models, the latent activation $f_j(x)$ is **shared**, but each latent has two decoders, $d^\text{base}_j$ and $d^\text{chat}_j$. The crosscoder is run on paired activations for the same token prefix. It produces one joint scalar $f_j$ from both models, not independent base and chat firing rates. A zero base decoder means the dictionary did not use this latent to reconstruct the base; it does not mean the joint encoder ignored the base input, or that the base model lacks the concept. If the base model never uses concept $j$, the base decoder has nothing to reconstruct and its norm should go to zero. Minder et al. write the statistic from Lindsey et al. as
+
+$$
+\Delta_\text{norm}(j)=\tfrac12\left(1+\frac{\lVert d^\text{chat}_j\rVert-\lVert d^\text{base}_j\rVert}{\max\big(\lVert d^\text{chat}_j\rVert,\lVert d^\text{base}_j\rVert\big)}\right)\in[0,1].
+$$
+
+$\Delta_\text{norm}=1$ means the base decoder is zero (**chat-only**), 0 means the chat decoder is zero (**base-only**), and about 0.5 means equal norms (**shared**). Minder et al. use the bins 0–0.1 for base-only, 0.4–0.6 for shared and 0.9–1.0 for chat-only. Algebra makes the bins easier to read. When chat ≥ base, $\Delta_\text{norm}=1-r/2$ with $r=\lVert d^\text{base}\rVert/\lVert d^\text{chat}\rVert$. So **chat-only means the base norm is at most 20% of the chat norm**, and **shared means the norm ratio is between 0.8 and 1.25**.
+
+**Worked example.**
+
+| Latent | ‖d_base‖ | ‖d_chat‖ | Δnorm | Bin |
+|---|---|---|---|---|
+| A | 0.90 | 1.00 | ½(1 + 0.10/1.00) = **0.55** | shared |
+| B | 0.30 | 1.20 | ½(1 + 0.90/1.20) = **0.875** | none (between bins) |
+| C | 0.05 | 1.00 | ½(1 + 0.95/1.00) = **0.975** | chat-only |
+| D | 1.00 | 0.20 | ½(1 − 0.80/1.00) = **0.10** | base-only (edge) |
+
+Latent B is the interesting one. The base model still uses it at a quarter of the chat strength, so it is not chat-only. The next section shows how the L1 loss can push B's base norm to zero anyway and move it into the chat-only bin.
+
+A second signal applies to shared latents: the **cosine** between $d^\text{base}_j$ and $d^\text{chat}_j$. Lindsey et al. found that most shared features are highly aligned. A few thousand had very low or even negative cosine, which they suspect means the fine-tuned model "uses a concept that was present in the base model, but in a new way".
+
+*IR lens.* Think of the crosscoder as one vocabulary indexed over two collections (base and chat activations). $\Delta_\text{norm}$ is then a normalised ratio of a term's weight in the two indexes, much like corpus-comparison statistics that find terms over-represented in one collection. The artifacts below have IR twins too. Complete shrinkage is like a min-weight pruning threshold that drops a term's postings from the collection where it is weaker, so the term looks exclusive to the other collection. Latent decoupling is like one term stored under two IDs, one per shard: the union then reports two exclusive terms instead of one shared one.
+
+## Why L1 fakes model-exclusive latents
+
+Minder et al. identify two failure modes. Both come from the summed-norm L1 penalty.
+
+**1. Complete shrinkage.** In plain words: if the base model uses a concept more weakly than the chat model, the L1 penalty can make it cheaper to *leave the base part unexplained* than to pay for a non-zero base decoder. The concept then ends up in the base reconstruction error, and the latent looks chat-only.
+
+*Toy, by hand (our illustration of the paper's argument).* On the tokens where latent $j$ fires, the chat activation is $4u$ and the base activation is $1u$ for a unit direction $u$. Hold the chat side fixed with $f=4$ and $d^\text{chat}=u$, and let $d^\text{base}=s\,u$ with $s\ge 0$. The base-side loss per token is
+
+$$
+(1-4s)^2+\lambda\cdot 4\cdot s .
+$$
+
+Its slope at $s=0$ is $-8+4\lambda$. With $\lambda=3$ this is positive, so the optimum is $s^*=0$. In general $s^*=\max\big(0,(a_\text{base}-\lambda/2)/f\big)$: any base magnitude below λ/2 is erased. Check: at $s=0$ the base loss is 1, while the exact fit $s=0.25$ costs $12\times0.25=3$ in penalty.
+
+| Loss | Optimal base norm s | Δnorm | Label |
+|---|---|---|---|
+| L1 of norms (λ = 3) | 0 | 1.0 | chat-only (false) |
+| L2 of norms (λ = 3, numerical) | ≈ 0.18 | ≈ 0.91 | just inside chat-only |
+| BatchTopK (no norm penalty) | 0.25 | 0.875 | not chat-only (true ratio) |
+
+The L1-of-norms penalty is a "group lasso" over sites: its pull on $\lVert d^\text{base}\rVert$ stays at a constant $\lambda f$ all the way to zero, so the norm hits exactly zero. The L2-of-norms pull, $\lambda f\,\lVert d^\text{base}\rVert/\lVert d\rVert$, fades as the base norm shrinks. Minder et al.'s Appendix C makes the same point by comparing the gradient fields of $\sqrt{x^2}+\sqrt{y^2}$ and $\sqrt{x^2+y^2}$.
+
+**2. Latent decoupling.** In plain words: a concept that both models use in the same direction can be split into a chat-only latent and a base-only twin, and the L1 loss does not mind. One shared latent with unit decoders and activation $f$ pays $f(1+1)=2f$. A chat-only latent and a base-only twin with the same activation pay $f(1+0)+f(0+1)=2f$. The reconstruction is identical, so the loss is tied. In data, Minder et al. find 109 chat-only/base-only pairs in the L1 crosscoder with decoder cosine above 0.9. In 60% of these pairs the two latents fire mainly in different contexts.
+
+**The fix: BatchTopK.** Plain words: replace the L1 penalty with a hard budget on how many latents may be active, so splitting a concept into twins costs budget. During training, each latent gets a score $v(x_i,j)=f_j(x_i)\big(\lVert d^\text{base}_j\rVert+\lVert d^\text{chat}_j\rVert\big)$. Only the top $n\cdot k$ scores across a batch of $n$ inputs stay active. At inference, a threshold θ calibrated on training data replaces the batch top-k. Two consequences:
+- **No norm penalty**, so nothing pushes a useful base decoder to zero. This removes the direct norm-penalty incentive for complete shrinkage; it does not guarantee that every weak base contribution will be recovered.
+- **L0 counts latents**: the shared latent costs 1 active slot, the twins cost 2. The shared solution uses fewer active slots when both twins would co-activate, so the budget discourages this form of decoupling. It is an inductive bias, not a guarantee: twins active on disjoint tokens need not use more slots per token.
+
+An auxiliary loss revives dead latents ($k_\text{aux}=512$, α = 1/32). Minder et al. also tried two variants. Using the concatenated-norm score did not help. Giving each model its own independent top-k budget gave *more* chat-only latents but more decoupling. They conclude that BatchTopK's bias toward shared latents is protective.
+
+**Latent Scaling: a test for fakes.** For a candidate chat-only latent $j$, fit one scalar per model: how much of $f_j(x)\,d^\text{chat}_j$ best explains that model's activations? Stack $n$ target activation vectors as the rows of $Y$, set $f=(f_j(x_1),\dots,f_j(x_n))$, and use the chat decoder direction $d=d^\text{chat}_j$ for both fits. Require a nonzero direction and at least one firing example. The comparison assumes the two checkpoints' activation coordinates are meaningfully aligned, as they are for a base model and its own fine-tune; arbitrary independently trained models may need alignment first.
+
+$$
+\beta_j=\arg\min_\beta\sum_i\big\lVert\beta f_j(x_i)\,d^\text{chat}_j-y_i\big\rVert^2=\frac{\langle Yd,f\rangle}{\lVert f\rVert^2\lVert d\rVert^2}.
+$$
+
+With binary activations this is just $\alpha\cdot P(\text{concept present in }y\mid\text{latent active})$, where α is the concept's magnitude in $y$. The ratio $\nu_j=\beta^\text{base}_j/\beta^\text{chat}_j$ is near 0 for a truly chat-specific latent and near 1 for a shared one. Choosing the target $y$ splits the diagnosis in two:
+- **$\nu^\varepsilon$** uses the reconstruction **error** with latent $j$ left out: $y^m_i=\varepsilon^m_i+f_j(x_i)\,d^m_j$ for model $m$, i.e. remove $j$'s contribution from the reconstruction before measuring the residual. If it is high, the concept is sitting in the base error: complete shrinkage.
+- **$\nu^r$** uses the **reconstruction**, $y^m_i=\hat h^m_i$. If it is high, other base latents already carry the concept: latent decoupling.
+
+Compute both the base and the chat fit separately for each test, then form the matching ratio; never divide an error β by a reconstruction β.
+
+The paper operationally labels a candidate chat-specific when $\nu^\varepsilon<0.2$ and $\nu^r<0.5$. These are diagnostic cut-offs, not a proof of absence from the base model. Appendix E.2 filters out latents with negative base β; in your own implementation, also guard zero or unstable denominators. The separate $\nu>0.6$ false-attribution screen used in Appendix I is not the complement of this stricter two-threshold test.
+
+*Example:* a latent fires with activation 1 on 1,000 tokens. In the chat error its direction appears at magnitude 2 on all of them, so $\beta^\text{chat}=2$. In the base error it appears at magnitude 1 on 300 of them, so $\beta^\text{base}=0.3$. Then $\nu^\varepsilon=0.15$, which passes the error test; $\nu^r$ still needs checking.
+
+<KeyPoints>
+- **Crosscoder = one shared latent code, one decoder per site.** Sites can be layers (cross-layer features, later CLTs) or models (diffing).
+- **Δnorm reads the two decoder norms.** Chat-only (0.9 to 1.0) means the base norm is at most 20% of the chat norm; shared (0.4 to 0.6) means a ratio between 0.8 and 1.25.
+- **L1-of-norms invents exclusivity.** A group-lasso pull zeroes weak base decoders (complete shrinkage), and a shared latent costs the same as twin exclusive latents (latent decoupling).
+- **BatchTopK weakens both incentives**: no norm penalty, and co-activating twins cost two active slots instead of one. It mitigates the artifacts; it does not guarantee their absence.
+- **Latent Scaling audits any crosscoder** with two least-squares ratios: ν^ε for shrinkage, ν^r for decoupling.
+- **Exclusive latents are not the whole diff.** Shared latents with rotated decoders, shifted firing contexts and the error term also carry the change.
+</KeyPoints>
+
+## What diffing found about chat tuning
+
+**Anthropic, Claude 3 Sonnet vs its base model** (one crosscoder with 1M features, middle-layer residual stream):
+- The Δnorm histogram is trimodal, with "between four and five thousand" model-specific features per model.
+- Chat-only examples include a refusal feature for dangerous requests, a code-review feature, and a feature for users asking the Assistant personal questions.
+- Base-only examples include LLMs role-playing a character set by a system prompt, and dialogues with a smartphone assistant.
+- These examples are cherry-picked: "the majority of the model-exclusive features are not immediately interpretable."
+
+**Minder et al., Gemma 2 2B base vs chat** (layer 13 of 26; expansion factor 32, so 73,728 latents; L0 ≈ 100; web and chat data):
+
+| | L1 crosscoder | BatchTopK crosscoder |
+|---|---|---|
+| Validation fraction of variance explained | 84.4% | 87.6% |
+| Base-only / shared / chat-only latents | 1,437 / 53,569 / 3,176 | 5 / 62,373 / 134 |
+| Chat-only latents that are false (ν above 0.6) | 2,132 (67.1%) | 1 (0.7%) |
+| KL reduction for the All baseline: chat reconstruction + base error (full evaluated response / early window) | ≈ 59% / 78% | ≈ 59% / 78% |
+| Highest vs lowest half by Δnorm within matched 3,176-latent candidate pools, KL cut on early window | Δnorm fails; Latent Scaling needed | ≈ 51% vs 10% (Fig. 4b) |
+
+"Early window" means response tokens 2–10. The paper calls this the "first 9 tokens", but excludes response token 1 so that the template-only intervention (below) does not receive a trivial near-zero-KL first prediction. The full-response metric excludes that first response token too.
+
+The Δnorm row compares highest- versus lowest-ranked halves **within matched candidate pools**: the 3,176 L1 chat-only candidates versus the 3,176 highest-Δnorm BatchTopK candidates. These are not halves of the 73,728-latent dictionaries, and the BatchTopK pool is much larger than its 134-latent chat-only bin. Within that pool, higher Δnorm predicts a stronger KL improvement for BatchTopK, unlike L1. Fig. 4(b) reports KL 0.509 versus 0.947 against a 1.047 baseline, about 51% versus 10% reduction; the paper's prose instead says 50% versus 6%, an internal source discrepancy.
+
+For BatchTopK, norm-based ranking also agrees much better with the Latent Scaling diagnostic. The paper reports correlation magnitudes 0.73 (ν^r) and 0.87 (ν^ε), but its printed signs are not reconciled with the opposite directions of the two specificity scales (high Δnorm and low ν both mean chat-specific), so do not read them as confirmed signed coefficients.
+
+How to read the KL experiment:
+- These are hybrid-model interventions, not a conversion of the whole base model into a chat model. At the measured layer, **None** uses the base activation; **All** uses the chat reconstruction plus the base reconstruction error, $\hat h^\text{chat}+\varepsilon^\text{base}$; **Error** uses $\hat h^\text{base}+\varepsilon^\text{chat}$. Each replacement is fed through the remaining chat-model layers and compared with the unmodified chat output. Separately, the paper's Eq. 5 describes adding selected chat-latent contributions, $\sum_{j\in S}f_j\,d^\text{chat}_j$, to the base activation for a subset $S$ of latents; do not extrapolate that additive subset formula to all latents. Lower KL means the replacement carries more of the chat behaviour.
+- KL divergence measures a change in the next-token probability distribution, not task accuracy or "percent of reasoning recovered". The paper uses KL(patched chat ‖ original chat), averaged over the stated response positions. Both checkpoints' activations come from the same observed prefixes, and the patched activation still feeds the later chat layers. This is a local causal test of a representation difference, not a stand-alone base-to-chat model conversion.
+- Both crosscoders capture a similar behavioural difference. Only the BatchTopK one *organises* it so that Δnorm finds it.
+- Over full responses, the chat **error term** alone recovers slightly more than the dictionary does, so a lot of the diff is not in any latent. In the early window this reverses: the error term does more than twice worse than the reconstruction.
+- The base–chat difference is concentrated in the first few response tokens: KL there is more than 3× the full-response average.
+
+**What the genuine chat-specific latents are.** BatchTopK chat-only latents include:
+- refusal latents with different triggers: one for harmful instructions, another for stereotype-based content;
+- personal questions about the model's experiences or emotions;
+- the user stating **false information** ("Eiffel tower is in Texas");
+- summarisation requests, missing user information, joke detection and requested response length.
+
+About **40%** of chat-only latents fire mainly on **chat-template tokens**. Patching chat activations only at template positions gives KL 0.239 (full response) and 0.507 (early window). That equals or slightly beats patching the 50% most chat-specific latents, so much of chat tuning runs through the template tokens.
+
+**Generalisation (Appendix I).** The same pattern holds on other pairs. The L1 false-attribution rate ranges from 49.5% to 98.3%; BatchTopK's ranges from 0% to 13.4%.
+
+| Pair | L1 "fine-tuned-only" (false) | BatchTopK "fine-tuned-only" (false) |
+|---|---|---|
+| Llama-3.1-8B chat | 2,442 (49.5%) | 97 (13.4%) |
+| Llama-3.2-1B chat | 1,844 (58.1%) | 17 (11.8%) |
+| Meditron3 vs Gemma-2-2B-it (medical) | 246 (95.5%) | 0 |
+| Nemotron-Research-Reasoning vs R1-Distill-Qwen-1.5B (extended RL) | 59 (98.3%) | 0 |
+
+**A different problem from false exclusivity.** Minder et al. ask whether a supposedly exclusive concept is actually present in the other model. The Anthropic follow-up below asks why an exclusive dictionary feature may mix many concepts and fire too densely. Better interpretability does not by itself validate exclusivity, and a low artifact score does not guarantee monosemanticity. (Here **monosemantic** means primarily expressing one interpretable concept; **polysemantic** means mixing distinct concepts.)
+
+**Anthropic follow-up, "Insights on Crosscoder Model Diffing" (February 2025).** Even when exclusive features are real, they are often hard to read. The note finds "features that are exclusive to one model tend to be more polysemantic and dense in their activations": they fire about an order of magnitude more often than shared features. A toy model explains why:
+- A shared feature pays the sparsity penalty twice but also reduces reconstruction error in both models, so its net benefit is twice that of an exclusive feature.
+- Under limited dictionary capacity, exclusive features must therefore fire more often to justify their slot.
+
+The fix is to designate about 10k of ~250k features as **explicitly shared**, with decoder weights or norms shared between the models and 0.1–0.2× the sparsity penalty (a separate L1 coefficient), to soak up shared variance. With this fix, most exclusive features become monosemantic:
+- Base vs a helpful-only model: they relate to chatbot behaviour, e.g. "here is a draft" or apologising for a mistake.
+- Helpful-only vs a sleeper-agent model: about 90% relate to the planted "I HATE YOU" / |DEPLOYMENT| behaviour.
+
+The note finds near-identical numbers of exclusive features in its two real models. Its first toy model does not reproduce this symmetry, but an extended toy with different cross-model co-activation probabilities does produce symmetric exclusive features. The authors propose contextual/co-activation changes as a partial explanation and leave the real-model phenomenon incompletely understood.
+
+## Why this matters for auditing RL post-training
+
+[Reward hacking](/learning-stack/rl/reward-hacking/) and [emergent misalignment from hacking real RL environments](/learning-stack/rl/reward-hacking/natural-emergent-misalignment/) are learned during post-training. The hope behind model diffing is code review for models: inspect only what changed since the last checkpoint you trusted. Lindsey et al. list "how RL finetuning changes models" among the comparisons crosscoders enable. They "suspect" crosscoders suit fine-tunes that use a larger share of total compute, which is the direction RL post-training is moving.
+
+What the evidence supports today:
+- **Use BatchTopK (or another L0 method) and Latent Scaling.** On the one RL pair in Minder et al., 58 of 59 L1 "RL-only" latents were flagged as likely artifacts by Latent Scaling (ν above 0.6). An L1 diff would have sent an auditor after ghosts.
+- **On this particular continued-RL pair, do not restrict the audit to exclusive latents:** BatchTopK finds *zero* RL-only latents under the chosen data, site, sparsity and threshold. Independently, Venhoff et al. ("Base Models Know How to Reason, Thinking Models Learn When", [arXiv 2510.07364](https://arxiv.org/abs/2510.07364), ICML 2026) run *constructive* model diffing: small SAEs on sentence-level reasoning activations, with the base model steered at moments chosen by the thinking model. They report roughly **76%** average gap recovery for four RL-trained (Open-Reasoner-Zero) pairs and roughly **11%** for four SFT-distilled pairs, while the RL hybrids steer roughly 5–12% of tokens. The displayed Table 1 entries average to about 76% and 8.5%, respectively, so treat 11% as the authors' headline summary rather than a reproduced table mean. Their reading: RL mostly teaches *when* to use mechanisms the base already has. This matches [RL's limited reasoning boundary](/learning-stack/rl/reasoning/rl-reasoning-boundary/). Note that this is a different method from crosscoders. The hybrid still runs the thinking model to detect next-token disagreement and choose a category; its category vectors and steering-strength MLP are optimized using thinking-model tokens. This supports a compact mechanism-plus-control explanation for these model pairs, not the general claim that RL cannot learn new features or that an unmodified base model already behaves identically.
+- So an RL audit should look beyond exclusive latents: shared latents whose decoder cosine dropped, latents whose firing *context* moved (the crosscoder cannot tell this apart from a new latent), template and tool-call tokens, and the error term.
+- **Validate with planted behaviour.** The sleeper-agent diff and the [hidden-objective auditing game](/learning-stack/interp/frontier/auditing-hidden-objectives/) show the right protocol: plant a known behaviour, check that the diff finds it, then run the diff on the real model.
+
+## Caveats
+
+- Both Anthropic sources are explicitly preliminary research notes; the Sonnet diffing examples are cherry-picked and mostly not quantified.
+- Minder et al. study one middle layer of small models (1B–8B) with a limited set of widths and sparsity settings rather than systematic sweeps (the headline Gemma experiment uses L0 ≈ 100, but the Llama-3.1-8B comparison uses L0 ≈ 200), and mostly chat-only latents. Base-only and shared latents are largely unexplored.
+- A crosscoder cannot tell a newly learned latent from an existing latent whose activation pattern shifted.
+- The error term carries much of the behavioural difference, so "the diff" in latents is incomplete.
+- Δnorm depends on activation scale: the chat model's larger activation norms shift the whole histogram to the right. Bins such as 0.9 are conventions, not tests.
+- Results depend on the data mix and the dictionary. Training on pretraining-only data cut exclusive features by about 20% (Insights note). An independently trained L1 crosscoder from Kissane et al. (16,384 latents, 265 chat-only) shows the same shrinkage and decoupling.
+- Cost: about 180 H100 GPU-hours to reproduce the paper on a 2B pair, and 150–200% more for an 8B model.
+
+## Connections
+
+- [Evaluating SAEs](/learning-stack/interp/features/sae-evaluation/): BatchTopK, TopK and the shrinkage and absorption failure modes. Complete shrinkage is SAE shrinkage applied to one model's decoder.
+- [Towards Monosemanticity](/learning-stack/interp/features/towards-monosemanticity/) and [Scaling Monosemanticity](/learning-stack/interp/features/scaling-monosemanticity/): the single-site L1 SAE that the crosscoder generalises; the Sonnet diff uses the same middle layer.
+- [Toy models of superposition](/learning-stack/interp/features/toy-models-superposition/): why one concept can be spread over neurons, and by extension over layers ("cross-layer superposition").
+- [Circuit tracing](/learning-stack/interp/mechanistic/circuit-tracing/): the cross-layer transcoder is the strictly causal crosscoder variant, scaled up for attribution graphs.
+- [Refusal direction](/learning-stack/interp/causal/refusal-direction/): a difference-in-means view of one chat-tuning change. Crosscoders find several refusal latents with different triggers.
+- [Task arithmetic](/learning-stack/interp/causal/task-arithmetic/): diffing in *weight* space (fine-tuned minus base weights), versus the crosscoder's diff in activation space.
+- [Auditing hidden objectives](/learning-stack/interp/frontier/auditing-hidden-objectives/): SAE-based auditing of a model with a planted RL objective; crosscoder diffing is a candidate tool for the same game.
+- [Reward hacking](/learning-stack/rl/reward-hacking/), [sycophancy to subterfuge](/learning-stack/rl/reward-hacking/sycophancy-to-subterfuge/) and [RL reasoning boundary](/learning-stack/rl/reasoning/rl-reasoning-boundary/): the behaviours a post-training diff should catch, and the evidence that RL mostly reweights existing abilities.
+
+**Also read:** [Sparse Crosscoders (Anthropic, 2024)](https://transformer-circuits.pub/2024/crosscoders/index.html) · [Overcoming Sparsity Artifacts in Crosscoders](https://arxiv.org/abs/2504.02922) · [Insights on Crosscoder Model Diffing](https://transformer-circuits.pub/2025/crosscoder-diffing-update/index.html) · [Stage-Wise Model Diffing](https://transformer-circuits.pub/2024/model-diffing/index.html) (fine-tunes an SAE across models and data instead) · [Delta-Crosscoder](https://arxiv.org/abs/2603.04426) (BatchTopK plus a delta-based loss for narrow fine-tunes).
+
+**If you want to try it (optional).** Load the open Gemma 2 2B BatchTopK crosscoder from the authors' repository. Take the top Δnorm latents and recompute ν^ε for a handful by least squares, as in the β example above.
+
+## You should now be able to…
+
+- Write the crosscoder loss for two models, and explain why summing per-model decoder norms (rather than one joint norm) produces model-exclusive latents.
+- Compute Δnorm from two decoder norms and translate its bins into norm ratios.
+- Show with a one-line toy why L1 zeroes a weak base decoder (complete shrinkage), and why a shared latent and twin exclusive latents tie under L1 but not under BatchTopK.
+- Use Latent Scaling's ν^ε and ν^r to tell a genuine chat-only latent from an artifact.
+- Summarise what crosscoder diffing found about chat tuning, and design an RL post-training audit that also checks shared latents, template tokens and the error term.

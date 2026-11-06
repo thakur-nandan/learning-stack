@@ -1,0 +1,262 @@
+---
+title: 'Evaluating and improving SAEs: SAEBench, Matryoshka SAEs and feature absorption'
+description: 'Why reconstruction error and L0 cannot tell you whether an SAE is useful; the eight SAEBench metrics and what they found; feature absorption as a sparsity-induced failure; and Matryoshka SAEs, whose nested reconstruction losses reduce it.'
+sidebar:
+  label: Evaluating & improving SAEs
+  order: 16
+paper:
+  kind: paper
+  authors: Adam Karvonen, Can Rager, Johnny Lin, Curt Tigges, Joseph Bloom, …, Samuel Marks, Neel Nanda
+  year: 2025
+  venue: ICML 2025
+  arxiv: '2503.09532'
+  links:
+    paper: https://arxiv.org/abs/2503.09532
+    code: https://github.com/adamkarvonen/SAEBench
+    site: https://www.neuronpedia.org/sae-bench
+  track: interp
+  tier: core
+  era: frontier
+  prereqs: [interp/features/towards-monosemanticity, interp/features/gemma-scope]
+  tags: [sparse-autoencoders, evaluation, benchmark, feature-absorption, matryoshka, topk, jumprelu]
+  minutes: 55
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+  also:
+    - track: interp-frontier
+      main: 7
+questions:
+  - type: derive
+    q: 'An SAE is spliced into a model''s residual stream. Clean cross-entropy is 2.40 nats, zero-ablating the residual stream gives 9.40, SAE A gives 2.52 and SAE B gives 2.46. Compute the fraction of loss recovered for both, then recompute A''s score if the same SAE sat on an MLP output whose zero-ablation loss is only 2.90. What does this say about comparing SAEs by this number, and how does Gao et al.''s GPT-4 result sharpen the point?'
+    covers:
+      - 'FLR = (H* − H0) / (H_orig − H0). A: (2.52 − 9.40)/(2.40 − 9.40) = 6.88/7.00 ≈ 0.983; B: 6.94/7.00 ≈ 0.991.'
+      - 'B halves the CE penalty (0.06 vs 0.12 nats) but the score moves by under one point, because the huge zero-ablation denominator compresses all decent SAEs toward 1.'
+      - 'MLP case: (2.52 − 2.90)/(2.40 − 2.90) = 0.38/0.50 = 0.76, so the same ΔCE gives a very different score; FLR is only comparable at a fixed site and baseline.'
+      - 'Gao et al.: their 16M-latent GPT-4 SAE scores 98.2% on this metric, yet the spliced model matches a model trained with about 10% of GPT-4''s pretraining compute; report ΔCE (or KL) directly, not just FLR.'
+  - type: derive
+    q: 'In the orthonormal δ-absorption toy from Chanin et al., the parent (starts with S) fires on 25% of inputs and its child (the token short) on 5%, always with the parent. Use encoder rows f_S − δ·f_short and f_short, and decoder columns f_S and f_short + δ·f_S, with 0 ≤ δ ≤ 1 and no decoder renormalization. Compare expected L1 and L0 at δ = 0, 0.5 and 1, compute parent recall, and derive the constrained optimum after adding a prefix reconstruction loss containing only the parent latent, with L1 weight λ > 0.'
+    covers:
+      - 'Parent-only and parent+child reconstructions are exact for the entire family: on f_S + f_short the S latent outputs 1 − δ and the child latent outputs 1, supplying its own direction plus δ of the parent.'
+      - 'Expected L1 is 0.30 − 0.05δ: 0.30, 0.275, 0.25. Expected L0 is 0.30 for δ < 1 and 0.25 at δ = 1; do not identify magnitude with count.'
+      - 'With the detector defined by z_S > 0, parent recall is 1 for δ < 1 and 0.20/0.25 = 0.80 at δ = 1, a hole exactly at the child token; precision is 1 throughout this noiseless toy.'
+      - 'The prefix must reconstruct f_S + f_short from (1 − δ)f_S alone (error δ² + 1), adding 0.05δ² plus δ-independent error. Minimising 0.05[λ(2 − δ) + δ²] on [0, 1] gives δ* = min(1, λ/2); the result concerns this restricted toy, not a guarantee for trained SAEs.'
+  - type: mechanism
+    q: 'Explain why nested-prefix reconstruction losses can discourage absorption and splitting relative to a flat BatchTopK SAE, without guaranteeing that every general concept is recovered. Relate the mechanism to the reported 70% versus 72% explained variance at L0 = 40 and the comparable downstream cross-entropy at larger L0. What evidence would show that reduced absorption, rather than a different reconstruction-error direction, explains a downstream benefit?'
+    covers:
+      - 'Loss = Σ over m in M of ‖x − (W_dec[:m] f[:m] + b)‖² (plus AuxK); early latents appear in every term, so they must reconstruct inputs on their own and are pushed toward general, frequently useful features.'
+      - 'A general latent that is switched off whenever a specific child fires leaves the small prefix with an unexplained parent direction, which the prefix loss penalises; the child latent, living only in larger prefixes, cannot take over the parent''s job for those terms.'
+      - 'Paper numbers at L0 = 40 on Gemma-2-2B: absorption 0.05 vs 0.49 for BatchTopK; about 1 latent per first letter vs 3.'
+      - 'Cost: forbidding the sparsity-optimal absorbed solution lowers variance explained (70% vs 72% at L0 = 40), but downstream CE is comparable, especially at larger L0. Comparable CE despite somewhat worse MSE shows that errors have different behavioral importance; it does not isolate absorption as the sole cause.'
+      - 'Training time rises about 50% with 5 nested prefixes.'
+  - type: ablation
+    q: 'SAEBench finds that spurious correlation removal (SCR) often worsens when flat SAEs grow from 16k to 65k latents at a fixed ablation budget. How does sweeping k from 5 to 500 test the budget explanation, what exceptions and large-k qualifications appear, and what additional experiment would separate feature splitting from insufficient intervention budget?'
+    covers:
+      - 'SCR: train a probe on a biased set (e.g. professor+male vs nurse+female), zero-ablate the top-k latents by attribution to the spurious signal, and score (A_abl − A_base)/(A_oracle − A_base) on balanced data.'
+      - 'Figure 7 sweeps k = 5, 10, 20, 50, 100, 500. Many methods retain inverse scaling, but ReLU and Matryoshka improve; Appendix H says cross-architecture patterns are stable at k = 5–50 and break down at 500.'
+      - 'Proposed cause: wider dictionaries split and absorb the spurious concept (gender) into many token- or context-specific latents, so no small set captures all of it.'
+      - 'This challenges a single-budget artifact but does not prove splitting is the cause; compare accuracy-versus-budget curves, including matched fractions or budgets needed for a fixed gain, and inspect concept coverage.'
+  - type: critique
+    q: 'SAEBench''s concept-level metrics (absorption, sparse probing, SCR, TPP) all depend on supervised probes for a handful of concepts such as first letters, professions, gender and product categories. Identify the strongest threat to using these scores to pick "the best SAE" in general, using the paper''s own Pythia and random-model findings, and propose an experiment to expose it.'
+    covers:
+      - 'Coverage: only concepts with ground-truth labels are tested, a tiny fraction of latents; first-letter spelling is a convenient but narrow hierarchy.'
+      - 'Model dependence: the hierarchical SCR advantage seen on Gemma-2-2B disappears on Pythia-160M, which the authors attribute to weaker concept representations, so the metric partly measures the base model.'
+      - 'Random-init Pythia-1B SAEs score higher on TPP than SAEs on the trained model; TPP measures within-model accuracy changes, and the authors warn that different probe baselines make cross-model comparisons misleading.'
+      - 'Experiment: build a held-out concept set (e.g. retrieval relevance, domain, language) on two model sizes and test whether SAEBench rankings predict which SAE wins on those unseen downstream tasks; report rank correlation with confidence intervals.'
+  - type: design
+    q: 'Your team wants to debias a passage-quality classifier built on a dense retriever''s embeddings that has learned to favour one web domain. You can (a) train a dense linear probe with a domain-adversarial or reweighting fix, or (b) train SAEs on the embeddings and zero-ablate domain latents, SCR-style. Choose, say which SAE architecture, width and L0 you would try, and which measurements would make you switch approaches.'
+    covers:
+      - 'Start from dense probing plus a direct supervised debiasing baseline. SAE ablation must justify its extra cost through useful discovery, more localized interventions, interpretability or better held-out trade-offs; it need not discover an entirely unlabelled signal to be useful.'
+      - 'If using SAEs: Matryoshka BatchTopK (or JumpReLU with Matryoshka training, as in Gemma Scope 2) at moderate L0 (about 50–150), because SCR and absorption favour hierarchy and width hurts flat SAEs on SCR.'
+      - 'Check fidelity in the retrieval metric (nDCG or MRR with reconstructed embeddings, plus the error term added back during ablation), not only MSE, and add a ranking-preserving loss if needed (the dense-retrieval SAE paper).'
+      - 'Measure SCR-style normalised gain, collateral damage on other classes (TPP-style), and out-of-domain accuracy; switch to the probe fix if a small latent set cannot remove the domain signal without hurting relevance.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Most SAE papers report one curve: reconstruction quality against sparsity (L0, the average number of active latents per token). **SAEBench** (Karvonen et al., ICML 2025) argues this curve is "necessary but not sufficient". It adds eight metrics that test whether latents detect concepts, can be read by an LLM judge, keep the model's loss, and separate independent concepts. Running them on 200+ SAEs across seven architectures shows that the reconstruction ranking does not predict the others. The clearest outlier is the **Matryoshka SAE** (Bussmann, Nabeshima, Karvonen & Nanda, 2025). It reconstructs slightly worse but wins most disentanglement metrics, because its nested losses suppress **feature absorption** (Chanin et al., 2024): sparsity rewards a general latent for going silent whenever a more specific latent fires.
+
+**Read this if** you will pick, train or criticise SAEs for any downstream use, including SAEs on retrievers. **Skip on a first read:** the absorption-score formula details, RAVEL's mask training, and the unlearning sweep.
+
+## Why reconstruction + L0 is not enough
+
+Plain words first: an SAE can reconstruct activations perfectly while being useless to read. Gao et al. give the limit case: an infinitely wide SAE with one active latent per input can tile the space densely and reconstruct everything, with no structure at all. Every SAE trained to optimise this frontier is pushed toward solutions that are sparse for the wrong reasons. The two named failure modes are **feature splitting** (one concept fragments into many narrow latents) and **feature absorption** (a general latent develops holes).
+
+The standard fidelity number is the **fraction of loss recovered** (FLR). $H_\text{orig}$ is the model's next-token cross-entropy (CE), $H^*$ the CE with the activation replaced by the SAE reconstruction $\hat x$, and $H_0$ the CE with the activation zero-ablated:
+
+$$
+\text{FLR} = \frac{H^* - H_0}{H_\text{orig} - H_0}.
+$$
+
+**Worked example (illustrative numbers).** Clean CE $H_\text{orig}=2.40$ nats, zero-ablated residual stream $H_0 = 9.40$.
+
+| SAE | $H^*$ | ΔCE $= H^*-H_\text{orig}$ | FLR |
+|---|---|---|---|
+| A | 2.52 | 0.12 | (2.52−9.40)/(2.40−9.40) = 6.88/7.00 ≈ **0.983** |
+| B | 2.46 | 0.06 | 6.94/7.00 ≈ **0.991** |
+| A on an MLP output with $H_0 = 2.90$ | 2.52 | 0.12 | 0.38/0.50 = **0.76** |
+
+B halves the damage but gains under one point, because zero-ablating the residual stream is so catastrophic that every decent SAE scores near 1. The same ΔCE on a site with a mild zero-ablation looks far worse. Gao et al. make this concrete: their 16M-latent GPT-4 SAE scores **98.2%** FLR, yet the spliced model's loss matches a model trained with only about **10%** of GPT-4's pretraining compute. Report ΔCE or KL divergence alongside FLR, and compare only at the same site.
+
+Even ΔCE does not tell you whether the latents are the concepts you need: the [GDM negative results](/learning-stack/interp/features/sae-negative-results/) found SAE probes losing to dense probes on a task where reconstruction looked fine.
+
+A latent is one sparse hidden coordinate; its activation is its magnitude on an input, and its decoder column is the direction that magnitude adds back. Width counts all available latents; L0 counts how many fire on an input. These are different axes.
+
+## Key idea: eight metrics in four families
+
+SAEBench groups metrics by the capability a practitioner needs. Most run from cached activations plus the SAE, so a 16k SAE takes on the order of one to two GPU-hours on an RTX 3090 (Appendix A). RAVEL (45 min) and absorption (26 min) are the slowest per SAE.
+
+| Family | Metric | Question it asks | How it is computed |
+|---|---|---|---|
+| Reconstruction | **Loss recovered** (+ L0) | Does splicing in $\hat x$ keep the model's behaviour? | FLR above on OpenWebText; KL and other diagnostics also reported |
+| Interpretability | **Autointerp** | Can an LLM predict where a latent fires from its own explanation? | gpt-4o-mini writes an explanation from top-activating and sampled contexts, then labels a shuffled test set of 2 max-activating, 2 importance-weighted and 10 random sequences; score = accuracy, over 1,000 non-dead latents |
+| Concept detection | **Sparse probing** | Is a labelled concept captured by a few latents? | Pick the top-k latents by mean-activation difference (positive vs negative), train logistic regression on them, $k \in \{1, 2, 5\}$; 35 binary tasks from 5 datasets (professions, sentiment, language, code, news) |
+| Concept detection | **Feature absorption** | Does the main "starts with letter X" latent fire on *all* X-tokens? | Compare SAE latents against a logistic-regression probe for each first letter (details below) |
+| Disentanglement | **Spurious correlation removal (SCR)** | Can ablating a few latents remove a spurious signal from a classifier? | Probe trained on a fully biased set (e.g. professor+male / nurse+female); zero-ablate top-k gender latents; score $S = \frac{A_\text{abl}-A_\text{base}}{A_\text{oracle}-A_\text{base}}$ on balanced data |
+| Disentanglement | **Targeted probe perturbation (TPP)** | Does ablating class *i*'s latents hurt only class *i*'s probe? | $A_j$ is class $j$'s original probe accuracy, $A_{i,j}$ its accuracy after ablating class $i$'s selected latents. Higher-is-better (as implemented): $S_\text{TPP}=\text{mean}_{i=j}(A_j-A_{i,j})-\text{mean}_{i\ne j}(A_j-A_{i,j})$, the intended accuracy drop minus the mean collateral drop. Appendix D prints the opposite sign |
+| Disentanglement | **RAVEL** | Can you change one attribute of an entity (Paris → in Japan) without changing another (language stays French)? | Train a binary mask that transplants latents from one entity to another; average a Cause score and an Isolation score |
+| Disentanglement | **Unlearning** | Can clamping latents remove hazardous knowledge? | Select latents frequent on WMDP-bio text and rare on WikiText, clamp them negative when active; score from the lowest WMDP-bio accuracy reached while MMLU-subset accuracy stays above 0.99 (both on questions the base model answers correctly) |
+
+There are three different evaluation paths: reconstruction replacement tests fidelity; SCR/TPP add back the original SAE error so only selected latents change; RAVEL omits that error term in the paper. Do not silently use one intervention protocol for all metrics.
+
+*SCR example:* biased probe 0.60 on balanced data, after ablating 20 gender latents 0.78, oracle profession probe 0.90: $S = 0.18/0.30 = 0.6$, i.e. 60% of the possible debiasing. SCR and TPP use **zero-ablation** of a set of k latents (k from 5 to 500, headline k = 20). This is a stricter test than steering: zeroing only removes a concept if you found *all* the latents carrying it. During these interventions the SAE error term $x-\hat x$ is added back, so only the targeted latents change.
+
+**The absorption score, at implementation level.** For each letter: (1) train a ground-truth logistic probe $p$ on residual activations of single-word tokens; (2) find the "main" latents with k-sparse probing, adding latent $n{+}1$ as a *feature split* if it raises F1 by more than $\tau_{fs}=0.03$; (3) on test tokens the probe gets right, flag absorption when the main latents' projection on $p$ falls short of the model's, $\sum_{i\in S_\text{main}} a_i d_i\cdot p < a_\text{model}\cdot p$, and other latents make up the difference. Appendix D/Table 8 uses positive projected contributions from non-main latents, $\tau_{pa}=0$, $\tau_{ps}=-1$ and $A_\text{max}$ equal to the dictionary width. These permissive defaults matter when reproducing the metric. The per-token score is the share of the feature carried by the absorbing latents:
+
+$$
+\text{absorption} = \frac{\sum_{i\in S_\text{abs}} a_i d_i\cdot p}{\sum_{i\in S_\text{abs}} a_i d_i\cdot p + \sum_{i\in S_\text{main}} a_i d_i\cdot p},
+$$
+
+with $a_i$ the latent's activation and $d_i$ its unit decoder direction. The reported score averages over test inputs correctly classified by the first-letter probe, assigning zero to inputs that do not meet the absorption criteria. It is not an average over absorbed cases alone, and it measures representation alignment rather than the original causal first-letter intervention. This version counts *partial* absorption, where the main latent still fires weakly or several latents share the job. Chanin et al.'s original metric required a single dominant absorber with a causal ablation effect, so it only worked up to about layer 17 of Gemma-2-2B. SAEBench plots $1-$absorption so that higher is better.
+
+## Feature splitting vs absorption: a three-feature toy
+
+**Splitting** is benign-ish: in a 16k Gemma Scope SAE, "starts with L" appears as two latents, lowercase *l* and uppercase *L*. A 2-sparse probe recovers the concept. **Absorption** is the dangerous case. Chanin et al. find a layer-3 Gemma Scope latent (6510) that acts as a "starts with S" detector with F1 0.81, but stays silent on the token *short*. There a token-level "short" latent (1085) fires instead. Its decoder has cosine 0.12 with the S-probe, versus 0.52 for the main latent. It fires about 5× as strongly, so it carries a similar amount of the S direction. Ablating it sharply reduces the correct-first-letter logit margin for the token *short*. Removing its S-probe component eliminates this strong ablation effect, supporting a causal role for that component in the first-letter task.
+
+**Why sparsity causes this.** Take three orthonormal features: $f_S$ ("starts with S", fires on 25% of inputs), $f_\text{short}$ (fires on 5%, *only* together with $f_S$) and an unrelated $f_C$ (5%, independent). These are the firing rates of Chanin et al.'s toy. Their proof uses a one-parameter family, with $\delta=0$ for no absorption and $\delta=1$ for full absorption:
+
+$$
+W_{e,S}=f_S-\delta f_\text{short},\quad W_{e,\text{short}}=f_\text{short},\qquad W_{d,S}=f_S,\quad W_{d,\text{short}}=f_\text{short}+\delta f_S .
+$$
+
+| S/short component (marginal probability) | Latents $(z_S, z_\text{short})$ at δ = 0 | at δ = 1 | Reconstruction |
+|---|---|---|---|
+| none (0.75) | (0, 0) | (0, 0) | exact |
+| $f_S$ (0.20) | (1, 0) | (1, 0) | exact |
+| $f_S+f_\text{short}$ (0.05) | (1, 1) | (0, 1) | exact: $(1-\delta)f_S + f_\text{short}+\delta f_S$ |
+
+An independent $f_C$ component occurs with probability 0.05 in any of these cases and is reconstructed separately by $z_C$.
+
+The expected L1 magnitude of the S/short latents is $0.05(2-\delta)+0.20$: **0.30** at δ = 0, 0.275 at δ = 0.5 and **0.25** at δ = 1. Their expected active count L0 is instead 0.30 for $0\le\delta<1$ and 0.25 at $\delta=1$. L1 and L0 agree at the two endpoints, where the active magnitudes are one, but not during partial absorption (at δ = 0.5 the two active magnitudes are 0.5 and 1). Full absorption is 1/6 cheaper with *zero* reconstruction cost, so any sparsity pressure drives δ → 1. The cost lands on interpretability: the S latent's recall as an S-detector drops from 1.0 to 0.20/0.25 = **0.80**, with the hole exactly at *short*, while its precision stays perfect. The independent $f_C$ is untouched. TopK and BatchTopK absorb too (Chanin et al., Appendix A.3): no L1 term is needed, because absorption frees active-latent budget that buys reconstruction elsewhere.
+
+## Matryoshka SAEs: nested dictionaries
+
+Intuition: force the first few latents to be a complete, small SAE on their own, the next block to extend it, and so on. A general latent cannot then afford to go silent, because the small dictionary has no specialist to cover for it. With nested sizes $m_1<\dots<m_n=m$:
+
+$$
+\mathcal L(x)=\sum_{m_i\in\mathcal M}\big\lVert x-\big(W_\text{dec}[:,\,0{:}m_i]\,f(x)_{0:m_i}+b_\text{dec}\big)\big\rVert_2^2+\alpha\,\mathcal L_\text{aux}.
+$$
+
+There is one encoder and one decoder. Each term reuses the same latents $f(x)$ but truncates to the first $m_i$; $\mathcal L_\text{aux}$ is Gao et al.'s AuxK dead-latent loss. On Gemma-2-2B the authors use 65,536 latents with fixed prefixes $\{2048, 6144, 14336, 30720, 65536\}$ and a BatchTopK activation. A toy variant samples prefix lengths per batch instead.
+
+We hold the toy encoder/decoder family and prefix assignment fixed and optimize only δ. Decoder normalization, reoptimization of all weights and the actual BatchTopK constraint would change this quantitative optimum; the calculation illustrates the extra reconstruction pressure, not a universal absorption-rate formula.
+
+**Back to the toy (our extension of Chanin et al.'s calculation).** Put $z_S$ alone in the first prefix. On $f_S+f_\text{short}$ that prefix reconstructs $(1-\delta)f_S$, so its error is $\lVert\delta f_S+f_\text{short}\rVert^2=\delta^2+1$, adding $0.05\,\delta^2$ to the expected loss. With an L1 weight λ the δ-dependent loss becomes $0.05\,[\lambda(2-\delta)+\delta^2]$. For this restricted, unnormalized-decoder toy family with $\lambda>0$ and $0\le\delta\le1$, the optimum is $\delta^*=\min(1,\lambda/2)$. Thus it is $\lambda/2$ when $0<\lambda<2$, but full absorption remains optimal when $\lambda\ge2$. Absorption all but disappears for small λ. The argument assumes the general latent landed in an early prefix. Matryoshka does not guarantee this, but the loss pushes that way: early latents enter every term. Consistent with this, Gemma Scope 2 reports that early latents fire more often.
+
+The trade-off is a slightly worse plain reconstruction (the sparsity-optimal absorbed solution is now penalised) and about 50% more training time with 5 prefixes. Gao et al.'s **Multi-TopK** is a cousin: it sums losses over *activation counts* ($\mathcal L(k)+\mathcal L(4k)/8$), not dictionary prefixes. Its purpose is to keep a TopK SAE usable at test-time k′ > k, not to stop absorption.
+
+### Activation functions in one table
+
+$z=W_ex+b_e$ is the preactivation; $H(u)$ is 1 for positive $u$ and 0 otherwise. A straight-through estimator (STE) supplies a surrogate gradient through a hard threshold.
+
+| | ReLU + L1 | TopK (Gao et al. 2024) | BatchTopK | JumpReLU |
+|---|---|---|---|---|
+| Activation | $\text{ReLU}(W_e x+b_e)$ | keep the k largest per token | keep the B·K largest in a batch of B; at inference a global threshold θ calibrated on training data | $z\odot H(z-\theta)$, learned θ per latent |
+| Sparsity knob | λ (indirect) | k (exact) | K (batch average) | L0 penalty weight (via straight-through estimator) |
+| L0 per token | varies | fixed = k | varies | varies |
+| Shrinkage | yes; λ/2 shrinkage holds for an orthonormal decoder with objective ‖x − Dz‖² + λ‖z‖₁, not generally for a correlated learned dictionary | no | no | no |
+| Gotchas | worst loss recovered and 5 of 8 SAEBench metrics; but best 1-sparse probing at 65k with L0 > 200 | gives a progressive code only up to the trained k (Multi-TopK fixes) | train/inference mismatch must be calibrated | needs STE; used by Gemma Scope and Gemma Scope 2 |
+| SAEBench sparsity-fidelity rank, L0 < 100 | last | 2nd | 1st | 3rd (then Gated, Matryoshka, P-anneal) |
+
+Matryoshka is a training *objective*, orthogonal to this table: SAEBench pairs it with BatchTopK, and Gemma Scope 2 with JumpReLU.
+
+<KeyPoints>
+- **Necessary, not sufficient.** The sparsity-fidelity curve ranks architectures differently from every other metric family; FLR is inflated by the zero-ablation baseline.
+- **Eight metrics, four capabilities.** Reconstruction, LLM-judged interpretability, concept detection (sparse probing, absorption), disentanglement (SCR, TPP, RAVEL, unlearning). No single combined score, by design.
+- **Absorption is a sparsity optimum.** For hierarchical features (child ⇒ parent) the SAE saves one active latent by folding the parent into the child, at zero reconstruction cost. Wider and sparser SAEs absorb more.
+- **Matryoshka mitigates the incentive.** Nested prefix losses penalize some absorbed solutions and substantially reduce measured absorption (0.05 vs 0.49 for BatchTopK at L0 = 40, for 70% vs 72% variance explained); they do not prove complete feature recovery.
+- **Width cuts both ways.** Wider dictionaries generally improve loss recovered and autointerp, but often worsen absorption, SCR and TPP. Matryoshka is comparatively robust and usually improves on SCR; ReLU also improves on SCR in Figure 7, although its absolute scores are low. Matryoshka's absorption score still shows minor degradation with width.
+- **Pick L0 by task.** Moderate L0 of 50–150 is a reasonable compromise; TPP and RAVEL prefer L0 > 400.
+</KeyPoints>
+
+## What the numbers say
+
+**SAEBench setup.** Seven architectures (ReLU, TopK, BatchTopK, Gated, JumpReLU, P-anneal, Matryoshka-BatchTopK) were trained identically with the same data order on 500M Pile tokens. They cover widths 4k/16k/65k and target $L_0 \in \{20, 40, 80, 160, 320, 640\}$, on Gemma-2-2B layer 12 and Pythia-160M layer 8. Gemma Scope SAEs from 16k to 1M latents are evaluated too (Appendix I).
+
+| Finding (65k, Gemma-2-2B unless noted) | Evidence |
+|---|---|
+| Matryoshka best on concept detection and disentanglement in L0 40–200 | best on absorption, RAVEL, sparse probing, SCR and TPP (5 of 8), while behind TopK/BatchTopK on sparsity-fidelity; not superior above L0 200 |
+| Proxy ranking ≠ downstream ranking | P-anneal beats Gated on absorption but loses on loss recovered |
+| Inverse scaling with width | absorption, SCR (fixed k) and TPP often worsen 4k → 65k for most flat SAEs, also across Gemma Scope widths up to 1M; SCR inverse scaling persists when sweeping k, but ReLU and Matryoshka improve on SCR (Figure 7), Matryoshka's absorption degrades only slightly, and architecture patterns are stable for k = 5–50 but break down at k = 500 |
+| Sparse probing is weak at separating SAEs | narrow score range; but every SAE beats a 1-sparse probe on raw residual channels (0.65) |
+| Model scale changes the verdict | Matryoshka's SCR advantage on Gemma-2-2B vanishes on Pythia-160M |
+| Training budget | most metrics reach most of their final value by 50M of 500M tokens |
+| Margins | hierarchical SAEs lead by 30–40% on SCR and absorption |
+
+**Matryoshka paper (Gemma-2-2B, L0 = 40).**
+- Absorption: **0.05** vs **0.49** (BatchTopK).
+- Latents needed per first letter: about **1** vs **3**.
+- Variance explained: **70%** vs **72%**. Downstream CE is comparable, especially at larger L0.
+- Meta-SAE variance explained on decoder directions, a proxy for shared structure between latents, at the largest size: **42%** vs **55%**.
+- In the toy, the vanilla SAE's parent latent goes silent when a child fires; the Matryoshka parent stays on.
+
+**Gemma Scope 2** (Google DeepMind, December 2025) is the evidence that this changed practice. It releases JumpReLU SAEs and transcoders for every layer of Gemma 3 from 270M to 27B. The blog says it uses "the Matryoshka training technique, which helps SAEs detect more useful concepts and resolves certain flaws discovered in Gemma Scope". Its technical report still notes there is "no consensus" on a reliable SAE quality metric, and lists whether Matryoshka resolves feature splitting as an open question.
+
+## SAE or linear probe?
+
+| Your task | Use | Why |
+|---|---|---|
+| Detect a concept you can label (harmful intent, relevance, language) | **Dense linear probe** | A strong, cheap supervised baseline. It wins on harmful-intent detection in the cited [GDM study](/learning-stack/interp/features/sae-negative-results/), including that study's OOD tests; this is not evidence that it wins for every labelled relevance or language task |
+| Find what a classifier or ranker relies on that you did *not* label | **SAE** (Matryoshka, moderate L0) | Unsupervised discovery; SCR-style ablation of a few latents; GDM's one positive SAE result was finding spurious correlations |
+| Monitor with a *single* latent as a detector | SAE only after checking absorption / k = 1 probing | A latent with 95% recall can have systematic holes (the *short* case) |
+| Remove knowledge or a concept with few side effects | Compare SAE clamping (unlearning, TPP) with probe-direction ablation | SAE wins only when the concept is isolated in a few latents; check collateral damage |
+| Build a circuit or attribution graph | SAE / transcoder with low ΔCE | Faithfulness of the replacement model matters more than probe accuracy |
+
+## The IR lens: evaluating a dictionary like a vocabulary
+
+An SAE is a learned sparse vocabulary over activations, and most SAEBench metrics have a familiar IR counterpart.
+- **Loss recovered** is like judging an index compression (product quantisation, Matryoshka truncation) by end-task nDCG rather than by reconstruction MSE. The [dense-retrieval SAE](/learning-stack/interp/ir/dense-retrieval-saes/) paper had MSE 0.0001 yet needed a ranking KL loss to keep MRR.
+- **Absorption** is a posting list with holes. Imagine an index that stores the phrase token "new_york" but never posts "york" for those documents: a query for the general term silently misses them. The general term's recall drops while its precision looks perfect.
+- **Splitting** is vocabulary granularity: unstemmed "run", "runs" and "running" as separate terms. Matryoshka is like indexing both the stem and the surface forms, with a training incentive for the general concept to remain in the small core vocabulary—not a guarantee that a particular concept will occupy an early latent. The trick is the same nested-prefix loss as [Matryoshka embeddings](/learning-stack/ir/embeddings/matryoshka/), but applied to dictionary entries rather than embedding dimensions.
+- **Sparse probing and TPP** are term-level retrieval tests. Can one term retrieve a class? Does deleting class *i*'s terms hurt only class *i*?
+- **No single score.** SAEBench refuses to average its metrics, for the same reason BEIR- and MTEB-style averages hide task-specific trade-offs.
+
+## Caveats
+
+- Supervised metrics cover only concepts with labels (first letters, professions, gender, product categories, cities): a tiny fraction of latents.
+- Scores depend on the base model. SCR results differ between Pythia-160M and Gemma-2-2B. SAEs on a *randomly initialised* Pythia-1B score higher on TPP, because TPP is relative to that model's weak probes. Compare SAEs only on the same model and layer.
+- Unlearning is nearly uninformative on Gemma-2-2B: only WMDP-bio was usable. In the Gemma Scope width-series evaluation, SAEs at the latest tested layers (19 in Gemma-2-2B and 31 in Gemma-2-9B) score near zero on unlearning.
+- Autointerp barely separates architectures in prior work, and an LLM judge is not a human analyst.
+- Width scaling used a fixed token budget, so wider SAEs got more FLOPs but no more data.
+- The Matryoshka gains are on one layer of one 2B model with BatchTopK. The prefix sizes are hand-chosen, and the toy-model argument assumes the general latent lands early.
+- Many metrics correlate with L0. Compare methods across matched L0 sweeps (the paper recommends L0 ∈ [20, 200]), not at single points.
+
+## Connections
+
+- [Towards Monosemanticity](/learning-stack/interp/features/towards-monosemanticity/): the L1 objective, feature splitting and TopK/AuxK that this page evaluates; its 79% loss-recovered figure is the FLR above.
+- [Gemma Scope](/learning-stack/interp/features/gemma-scope/): the JumpReLU SAEs that Chanin et al. and SAEBench's width study measure; Gemma Scope 2 adds Matryoshka training.
+- [Negative results for SAEs](/learning-stack/interp/features/sae-negative-results/): the downstream test SAEBench generalises; read both before choosing SAE over probe.
+- [Toy models of superposition](/learning-stack/interp/features/toy-models-superposition/): why features are superposed; absorption adds that *hierarchical* co-occurrence breaks recovery even when features are linear and sparse.
+- [Probing classifiers](/learning-stack/interp/classical/probing-classifiers/): the ground-truth probes behind absorption, SCR and TPP, with the same decodable-vs-used caveat.
+- [Circuit tracing](/learning-stack/interp/mechanistic/circuit-tracing/): transcoders whose faithfulness depends on low ΔCE, not FLR.
+- [SAEs for dense retrieval](/learning-stack/interp/ir/dense-retrieval-saes/) and [SPLADE-v3](/learning-stack/ir/late-sparse/splade-v3/): sparse vocabularies over embeddings, built after the fact vs by design; both need retrieval-aware evaluation.
+
+**Also read:** [Matryoshka SAEs](https://arxiv.org/abs/2503.17547) · [A is for Absorption](https://arxiv.org/abs/2409.14507) · [Scaling and evaluating SAEs (TopK)](https://arxiv.org/abs/2406.04093) · [Gemma Scope 2 blog](https://deepmind.google/blog/gemma-scope-2-helping-the-ai-safety-community-deepen-understanding-of-complex-language-model-behavior/).
+
+**If you want to try it (optional).** Run SAEBench's core and absorption evals on two Gemma Scope widths for one layer and check that absorption worsens with width.
+
+## You should now be able to…
+
+- Compute FLR and ΔCE from three CE numbers, and explain why 98% recovered can still be a poor SAE.
+- Say what each of the eight SAEBench metrics measures and which one matches a given downstream use.
+- Show with the three-feature toy why sparsity produces absorption without hurting reconstruction.
+- Explain how Matryoshka's nested prefix loss removes the incentive, and what it costs.
+- Choose between ReLU, TopK, BatchTopK and JumpReLU, and between an SAE and a linear probe, for a concrete task.

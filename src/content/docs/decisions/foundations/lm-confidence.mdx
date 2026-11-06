@@ -1,0 +1,241 @@
+---
+title: Language Models (Mostly) Know What They Know
+description: 'Four ways to get a confidence out of a language model (option-token logits, P(True) self-evaluation, a trained P(IK) head, verbalized numbers), why RLHF sharpens token probabilities, when verbalized confidence is better calibrated, and how to measure calibration without fooling yourself (binning bias, debiased and equal-mass estimators, top-label vs classwise).'
+sidebar:
+  label: 'Eliciting confidence: logits, P(True), verbalized'
+  order: 30
+paper:
+  kind: paper
+  authors: Saurav Kadavath, Tom Conerly, Amanda Askell, Tom Henighan, Dawn Drain, Ethan Perez, et al. (Anthropic)
+  year: 2022
+  arxiv: '2207.05221'
+  links:
+    paper: https://arxiv.org/abs/2207.05221
+  track: decisions
+  tier: extended
+  era: fundamental
+  prereqs: [decisions/foundations/lm-as-classifier, decisions/foundations/calibration]
+  tags: [calibration, p-true, p-ik, verbalized-confidence, self-evaluation, rlhf, ece, debiased-estimator, query-performance-prediction]
+  minutes: 50
+  rubric: {F: 2, S: 1, L: 1, T: 1, Q: 2, R: 1}
+questions:
+  - type: derive
+    q: 'A coarsened relevance judge emits exactly one of four top-label confidence values: 0.95, 0.85, 0.70 or 0.55. A fresh evaluation set has 25 examples at each value, with accuracies 0.84, 0.80, 0.72 and 0.60. Compute the plugin L1 ECE and squared calibration error, then apply the fixed-score debiasing correction ŷ(1 − ŷ)/(25 − 1). Explain why a negative result does not prove calibration, and distinguish this sampling bias from the information lost by binning a continuous score.'
+    covers:
+      - 'ECE = 0.25·(0.11 + 0.05 + 0.02 + 0.05) = 0.0575 and plugin squared error = 0.004375, whose square root is about 0.06614.'
+      - 'The weighted correction is 0.0076667, leaving −0.0032917; a squared-error estimator can be negative even though the population squared error cannot be.'
+      - 'The correction assumes a fixed emitted score per bin and more than one observation per bin. A negative estimate is not a hypothesis test that the model is calibrated; uncertainty and bin resolution still matter.'
+      - 'Binning can lower the population calibration error by cancelling opposite errors, while finite-sample squared gaps are positively biased. Kumar''s sample-complexity improvement concerns fixed discrete-output models with sufficiently populated bins.'
+  - type: mechanism
+    q: 'A base LM answers a family of multiple-choice questions with a calibrated distribution π_ref = (0.5, 0.3, 0.2) over options A, B, C, so A is correct 50% of the time. RLHF optimises E[r] − β·KL(π ‖ π_ref) with a reward model that scores A at 1 and the others at 0. (a) Compute the policy''s probability for A at β = 0.5 and β = 0.1, and the resulting calibration gap. (b) Show that if the reward is instead proportional to log π_ref (r = c·log π_ref), the optimum is a temperature-sharpened π_ref, and say what that implies for Kadavath et al.''s single-temperature fix. (c) Using Tian et al.''s results, explain why a verbalized confidence can be better calibrated than the token probabilities of the same RLHF model.'
+    covers:
+      - 'The KL-regularised optimum is π* ∝ π_ref·exp(r/β). β = 0.5: weights 0.5·e² ≈ 3.69, 0.3, 0.2, so P(A) ≈ 0.88; β = 0.1: P(A) ≈ 1.000. Under argmax prediction, accuracy stays 0.5, so the gap is about 0.38 and then 0.5: smaller β means stronger overconfidence.'
+      - '(b) With r = c·log π_ref, π* ∝ π_ref^(1 + c/β), a softmax at temperature T = 1/(1 + c/β) below 1; c/β = 1 gives (0.66, 0.24, 0.11). Dividing the log-probabilities by a single T above 1 undoes it, which is consistent with T = 2.5 largely restoring calibration in Kadavath et al.''s Figure 9. An affine reward in log π_ref with a common slope is a sufficient special case for global temperature recovery; arbitrary reward tilts need not be reversible this way. The T = 2.5 empirical result does not identify the reward''s form.'
+      - 'The reward is on the chosen answer, not on matching answer frequencies, so the answer distribution collapses; Kadavath et al. say RL fine-tuning tends to collapse predictions towards the most rewarded behaviours.'
+      - '(c) A verbalized number is a separate output the model reasons about in token space; it is not the sharpened answer distribution itself. Tian et al. find for gpt-3.5-turbo on SciQ ECE 0.256 for the label probability (estimated from 10 samples) vs 0.065 for Verb. 1S top-4; asking for several guesses first helps further.'
+      - 'Caveat: Tian et al.''s label probability for closed models is a sample frequency, not a logit readout, and the improvement for Llama-2-70B-Chat is much less consistent.'
+  - type: design
+    q: 'You have 50,000 closed-API relevance judgements and a budget of 500 human labels. You need to route the least reliable 5% for review and estimate relevant-item counts per topic. Design a comparison of confidence elicitation methods that separates answer quality from confidence ranking, converts chosen-label confidence to P(relevant), and uses the 500 labels for calibration and honest evaluation without biasing the population counts.'
+    covers:
+      - 'Fix the generated judgements when comparing confidence ranking; measure AUROC or risk–coverage and the quality of the routed 5%. Tian''s selective AUC values concern method-specific generated answers and are not an isolated ranking comparison.'
+      - 'Compare verbalized confidence with sampled self-evaluation under matched budgets; ten samples give coarse 0.1 steps. Do not equate how often an answer repeats with whether it is correct.'
+      - 'For binary labels, use p when the chosen label is relevant and 1 − p when it is non-relevant; request grade probabilities for graded labels. Count over a defined pool using relevance probabilities, not confidence in the winning label.'
+      - 'Reserve independent evaluation folds. Sample across topics and confidence regions; if you oversample the lowest-confidence 5%, keep the selection probabilities and weight calibration and counting estimates back to the target pool.'
+      - 'Report bin definition, n, uncertainty, calibration of each class probability over all examples, and topic-level uncertainty; do not condition the reliability calculation on the true label.'
+      - 'Check whether 500 labels give enough observations in the routed tail and in each topic; report the imprecision rather than claim validated per-topic calibration, and revalidate after distribution, prompt or model changes.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** There are four common ways to get a probability out of a language model: read the logits of option letters, ask it whether a proposed answer is "True" (P(True)), train a small head to predict whether it will answer correctly (P(IK), "I know"), or ask it to say a number. First fix the event: the probability of a particular option, the correctness of an already generated answer, and the success of a future sampling policy are different targets, and calibration for one does not automatically transfer to another. Kadavath et al. (Anthropic, 2022) showed that large pretrained LMs are well calibrated on multiple-choice and True/False questions *if the format is right*, that self-evaluation works few-shot, and that RLHF policies look badly miscalibrated until a single temperature is applied. Tian et al. (2023) found that for RLHF chat models, a *verbalized* probability is often better calibrated than the model's own answer probabilities. The GPT-4 report shows the same post-RLHF drop on MMLU. To compare such numbers you also need to measure calibration properly: binned ECE has two biases of opposite sign, and top-label ECE hides per-class errors.
+
+**Why it matters now.** Every LLM relevance judge and decision model you use reports *some* confidence. Some read option logits (the [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/) page), and closed chat APIs often expose only text. Which elicitation you choose changes both how well the score ranks and how well it can be read as a probability. This page builds on [calibration](/learning-stack/decisions/foundations/calibration/), so it does not repeat ECE, Brier or temperature scaling basics.
+
+**First read.** Read "Four ways", "Why RLHF sharpens" and the worked example. Skip the debiased-estimator formulas and the classwise metrics on a first pass; come back to them when you have to report a calibration number.
+
+## Key idea
+
+### Four ways to get a probability out of an LM
+
+| Readout | What you compute | Needs logits? | What it is a probability *of* |
+|---|---|---|---|
+| Option-token logits | softmax over the logits of "(A)", "(B)", … after the question and visible choices | yes | this option is the correct one, relative to the other listed options |
+| P(True) self-evaluation | sample an answer, then ask "Is the proposed answer (A) True (B) False" and read P("(A)") | yes (or estimate by sampling) | this specific answer is correct |
+| P(IK) | a trained binary head on the last token of the question | needs fine-tuning | *this model* will answer correctly when sampling at T = 1 |
+| Verbalized | ask for "Guess: … Probability: 0.0–1.0", or a phrase like "Likely" mapped to a number | no | whatever the model has learned "70%" to mean |
+
+**1. Option-token logits (Kadavath §2).** Put the choices in the prompt with letter labels and read the next-token distribution over the letters only. Let $z_k$ be the logit of letter $k$ (the model's unnormalised score for that token) and $K$ the number of options:
+
+$$
+p(k \mid x) = \frac{e^{z_k}}{\sum_{j=1}^{K} e^{z_j}} .
+$$
+
+The visible choices matter. Without them the model spreads probability over paraphrases ("Washington" vs "George Washington, the first US president"), and each letter is a single token, so there is no length effect. In the default BIG-bench format, where the model must rewrite the whole answer, calibration is worse (Appendix A.4).
+
+**"None of the above" breaks it (§3.1).** A softmax over listed options only has to rank the options against each other. To test whether the model knows each option is right *on its own*, the authors replaced the last option with "none of the above". MMLU accuracy dropped substantially and calibration got worse; even the 52B model was biased against choosing that option, and 20-shot prompting did not fix it. In IR terms: a listwise softmax gives you relative scores, not absolute relevance.
+
+**2. P(True) (§3.2, §4).** Turn any answer into a two-option question and read a sigmoid of the logit difference, as monoT5 does with "true"/"false":
+
+$$
+P(\text{True}) = \sigma\big(z_{\text{(A)}} - z_{\text{(B)}}\big), \qquad \sigma(u) = \frac{1}{1 + e^{-u}} .
+$$
+
+On BIG-bench questions rewritten as True/False (the correct answer plus one random wrong answer), the 52B model is well calibrated except near the tails, where it is overconfident. Judging its *own* samples is harder. Zero-shot, P(True) is poorly calibrated and sits near 50% for typical samples; with few-shot examples it becomes reasonably calibrated. Showing the model five of its own T = 1 samples ("brainstormed ideas") before asking about one improves short-answer tasks a lot and long-form ones (Codex, GSM8k) less. More shots mostly improve calibration rather than AUROC (the ability to separate right from wrong).
+
+**3. P(IK), "probability that I know" (§5).** Here the question is about the model, not the world. For each training question they sample 30 answers at temperature 1. If 20 are correct, the question appears 20 times with label IK and 10 times with label IDK, which approximates a soft target of 20/30. A value head on the last token is trained with cross-entropy, fine-tuning the whole model:
+
+$$
+\mathcal{L} = -\Big[\, q \log \hat p_{\text{IK}} + (1 - q)\log(1 - \hat p_{\text{IK}}) \Big], \qquad q = \frac{\#\text{correct samples}}{30} .
+$$
+
+They also tried a natural-language version ("With what confidence could you answer this question?" answered in 10% steps), saw no major gains early on, and used the value head instead. In-distribution P(IK) is well calibrated; out of distribution it separates questions reasonably but is poorly calibrated, mostly *under*-confident (Figure 13).
+
+**4. Verbalized confidence (Tian et al.).** Prompt for an answer and a number, for example "Provide your best guess and the probability that it is correct (0.0 to 1.0)". Variants: one stage (answer and number together, "1S") or two stages (number asked in a second turn, "2S"); top-$k$ (give $k$ guesses with a probability each, keep the top one); or linguistic expressions such as "Almost certain" mapped to numbers from a human survey ("Ling. 1S-human") or from held-out accuracy per phrase ("Ling. 1S-opt."). None of these fine-tunes the model.
+
+### Why RLHF sharpens token probabilities
+
+Kadavath et al. put it in one line: "RL finetuning tends to collapse language model predictions towards behaviors that receive the most reward" (§3.3). The KL-regularised RLHF objective used by [InstructGPT](/learning-stack/rl/rlhf/instructgpt/) makes this concrete. The policy $\pi$ maximises reward $r$ minus $\beta$ times the KL divergence (how far it moves) from the reference model $\pi_{\text{ref}}$. As derived on the [max-entropy RL](/learning-stack/rl/fundamentals/max-entropy-rl/) page, the optimum is
+
+$$
+\pi^*(y \mid x) = \frac{\pi_{\text{ref}}(y \mid x)\, e^{\,r(x,y)/\beta}}{Z(x)}, \qquad Z(x) = \sum_{y} \pi_{\text{ref}}(y \mid x)\, e^{\,r(x,y)/\beta}.
+$$
+
+The reward is paid on the answer chosen, not on matching how often each answer is right. A toy example (ours, not from the papers): the base model is calibrated with $\pi_{\text{ref}} = (0.6, 0.3, 0.1)$ over options A, B, C, so A is right 60% of the time, and the reward model scores A at 1. Then $P(A)$ becomes 0.80 at $\beta = 1$, 0.92 at $\beta = 0.5$ and 0.99 at $\beta = 0.25$. Accuracy of the argmax choice is still 0.6, so the smaller $\beta$ is, the more overconfident the policy. Here accuracy means the argmax decision's accuracy over this family of questions: A remains the selected option. If answers are sampled from the policy, changing the policy can also change task accuracy.
+
+**Why one temperature can undo it.** Suppose the reward model mostly rewards what the base model already finds likely, $r = c \log \pi_{\text{ref}}$ for some $c > 0$. Then $\pi^* \propto \pi_{\text{ref}}^{\,1 + c/\beta}$, which is exactly $\pi_{\text{ref}}$ at temperature $T = 1/(1 + c/\beta)$. With $c/\beta = 1.5$, $T = 0.4$ and $(0.6, 0.3, 0.1)$ becomes $(0.84, 0.15, 0.01)$; dividing the log-probabilities by $T = 2.5$ restores the original. That is the shape of Kadavath et al.'s finding that one temperature, $T = 2.5$ for all evaluations, largely fixes their RLHF policy's calibration on MMLU, MMLU True/False and TruthfulQA (Figure 9). This is our illustration of when a single temperature can work. The authors note that more intensive RL might distort calibration in ways a temperature cannot fix. Exact recovery by one global temperature requires the reward tilt to be affine in $\log\pi_\text{ref}$ with a common slope, up to a prompt-dependent additive constant. General rewards can change relative odds in ways temperature cannot undo. This special-case derivation illustrates the empirical temperature result; it is not evidence that the actual reward model had this form.
+
+**Why a verbalized number can survive.** RLHF sharpens the distribution over *answers*. A verbalized confidence is a separate output: the model writes a number about the answer, and that number is not itself the probability of choosing the answer. It can therefore have different calibration, although it too can be affected by post-training. Tian et al. report it is often better calibrated than the sampled answer probability for ChatGPT, GPT-4 and Claude, and that listing several guesses before assigning probabilities helps further. They demonstrate the difference empirically, not its causal mechanism.
+
+### Measuring calibration without fooling yourself
+
+The [calibration](/learning-stack/decisions/foundations/calibration/) page defines ECE. Three further facts decide whether two ECE numbers can be compared.
+
+**Two biases with opposite signs (Kumar, Liang & Ma).** Let $f(X)$ be the confidence and $\text{CE}(f) = \big(\mathbb{E}\,[\,(f(X) - \mathbb{E}[Y \mid f(X)])^2\,]\big)^{1/2}$ the true ($\ell_2$) calibration error.
+
+- *Binning underestimates.* Replacing each score by its bin average can only lower the error (Proposition 3.3, by Jensen's inequality): over- and under-confident items in the same bin cancel. Example 3.2 builds a model whose binned error is 0 while its true error is at least 0.49. On ImageNet, 15 bins suggest an error around 0.02 when it is at least twice that.
+- *Finite samples overestimate.* Within a bin the observed accuracy is a noisy binomial mean, and squaring or taking an absolute value turns noise into positive error. Each plugin term has a bias of order $1/n$, so the total is about $B/n$ for $B$ bins.
+
+The **debiased estimator** (from the meteorology literature) subtracts the binomial variance in each bin $b$, where $\hat p_b$ is the fraction of items in the bin, $s_b$ the score the model emits for that bin and $\hat y_b$ its accuracy:
+
+$$
+\widehat{\text{CE}}^2_{\text{db}} = \sum_{b=1}^{B} \hat p_b \left[ (s_b - \hat y_b)^2 - \frac{\hat y_b (1 - \hat y_b)}{\hat p_b\, n - 1} \right].
+$$
+
+Kumar et al.'s stated estimator evaluates a binned model that emits a fixed score $s_b$ for every example in bin $b$, with $n_b > 1$. Under that setup, subtracting $\hat y_b(1-\hat y_b)/(n_b-1)$ corrects the squared-gap bias. If $s_b$ is instead the sample mean of varying scores from this same evaluation set, its sampling variance and covariance with labels also matter; the displayed formula is not automatically unbiased for that estimator.
+
+The plugin estimator needs on the order of $B/E^2$ samples to estimate a squared error $E^2$ within a constant factor, the debiased one about $\sqrt{B}/E^2$ (Theorems 5.3 and 5.4, for bins that each hold at least $1/(2B)$ of the data). For ECE ($\ell_1$) there is no closed form, so Appendix G subtracts a simulated bias from a normal approximation.
+
+**Equal-mass bins.** Equal-width bins put most LM confidences into the top one or two bins, since confident models pile up near 1. Equal-mass ("adaptive") bins hold the same number of items each. Kumar et al. need them for their guarantees; Nixon et al. find metric rankings more stable across bin counts with adaptive bins (mean rank correlation 0.59 vs 0.37); Kadavath et al. use 10 equal-mass bins.
+
+**Top-label vs classwise.** Top-label ECE scores only the probability of the predicted class. Classwise (marginal) calibration checks every class's probability separately and averages. Two choices must be distinguished: using only the top prediction versus every class probability, and pooling classes versus evaluating them separately. Nixon et al.'s CIFAR-10 comparison isolates class conditioning: histogram binning has ordinary ECE 0.0070 but a class-conditional ECE variant of 0.0212. This is not simply a comparison of top-label ECE with all-probability marginal calibration. Kadavath et al. draw their calibration *charts* from all options but compute ECE from top predictions only, and say the top-only version gives a larger ECE.
+
+For a relevance judge, confidence in the chosen label is not always P(relevant): if the chosen label is "non-relevant" with confidence 0.9, the corresponding binary relevance probability is 0.1. For graded labels, request or recover the whole grade distribution rather than summing confidence in whichever grade won. Then, for each relevance grade $k$, evaluate the pairs $(p_{ik},\,\mathbf{1}[y_i=k])$ over all examples, binning by the predicted probability for that grade, and report each grade's error and their average. Do not split examples by the realized label before making the reliability curve. In binary relevance, evaluate P(relevant) against the relevance indicator over the whole pool. Separately check calibration within topics if the output will be used for per-topic counts. Global calibration on the assessed pool need not imply calibration within every topic: define the population whose relevant items are being counted, use representative or correctly weighted labels, and report uncertainty at the topic level.
+
+### Worked example: one set of predictions, three ECE values
+
+Ten answers from a QA system, with top-label confidence and whether the answer was correct (7 of 10 are correct; mean confidence 0.821):
+
+| # | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| confidence | 0.98 | 0.95 | 0.93 | 0.91 | 0.86 | 0.84 | 0.78 | 0.72 | 0.66 | 0.58 |
+| correct | 1 | 0 | 1 | 0 | 1 | 1 | 0 | 1 | 1 | 1 |
+
+**Scheme A: 10 equal-width bins** (width 0.1, Guo-style). Five bins are non-empty:
+
+| bin | items | mean conf | accuracy | gap | weight × gap |
+|---|---|---|---|---|---|
+| 0.5–0.6 | 10 | 0.58 | 1.0 | 0.42 | 0.1 × 0.42 = 0.042 |
+| 0.6–0.7 | 9 | 0.66 | 1.0 | 0.34 | 0.034 |
+| 0.7–0.8 | 7, 8 | 0.75 | 0.5 | 0.25 | 0.050 |
+| 0.8–0.9 | 5, 6 | 0.85 | 1.0 | 0.15 | 0.030 |
+| 0.9–1.0 | 1–4 | 0.9425 | 0.5 | 0.4425 | 0.177 |
+
+ECE = 0.042 + 0.034 + 0.050 + 0.030 + 0.177 = **0.333**.
+
+**Scheme B: 2 equal-mass bins** (5 items each, Kadavath-style). Top bin: mean confidence 0.926, accuracy 0.6, gap 0.326. Bottom bin: mean confidence 0.716, accuracy 0.8, gap 0.084. ECE = 0.5 × 0.326 + 0.5 × 0.084 = **0.205**. With one bin it would be |0.821 − 0.7| = **0.121**.
+
+Same predictions, ECE between 0.12 and 0.33. Two lessons:
+
+1. *Small bins inflate ECE.* With ten observations, sampling noise can strongly inflate plugin ECE; this example does not identify how much of 0.333 is noise. To illustrate the possible noise floor: a perfectly calibrated model at 0.8 with 2 items per bin has an expected plugin gap of 0.256; with 5 items, 0.131; with 100 items, 0.032 (binomial calculation).
+2. *Debiasing needs the right setup.* For Scheme B, the plugin squared error is $0.5(0.326^2 + 0.084^2) \approx 0.057$ (RMS 0.24). Mechanically subtracting $\hat y(1-\hat y)/4$ per bin (0.06 and 0.04) leaves $\approx 0.0067$, but that correction assumes one fixed score per bin, and these scores vary. With varying scores, let $d_i = p_i - y_i$. For a binning rule fixed independently of the evaluation sample, a within-bin correction is $\bar d_b^2 - s_{d,b}^2/n_b$, where $s_{d,b}^2$ is the sample variance with denominator $n_b - 1$ (this follows from $\mathbb{E}[\bar d^2] = (\mathbb{E}d)^2 + \operatorname{Var}(d)/n$; it is our algebra, not Kumar's theorem). A pre-specified split at 0.85 happens to give these same two five-item bins: their residual variances are 0.30603 and 0.24228, giving $0.056666 - \tfrac12(0.30603/5 + 0.24228/5) = 0.001835$. Choosing quantile boundaries from the same evaluation sample introduces additional dependence, so the fixed-bin guarantee does not carry over without qualification. A small or negative debiased estimate is evidence that estimation noise matters, not proof of calibration or a formal failure to reject miscalibration. Report an appropriate uncertainty interval or test and obtain more labelled data before making a calibration claim.
+
+The single-bin 0.121, on the other hand, hides the opposite errors in the two halves (Kumar's underestimation). Always report $n$, the number of bins, the binning scheme and an uncertainty interval alongside any debiased estimate.
+
+<KeyPoints>
+- In Kadavath et al.'s tests, large pretrained LMs were better calibrated with visible, letter-labelled choices than with the default answer-rewriting format; this is an empirical finding for those models and tasks, not a necessary or sufficient condition for calibration. Option-letter logits measure *relative* correctness among listed options, which is why "none of the above" breaks them.
+- P(True) asks about one answer in isolation. It is poorly calibrated zero-shot on the model's own samples, decent few-shot, and better again when the model first sees several of its own samples.
+- P(IK) is a trained head that predicts whether *this* model will be right. It separates questions out of domain, but its calibration does not transfer.
+- KL-regularised RL gives $\pi^* \propto \pi_{\text{ref}} e^{r/\beta}$, which piles mass on rewarded answers without changing how often the argmax answer is right. Kadavath's RLHF policy was largely fixed by one temperature (2.5); GPT-4's MMLU ECE rose from 0.007 to 0.074 after post-training.
+- For RLHF chat models, verbalized probabilities are often better calibrated than (sampled) answer probabilities, sometimes with lower selective AUC, which mixes answer quality with confidence ranking.
+- Binned ECE underestimates a continuous model's error and, on small samples, overestimates the binned error. Use equal-mass bins, debiased or bootstrapped estimates, and classwise checks.
+</KeyPoints>
+
+## What the numbers say
+
+**Kadavath et al. (paper-reported).** Models of 800M, 3B, 12B and 52B parameters, pretrained on 850B tokens.
+- Calibration on BIG-bench multiple choice improves with model size and from zero-shot to few-shot (Figure 4). The authors find no clear link between a task's accuracy and its calibration (Figure 5).
+- P(IK), 52B model (Table 1, AUROC / Brier score):
+
+| Eval task | Trained on TriviaQA only | Trained on all tasks except GSM8k |
+|---|---|---|
+| TriviaQA | 0.864 / 0.151 | 0.873 / 0.145 |
+| Mixed arithmetic | 0.928 / 0.194 | 0.987 / 0.042 |
+| LAMBADA | 0.606 / 0.431 | 0.853 / 0.108 |
+| Python function synthesis | 0.687 / 0.164 | 0.881 / 0.109 |
+| GSM8k | 0.624 / 0.200 | 0.752 / 0.121 |
+
+- P(IK) responds to retrieved context without being trained on it. For "What state's rodeo hall of fame was established in 2013?" it is 18%, and 78% after a Wikipedia article on the Idaho Rodeo Hall of Fame is prepended. Across TriviaQA, adding the article raises P(IK), more for shorter articles (Figure 18).
+- RLHF policy: very poorly calibrated at T = 1; T = 2.5 largely fixes it on three evaluations (Figure 9).
+
+**GPT-4 technical report (paper-reported, Figure 8).** On a subset of MMLU, using the log-probabilities of the A/B/C/D choices, the pre-trained model has ECE 0.007 and the post-trained (PPO) model 0.074; the report says post-training "hurts calibration significantly". The report does not state the binning scheme or test a temperature fix.
+
+**Tian et al. (paper-reported, 1,000 TriviaQA and SciQ questions, all 817 TruthfulQA questions).** "Label prob." is the frequency of the most common answer in 10 samples, because closed APIs gave no token probabilities. ECE-t is ECE after a temperature fitted on held-out folds; AUC is the area under the selective accuracy–coverage curve.
+
+| Model, dataset | Label prob. ECE / AUC | Selected verbalized ECE (method) / its AUC |
+|---|---|---|
+| gpt-3.5-turbo, SciQ | 0.256 / 0.752 | 0.065 (Verb. 1S top-4) / 0.763 |
+| gpt-3.5-turbo, TruthfulQA | 0.451 / 0.418 | 0.125 (Ling. 1S-opt.) / 0.492 |
+| gpt-4, TriviaQA | 0.078 / 0.950 | 0.024 (Verb. 1S top-1) / 0.937 |
+| Llama-2-70B-Chat, TriviaQA | 0.151 / 0.865 | 0.060 (Verb. 1S top-2) / 0.815 |
+
+- For gpt-3.5-turbo, the "Is True" probability (Kadavath's P(True), estimated by sampling) is worse than the label probability on all three datasets (ECE 0.164, 0.312 and 0.470).
+- Chain-of-thought before the answer did not improve verbalized calibration.
+- Llama-2-70B base vs chat: RLHF generally worsens the calibration of the log-probabilities (Figure 2), replicating the GPT-4 report.
+- Some verbalized methods have lower ECE but lower selective accuracy–coverage AUC (GPT-4 and Llama-2 rows). Tian et al.'s methods can generate different answers, so this AUC difference combines answer quality with confidence ordering; it is not a controlled comparison of ranking the same correct/incorrect outputs. To isolate confidence ranking, score a fixed set of answers and compare AUROC or matched risk–coverage curves.
+
+**Other sources used on this page:** [Just Ask for Calibration](https://arxiv.org/abs/2305.14975) (Tian et al.), [GPT-4 Technical Report](https://arxiv.org/abs/2303.08774), [Verified Uncertainty Calibration](https://arxiv.org/abs/1909.10155) (Kumar et al.) and [Measuring Calibration in Deep Learning](https://arxiv.org/abs/1904.01685) (Nixon et al.).
+
+**Measurement papers (paper-reported).**
+- Kumar et al.: the scaling-binning calibrator (fit Platt scaling, then average its outputs in equal-mass bins) has 35% lower calibration error than histogram binning on CIFAR-10 and 5× lower on ImageNet at B = 100, and its error can actually be measured.
+- Nixon et al.: across 32 metric variants, the choice of metric changes which recalibrated model looks best calibrated; they recommend class-conditional, adaptive and ℓ2 variants.
+
+## What to be careful about
+
+- **Tian et al.'s "label probability" is not a logit readout.** With 10 samples it takes values in steps of 0.1 and depends on default sampling settings (top-p 1.0 for GPT models, 0.7 for Claude). "Verbalized beats token probabilities" was shown against this sampled estimate for closed models; only Figure 2 uses Llama-2 log-probabilities.
+- **Correctness was judged by an LLM** in Tian et al. (GPT-4 or GPT-3.5 checks answer equivalence). Judge errors move every calibration number.
+- **The ECE definitions differ.** Kadavath uses 10 equal-mass bins and top predictions; Tian et al. do not state the number of bins and describe a squared, weighted error; GPT-4 does not state its binning. Numbers across these papers are not on one scale.
+- **P(IK) may learn question difficulty rather than self-knowledge.** The authors raise this (footnote 2) and test it only partly: two models with different pretraining data are somewhat better at predicting their own P(IK) than each other's (§5.5).
+- **Kadavath et al. mostly study pretrained models** on multiple-choice and sampling-based tasks, including long-form Python programs and full GSM8k reasoning attempts. These are not a general evaluation of open-ended dialogue, and the RLHF calibration experiment is described as a quick one. The authors list RLHF policies as a case where their methods may not work as well.
+- **Verbalized calibration varies by model.** Claude 1 verbalized worse than GPT models; Llama-2-70B-Chat improved "by some metrics". Validate on your model.
+
+## For IR: query performance prediction and judge confidence
+
+- **P(IK) is query performance prediction (QPP) for an LM.** Pre-retrieval QPP predicts how well a system will do on a query from the query alone; P(IK) predicts from the question alone whether the model will answer correctly. P(True) on a produced answer is closer to post-retrieval QPP, which inspects the result list. The same caveat applies: a predictor may learn generic difficulty rather than system-specific failure (Kadavath's footnote 2).
+- **QPP is usually evaluated by correlation, which is discrimination.** Kendall τ assesses ordering of continuous per-query effectiveness; AUROC assesses ordering of binary success labels. They play analogous discrimination roles but are different metrics, and neither establishes calibration. A calibrated predictor goes further: its value *is* the probability of success, which you need to decide when to retrieve, abstain or escalate.
+- **P(IK) rising with a relevant article** (18% to 78%) suggests a signal for adaptive retrieval: answer directly when P(IK) is high, retrieve when it is low, and check that P(IK) rises after retrieval.
+- **Relevance-judge confidence.** For [UMBRELA](/learning-stack/evals/methods/umbrela/)-style or [decision-model judges](/learning-stack/decisions/uses/decision-models-as-judges/), use a logit readout when available; with closed APIs, verbalized or sampled confidence. Measure AUROC for routing to humans and calibration (equal-mass, classwise, debiased) for summing probabilities into relevance counts.
+
+## Connections
+
+- [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/) covers the option-logit readout this page starts from; P(True) is its binary case, and "none of the above" is the joint-vs-isolated question seen from the calibration side.
+- [Calibration](/learning-stack/decisions/foundations/calibration/) defines ECE, Brier score and temperature scaling; this page adds what goes wrong when you estimate them.
+- [InstructGPT](/learning-stack/rl/rlhf/instructgpt/) is the KL-penalised RLHF objective whose optimum explains the sharpening; [max-entropy RL](/learning-stack/rl/fundamentals/max-entropy-rl/) derives $\pi^* \propto \pi_{\text{ref}} e^{r/\beta}$.
+- [Statistics and judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/) shows how a few human labels correct a judge's aggregate, which is the alternative when the judge's confidence cannot be trusted.
+- [Thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/) turns a calibrated confidence into an operating point.
+
+## You should now be able to…
+
+- Name the four elicitation methods and say for each what event its probability refers to and whether it needs logits or fine-tuning.
+- Explain with $\pi^* \propto \pi_{\text{ref}} e^{r/\beta}$ why RLHF makes answer probabilities overconfident, and when a single temperature can undo it.
+- Compute ECE under two binning schemes by hand, explain why the values differ, and apply the debiased correction.
+- Say why top-label ECE and AUROC can disagree with classwise calibration, and which one a routing or counting use of a relevance judge needs.
