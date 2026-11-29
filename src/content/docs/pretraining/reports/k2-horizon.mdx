@@ -20,12 +20,11 @@ paper:
   rubric: { F: 2, S: 2, L: 2, T: 1, Q: 2, R: 2 }
 questions:
   - type: derive
-    q: 'K2-Horizon''s 36B-A4B MoE (using MoVA and softplus attention gating) nearly matches a 32B dense model trained on the same data while using about one-seventh the active parameters (4B active). Using the 2N-FLOPs-per-token decode proxy and 6N-FLOPs-per-token training proxy, compute the per-token FLOP savings at inference and training for 4B active vs 32B dense (ignoring attention overhead), and explain why a 2.2× Uno diffusion-adapter decode speedup compounds with active-parameter sparsity.'
+    q: 'In K2-Horizon''s controlled architecture table, the 36B-A4B MoE (with MoVA and softplus attention gating) has 4.665B active backbone parameters vs 32.213B for the matched dense baseline—nearly matching it on the same data. Compute (a) the exact active-parameter ratio (explaining the paper''s "one-seventh" figure), (b) the 2N-FLOPs/token decode and 6N-FLOPs/token training linear-layer proxies, and (c) why you should NOT naively multiply that FLOP ratio by Uno''s "up to 2.2×" decoding speedup to predict end-to-end wall-clock latency.'
     covers:
-      - 'Decode linear-layer proxy (2N): 2 × 4B = 8 GFLOPs/token vs 2 × 32B = 64 GFLOPs/token — an 8× reduction in dense-matmul FLOPs (matching the paper''s ~1/7 active-parameter framing when embedding/attention overhead is included).'
-      - 'Training proxy (6N): 6 × 4B = 24 GFLOPs/token vs 6 × 32B = 192 GFLOPs/token on the same token budget, though total parameter storage is larger (36B vs 32B) and MoE all-to-all communication adds overhead.'
-      - 'Because Uno is a lossless diffusion adapter giving up to 2.2× decode speedup without a separate draft model, its wall-clock speedup multiplies on top of the active-parameter reduction (reducing sequential forward passes per generated token).'
-      - 'Notice the memory trade-off: 36B total weights actually require slightly more HBM than a 32B dense model, so the gain is in active FLOPs and bandwidth read per token rather than total RAM.'
+      - '(a) Exact active backbone ratio: 32.213B / 4.665B = 6.91× (4.665 / 32.213 ≈ 14.5% ≈ 1/7), which explains the paper''s "one-seventh the active parameters" statement directly—whereas using the rounded "4B vs 32B" label would overstate it as 8×.'
+      - '(b) Linear-layer proxies: decode 2N is ~9.33 vs ~64.43 GFLOPs/token and training 6N is ~28.0 vs ~193.3 GFLOPs/token (6.91× lower linear FLOPs/token, excluding attention and MoE routing/all-to-all overhead).'
+      - '(c) Active-parameter/FLOP ratios are not wall-clock latency ratios (MoE introduces routing, all-to-all communication, and memory-bandwidth effects while 36B total weights actually occupy more HBM than 32B dense), and Uno''s "up to 2.2×" is measured against standard autoregressive decoding of that same model—so multiplying 6.91× by 2.2× gives no valid wall-clock guarantee.'
   - type: mechanism
     q: 'Standard MoE models (such as DeepSeekMoE) sparsify only the feed-forward network (FFN), leaving attention projections dense. Explain what Mixture-of-Value Attention (MoVA) changes by routing the attention value projections through an MoE, why value projections are easier to sparsify than keys and queries in autoregressive decoding, and what role softplus attention gating plays alongside it.'
     covers:
@@ -86,9 +85,9 @@ K2-Horizon tackles attention from two angles:
 - **Mixture-of-Value Attention (MoVA):** applies MoE routing directly to the attention **value projections**. Intuitively, all tokens still negotiate *where* to look through shared query–key geometry, while routed value experts specialize *what content* is written into the attention output — adding representational capacity per active FLOP.
 - **Softplus attention gating:** modulates attention outputs through a smooth, positive $\mathrm{softplus}(x) = \log(1 + e^x)$ gate rather than hard clipping or unmodulated residuals.
 
-The clean controlled result in the report is at the 36B scale: **36B-A4B with MoVA and softplus gating nearly matches a 32B dense model trained on the exact same data using one-seventh the active parameters** (lab-reported).
+The clean controlled result in the report is at the 36B scale: **36B-A4B (4.665B active backbone parameters) with MoVA and softplus gating nearly matches a 32.213B dense model trained on the exact same data using one-seventh ($4.665 / 32.213 \approx 1/6.91$) the active parameters** (lab-reported).
 
-**3 · Uno: lossless diffusion adapters for draft-free speedup.** Standard [speculative decoding](/learning-stack/llm/efficiency/speculative-decoding/) requires training, hosting, and coordinating a separate draft model (like Beam's 1.93B DFlash 2 or Hy4's DFly2). K2-Horizon instead attaches **Uno lossless diffusion adapters** directly to the target model, drafting multiple tokens in parallel and verifying them losslessly against the autoregressive target distribution for up to a **2.2× decoding speedup** with no separate draft model to serve.
+**3 · Uno: lossless diffusion adapters for draft-free speedup.** Standard [speculative decoding](/learning-stack/llm/efficiency/speculative-decoding/) requires training, hosting, and coordinating a separate draft model (like Beam's 1.93B DFlash 2 or Hy4's DFly2). K2-Horizon instead attaches **Uno lossless diffusion adapters** directly to the target model, drafting multiple tokens in parallel and verifying them losslessly against the autoregressive target distribution for up to a **2.2× decoding speedup over standard autoregressive decoding** with no separate draft model to serve.
 
 <KeyPoints>
 - **True LLM360 openness at frontier scale:** intermediate checkpoints, `xLLM` (pretraining/serving) and `RL360` (RL) stacks, and ~10T synthetic pretraining tokens alongside all six model weights.
@@ -104,8 +103,8 @@ All figures below are **lab-reported** from `arXiv:2611.21003` (note: the projec
 | Claim / benchmark | Reported result | Context / caveat |
 |---|---|---|
 | Fleet span | **6 models**: ~1.1B, 5.1B, 9.0B, 34.8B dense; **36B-A4B**, **375B-A23B** MoE | Described as 0.9B dense up to 375B-A23B |
-| MoVA + softplus controlled win | **36B-A4B ≈ 32B dense** on same data | ~1/7 active parameters (4B active vs 32B dense) |
-| Uno decoding speedup | **Up to 2.2×** lossless speedup | No separate draft model; actual speedup depends on batch size and task entropy |
+| MoVA + softplus controlled win | **36B-A4B ≈ 32B dense** on same data | **4.665B vs 32.213B** active backbone (**1/6.91 ≈ 1/7**) |
+| Uno decoding speedup | **Up to 2.2×** lossless speedup vs AR decoding | No separate draft model; actual speedup depends on batch size and task entropy |
 | 375B-A23B token budget | Phases sum to **~15.10T tokens** | Release includes **~10T synthetic pretraining tokens** |
 | Agentic & coding ranking (375B-A23B) | **1st or 2nd** vs GLM-5.2, MiniMax M3, Nemotron 3 Ultra, Inkling | Lab-reported comparison set |
 | Toolathlon-Verified (375B-A23B) | **65.3** (leads all four peers above) | Lab-reported; verify against newer Nov 2026 models independently |

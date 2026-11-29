@@ -20,11 +20,11 @@ paper:
   rubric: { F: 2, S: 2, L: 2, T: 1, Q: 1, R: 2 }
 questions:
   - type: derive
-    q: 'Hy4 flash has 42 layers (12 MLA sparse-attention layers with IndexPool and 30 sliding-window layers of window w = 512, interleaved 1:3) and 220B total parameters, of which 63.5B sit in Engram N-gram tables across 4 layers (layers 1, 11, 21, 31) and 12B are active (11.3B text). Compute (a) the fraction of layers storing long-range KV cache compared with an all-global 42-layer model, (b) the non-Engram backbone parameter count and its active fraction, and (c) the approximate Engram parameter count per Engram layer and per hash head (8 heads per layer).'
+    q: 'Hy4 flash has 42 layers (12 MLA sparse-attention layers with IndexPool and 30 sliding-window layers of window w = 512) and ~220B total parameters: 155.5B language backbone, 63.4B Engram N-gram tables across 4 layers (layers 1, 11, 21, 31; 2 n-gram orders—bigrams and trigrams—with 8 hash heads per order = 16 heads per layer), 0.43B ViT, and 0.85B DFly2 drafter, with 12B total active (11.3B text). Compute (a) the fraction of layers storing long-range KV cache compared with an all-global 42-layer model, (b) the fraction of total parameters sitting in Engram vs. the 155.5B language backbone (noting why non-Engram total ≠ language backbone), and (c) the average Engram parameter count per Engram layer and per individual hash head.'
     covers:
       - '(a) Only 12 of 42 layers (28.6%) store long-range sparse KV entries; the other 30 layers (71.4%) keep a bounded 512-token sliding window, which combines with MLA and reduced hidden dimension (3,072 vs Hy4''s 6,144) to cut KV cache to 1/6 of Hy4 and 1/24 of Hy3.'
-      - '(b) Non-Engram parameters: 220B − 63.5B = 156.5B. Active fraction is 12B / 220B ≈ 5.5% overall, or 12B / 156.5B ≈ 7.7% of non-Engram parameters (11.3B text active).'
-      - '(c) Spreading ~63.4B–63.5B Engram parameters evenly across 4 layers gives ~15.9B parameters per Engram layer, and across 8 hash heads per layer gives ~1.98B parameters per hash table.'
+      - '(b) Engram holds 63.4B / 220B ≈ 28.8% of total parameters, while the language backbone excluding Engram, ViT (0.43B), and DFly2 (0.85B) is 155.5B (≈ 70.7% of total; all non-Engram parameters including ViT + DFly2 sum to ~156.8B). Avoid dividing the rounded whole-model 12B active count by 155.5B as if it were purely backbone active.'
+      - '(c) Spreading 63.4B Engram parameters across 4 layers gives ~15.85B parameters per Engram layer; because each layer has 2 n-gram orders × 8 heads per order = 16 heads (64 heads total), the average is 63.4B / 64 ≈ 0.99B parameters per hash head.'
       - 'Notice that Engram lookup touches only a tiny row slice per token, adding virtually zero matrix-multiply FLOPs while dramatically increasing total parameter count.'
   - type: mechanism
     q: 'Explain how Hy4 flash''s LatentMoE (16 of 512 routed experts in a 1,536-d latent space vs hidden size 3,072) and DFly2 shared-KV/shared-index drafter (0.85B for Hy4 flash, 3.3B for Hy4) cut serving cost simultaneously on compute, communication and attention work.'
@@ -75,19 +75,19 @@ import KeyPoints from '../../../../components/KeyPoints.astro';
 
 | Specification (vendor READMEs) | Hy4 (flagship) | Hy4 flash (high-throughput) |
 |---|---|---|
-| Total / active parameters | **770B / 49B** | **220B** (incl. **63.5B Engram**) / **12B** (11.3B text) |
+| Total / active parameters | **770B / 49B** | **~220B** (**155.5B** language backbone + **63.4B** Engram + **0.43B** ViT + **0.85B** DFly2) / **12B** (11.3B text) |
 | Layers & hidden dim | 78 layers (1 dense, 77 MoE), $d = 6{,}144$ | 42 layers (1 dense, 41 MoE), $d = 3{,}072$ |
 | MoE routing | 256 routed (top-8) + 1 shared | **LatentMoE**: 512 routed (top-16) + 1 shared, **1,536-d** latent |
-| Attention | Gated DSA + **IndexCache** (`2603.12201`), MLA 64 heads; indexer 32×128, top-2,048 | **1:3 hybrid** MLA: 12 sparse (**IndexPool**) + 30 SWA ($w = 512$) |
-| N-gram memory (Engram) | Not listed | **~63.4B–63.5B** bigram/trigram, 8 heads, layers **1, 11, 21, 31** |
+| Attention | Gated DSA + **IndexCache** (`2603.12201`), MLA 64 heads; indexer 32×128, top-2,048 | Hybrid MLA: **12 sparse** (**IndexPool**) + **30 SWA** ($w = 512$; vendor-described as 1:3 hybrid) |
+| N-gram memory (Engram) | Not listed | **63.4B** bigram & trigram (**2 orders × 8 heads/order = 16 heads/layer**), layers **1, 11, 21, 31** |
 | Residual streams | **iHC** (identity Hyper-Connections), **4 streams** | **iHC**, **4 streams** |
 | Speculative drafter (DFly2) | 5 layers, **3.3B** (shared KV + sparse indices) | **0.85B** (shared KV + sparse indices) |
-| Context / vision / vocab | 1M context | Vocab 120,832; SigLIP2-adapted vision encoder |
+| Context / vision / vocab | 1M context | Vocab 120,832; SigLIP2-adapted vision encoder (**0.43B**) |
 | Open weight variants | Hy4, Hy4-FP8, Hy4-base | Hy4-flash, Hy4-flash-base |
 
 **2 · LatentMoE: routing experts in a compressed subspace.** In a standard MoE, every token's $d$-dimensional hidden vector is dispatched to experts and multiplied by $d \times d_{\text{ff}}$ matrices. **LatentMoE** in Hy4 flash first projects the $d = 3{,}072$ hidden state into a **$1{,}536$-d latent space** (half width) before routing across **16 of 512 experts** (plus 1 shared expert). That cuts both expert matrix dimensions and all-to-all communication volume per routed token while keeping fine-grained expert specialization.
 
-**3 · Engram N-gram lookup tables: cheap total capacity off the FLOP path.** Hy4 flash inserts bigram and trigram hash-lookup tables (8 heads each) at layers **1, 11, 21, and 31**, totaling roughly **63.4B–63.5B** parameters — nearly 29% of the model's 220B total count (~15.9B per Engram layer, ~2.0B per hash head). Because each token only reads a handful of hashed rows rather than multiplying dense weight matrices, Engram adds massive static lookup capacity at almost zero matrix-multiply cost (the same family of ideas seen in [DeepSeek-V4.1-Flash](/learning-stack/pretraining/reports/deepseek-v4-1-flash/) and [Qwen3.8-Flash-Next](/learning-stack/pretraining/reports/qwen3-8-flash-next/)).
+**3 · Engram N-gram lookup tables: cheap total capacity off the FLOP path.** Hy4 flash inserts bigram and trigram hash-lookup tables (**2 n-gram orders × 8 heads per order = 16 heads per layer**, 64 heads total) at layers **1, 11, 21, and 31**, totaling **63.4B** embedding-table parameters — nearly 29% of the model's ~220B total count (~15.85B per Engram layer, ~0.99B per hash head on average). Because each token only reads a handful of hashed rows rather than multiplying dense weight matrices, Engram adds massive static lookup capacity at almost zero matrix-multiply cost (the same family of ideas seen in [DeepSeek-V4.1-Flash](/learning-stack/pretraining/reports/deepseek-v4-1-flash/) and [Qwen3.8-Flash-Next](/learning-stack/pretraining/reports/qwen3-8-flash-next/)).
 
 **4 · IndexCache / IndexPool and DFly2 shared-KV drafting.** Long-context sparse attention still pays two bills: running the top-$k$ token indexer at every layer, and feeding long contexts to a speculative drafter.
 - **Cross-layer index reuse:** Hy4 uses **IndexCache** (`arXiv:2603.12201`) with a 32-head × 128-dim indexer selecting top-2,048 tokens; Hy4 flash combines **IndexPool** sparse layers with 30 layers of 512-token sliding-window attention (1:3 ratio), shrinking its KV cache to **1/6 of Hy4** and **1/24 of Hy3**.

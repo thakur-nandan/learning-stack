@@ -6,7 +6,7 @@ sidebar:
   order: 14
 paper:
   kind: paper
-  authors: Thomas Fel, Matthew Kowal, Jeffrey G. Wang, Aiden Low, Alex Makelov, Andrew Lee, …, Thomas McGrath, Owen Lewis, Kristian Georgiev, Ekdeep Singh Lubana (Goodfire; OpenAI)
+  authors: Thomas Fel, Matthew Kowal, Matt Feiszli, Satchel Grant, Andrew Lee, Chris Earls, …, Thomas McGrath, Owen Lewis (Goodfire)
   year: 2026
   venue: Goodfire Research (arXiv 2611.07071) & OpenAI Safety Alignment (Nov 2026)
   arxiv: '2611.07071'
@@ -23,9 +23,9 @@ paper:
   rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
 questions:
   - type: derive
-    q: 'Compute two systems-and-architecture quantities from these releases. (a) Compare the per-sequence streaming memory of OpenAI''s EMA attention probe (O(num_heads) state) against naive full-sequence attention pooling (storing all T × d_model activations) on a completion of T = 16,384 tokens with 32 probe heads and d_model = 4,096 (assuming 2 bytes per value). (b) Inkling 2 Mini has 24 layers in 4 blocks, with the middle blocks (layers 7–18) looped 3 times; compute the total number of layer applications per forward pass and the ratio by which 3 loops stretch its vendor-reported no-CoT time horizon (16s to 37s), then state what that means for layer-indexed probes.'
+    q: 'Compute two systems-and-architecture quantities from these releases. (a) Compare the per-sequence streaming memory of OpenAI''s EMA attention probe (O(num_heads) state, constant in T) against naive full-sequence attention pooling (storing all T × d_model activations) on a completion of T = 16,384 tokens with d_model = 4,096 (assuming 2 bytes per value). (b) Inkling 2 Mini has 24 layers in 4 blocks, with the middle blocks (layers 7–18) looped 3 times; compute the total number of layer applications per forward pass and the ratio by which 3 loops stretch its vendor-reported no-CoT time horizon (16s to 37s), then state what that means for layer-indexed probes.'
     covers:
-      - '(a) Full-sequence pooling stores T × d_model = 16,384 × 4,096 = 67,108,864 values (~134.2 MB per sequence in fp16/bf16, scaling linearly with T), whereas an EMA attention probe keeps O(num_heads) running statistics per head (order of tens to hundreds of KB depending on head dimension, constant in T), enabling live monitoring on every assistant completion.'
+      - '(a) Full-sequence pooling stores T × d_model = 16,384 × 4,096 = 67,108,864 values (~134.2 MB per sequence in fp16/bf16, scaling linearly with T), whereas an EMA attention probe maintains only O(num_heads) running state per sequence (constant in T — e.g., a few scalar/vector EMA accumulators per head in fp16/fp32 rather than a T-length activation cache), enabling live monitoring on every assistant completion.'
       - '(b) 6 pre-loop layers (1–6) + 3 × 12 looped layers (7–18) + 6 post-loop layers (19–24) = 48 layer applications per forward pass.'
       - 'No-CoT time-horizon ratio: 37s / 16s ≈ 2.31× increase from 3 loops without writing additional chain-of-thought tokens.'
       - 'Because looped layers can write to themselves and read from higher layers written in earlier loop iterations, probes must index (layer, iteration) rather than assuming a monotonic single-pass depth.'
@@ -48,14 +48,14 @@ questions:
     covers:
       - 'Proxy gap: high no-CoT capability shows a model can solve tasks silently, and high CoT controllability shows it can edit its trace on request, but neither directly measures whether the model will spontaneously obfuscate misaligned reasoning in deployment.'
       - 'Supervised-only limit: OpenAI''s activation classifiers are trained on up to 1M labelled messages, so they cannot flag novel or unforeseen misalignment modes that lack training labels (unlike unsupervised or zero-shot auditing tools).'
-      - 'Base-model lock-in: while probes transfer across post-training checkpoints of the same base model, they require retraining for every new base model, creating maintenance and coverage gaps during model launches.'
+      - 'Base-model lock-in: while probes transfer across post-training checkpoints of the same base model, the probe must be retrained whenever you move to a new base model, creating maintenance and coverage gaps during model launches.'
       - 'Circumvention risk: if activation-probe scores are ever folded back into training pressure, Goodfire''s drift and relocation mechanisms warn that fixed probes will degrade unless retrained.'
   - type: connect
     q: 'Integrate four monitoring/shaping paradigms into a single technical map: (1) Faithfulness as Information Flow (CoT Gradient in GRPO), (2) Goodfire''s Mechanistic Shaping, (3) OpenAI''s streaming EMA activation classifiers, and (4) Anthropic''s zero-shot J-lens neuron classifiers. For each, specify whether it acts at training time or inference time, whether it requires hazard labels, and which failure mode it uniquely addresses.'
     covers:
       - 'Faithfulness as Information Flow modifies the RL update (stop-gradient on prompt tokens) to force prompt→CoT→answer routing, making hidden shortcuts verbalised in CoT without needing per-hazard labels, but it does not eliminate silent no-CoT reasoning from pretraining/recurrence.'
       - 'Mechanistic Shaping intervenes at training time on internal attribution/expression (SFT/DPO/GRPO) to remove reliance on concepts like sycophancy or reward hacking, while diagnosing circumvention (drift, erasure, relocation) via retrained probes.'
-      - 'OpenAI''s EMA activation classifiers operate at inference time on internal states with O(num_heads) streaming cost; they require supervised labels (up to 1M messages) and base-model retraining, but beat text classifiers on jailbreak robustness and transfer across post-training checkpoints.'
+      - 'OpenAI''s EMA activation classifiers operate at inference time on internal states with O(num_heads) streaming cost; they require supervised labels (up to 1M messages) and retraining the probe for each new base model, but beat text classifiers on jailbreak robustness and transfer across post-training checkpoints.'
       - 'Anthropic''s zero-shot neuron classifiers operate at inference/audit time without training hazard-specific probes, trading peak AUROC (0.903 vs 0.97 trained probe on AxBench) for coverage of unanticipated concepts and base-model generality.'
   - type: design
     q: 'You are deploying an open-weight looped-MoE assistant (like Inkling 2 Mini, where 3 recurrence loops extend no-CoT horizon from 16s to 37s) that receives weekly post-training updates and quarterly base-model upgrades. Design an end-to-end safety monitoring and auditing protocol that combines CoT monitoring, streaming activation classifiers, and mechanistic-shaping checks, specifying what must be retrained at each cadence and how you detect probe circumvention.'
@@ -131,7 +131,7 @@ Andrew Lee, Kamesh Krishnamurthy, Jack Merullo, Dan Balsam, and Ekdeep Singh Lub
 
 <KeyPoints>
 - **Why CoT alone gets harder:** falling base perplexity raises no-CoT capability (GPT-5 through Astra), recurrent/looped architectures push silent reasoning further (Inkling 2 Mini: 16s → 37s across 3 loops), RL raises CoT controllability even without process supervision, and synthetic SFT transmits controllability.
-- **Internal probes scale into production:** OpenAI's EMA attention probes (MLP + QV attention, rolling-softmax objective, up to 1M messages, ≥32 seeds) keep $O(\text{num\_heads})$ streaming state, beat text classifiers on jailbreak robustness, improve with model capability, and transfer across post-training checkpoints—at the cost of base-model retraining and supervised labels.
+- **Internal probes scale into production:** OpenAI's EMA attention probes (MLP + QV attention, rolling-softmax objective, up to 1M messages, ≥32 seeds) keep $O(\text{num\_heads})$ streaming state, beat text classifiers on jailbreak robustness, improve with model capability, and transfer across post-training checkpoints—at the cost of retraining the probe for each new base model and needing supervised labels.
 - **Shaping works, but watch for circumvention:** Goodfire's reliance and expression shaping scale to 32B across SFT/DPO/GRPO, yet fixed probes can be evaded via drift, erasure, or persistence/relocation; retrained probes generally restore monitorability.
 - **Looped transformers break single-pass depth assumptions:** in Inkling 2 Mini's attention-residual loops, layers 7–18 can write to themselves and read from higher layers written in prior iterations.
 </KeyPoints>

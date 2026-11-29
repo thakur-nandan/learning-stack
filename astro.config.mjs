@@ -47,6 +47,14 @@ export default defineConfig({
 					items: [{ label: 'Welcome', link: '/' }, { autogenerate: { directory: 'start' } }],
 				},
 				{
+					label: 'This week',
+					collapsed: false,
+					items: [
+						{ label: 'Past 7 days (all sections)', link: '/weekly/' },
+						{ label: 'Weekly archive', link: '/weekly/archive/' },
+					],
+				},
+				{
 					label: 'Information Retrieval',
 					collapsed: true,
 					items: [
@@ -180,6 +188,17 @@ export default defineConfig({
 						{ label: 'Overview', link: '/talks/' },
 						group('Advice: research, careers & speeches', 'talks/advice', true),
 						group('Faculty job talks', 'talks/jobtalks', true),
+					],
+				},
+				{
+					label: 'Videos & lectures',
+					collapsed: false,
+					items: [
+						{ label: 'Overview & roadmaps', link: '/videos/' },
+						{ label: 'Agents, RAG & evaluation', link: '/videos/agents-rag-evals/' },
+						{ label: 'LLMs, Transformers & pretraining', link: '/videos/llms-transformers/' },
+						{ label: 'RL, generative vision & safety', link: '/videos/rl-vision-safety/' },
+						{ label: 'Math, ML & deep learning foundations', link: '/videos/foundations-math-dl/' },
 					],
 				},
 			],

@@ -1,0 +1,107 @@
+---
+title: 'Nace.AI Drex for Search: System-1 Tree Search Over Structured Documents'
+description: 'Nace.AI research report (Nov 1, 2026) pairing Nace Document Intelligence (NDI) with recursive System-1 Drex decision calls so frontier agents reason over verified evidence instead of burning iterations on file navigation.'
+sidebar:
+  label: 'Drex for Search (Nace.AI)'
+  order: 36
+  badge:
+    text: frontier
+    variant: tip
+paper:
+  kind: blog
+  authors: 'Nace.AI Research'
+  year: 2026
+  venue: 'Nace.AI Research Blog (November 1, 2026)'
+  links:
+    blog: https://www.nace.ai/research/drex-searches-agents-reason
+  track: decisions
+  tier: extended
+  era: frontier
+  prereqs: [decisions/models/jev, decisions/evaluation/hamel-decision-model-evals, decisions/uses/routing-and-agents]
+  tags: [decision-models, drex, system-1, agentic-search, document-intelligence, hybrid-search, cost-efficiency]
+  minutes: 15
+  rubric: { F: 1, S: 2, L: 2, T: 1, Q: 1, R: 1 }
+questions:
+  - type: mechanism
+    q: 'Explain the architectural division of labor in "Drex searches. Agents reason." between Nace Document Intelligence (NDI), Drex, and the frontier reasoning agent. Why does executing retrieval and relevance judgment inside recursive Drex calls over a document tree behave differently from standard chunk-level hybrid search (BM25 + embeddings + RRF)?'
+    covers:
+      - 'NDI parses unstructured enterprise collections (PDFs, tables, spreadsheets, charts) offline into a hierarchical tree: groups → files → sections/sheets → pages.'
+      - 'At query time, Drex—a fast, low-cost System-1 decision model—traverses the tree recursively in parallel fan-out calls, judging which branches and pages are relevant before handing only vetted evidence to the frontier agent.'
+      - 'Standard hybrid search (BM25 + dense embeddings + RRF) scores flat chunks independently and returns a noisy top-k list that the reasoning agent must still read, verify, and follow up on across many turns.'
+      - 'Moving navigation out of the main agent loop eliminates exploratory tool calls (7 of 10 saved iterations and 81% of saved input tokens on OfficeQA Pro were pure navigation) without asking the reasoning model to skim hundreds of pages.'
+  - type: derive
+    q: 'Nace.AI bills Drex calls in its Nov 1, 2026 study at official Drex Max pricing (0.06 USD per million input tokens for v1/v1.1 active on Nov 1, 0.04 USD/M for v1.2, with output unbilled). Using the Nov 1 rate of 0.06 USD/M, compute the Drex token cost per question on OfficeQA Pro (1.35M Drex tokens, 0.742 USD baseline → 0.422 USD total) and CUAD (145k Drex tokens, 0.046 USD baseline → 0.037 USD total). What percentage reduction in main-agent spend is required just to break even on CUAD, and why is the observed net savings smaller on CUAD (21%) than on OfficeQA Pro (43%)?'
+    covers:
+      - 'OfficeQA Pro Drex spend at 0.06 USD/M: 1.35 × 0.06 ≈ 0.081 USD per question; since total cost fell by 0.742 − 0.422 = 0.320 USD, main-agent spend fell by about 0.320 + 0.081 = 0.401 USD (~54% reduction), matching the reported ~57% input-token drop.'
+      - 'CUAD Drex spend at 0.06 USD/M: 0.145 × 0.06 ≈ 0.0087 USD per question (about 0.0058 USD at v1.2 pricing of 0.04 USD/M).'
+      - 'Break-even on CUAD at 0.06 USD/M: Drex overhead is 0.0087 / 0.046 ≈ 18.9% of the entire baseline question cost, so main-agent spend must drop by at least 18.9% before net cost falls at all.'
+      - 'Observed net drop on CUAD is 0.046 − 0.037 = 0.009 USD (21%), implying ~38–40% main-agent spend savings minus ~19% Drex overhead; System-1 search delegation pays off most on deep, multi-document corpora where baseline navigation spend is high.'
+  - type: critique
+    q: 'Critique Nace.AI''s OfficeQA Pro and CUAD evaluation from both a systems and methodology standpoint: why do the reported numbers measure the whole NDI+Drex stack rather than Drex''s pruning policy alone, how does cascading recall risk behave across a 4-level tree, and when would you pick flat retrieval + System-1 reranking (SOARS) or plain file-system grep instead?'
+    covers:
+      - 'Confounded representation: raw and hybrid baselines searched the datasets'' published text, whereas the Drex arm searched PDFs parsed into trees by NDI; additionally, CUAD mean accuracy excludes failed runs, and query-time cost excludes offline NDI parsing/indexing cost.'
+      - 'Cascading recall hazard: if Drex misses a relevant node at an upper level with false-negative rate f, child pages are never inspected, so branch recall decays roughly as (1 − f)^d across d levels unless upper-level thresholds are tuned conservatively on labelled dev splits (Hamel & Saha).'
+      - 'Architecture choice: pick NDI+Drex tree search for large, table/chart-heavy document collections where flat chunking destroys structure; pick flat retrieval + System-1 reranking (SOARS) when a fast lexical/dense index already exists; pick plain grep/glob for code or fast-changing clean markdown with strong exact identifiers.'
+      - 'To isolate Drex''s search policy itself, run a controlled ablation over the exact same parsed document representation holding the frontier model, prompt, and budget fixed, while logging per-level gold-page recall and end-to-end latency.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** In [*Drex searches. Agents reason.*](https://www.nace.ai/research/drex-searches-agents-reason) (November 1, 2026), **Nace.AI** evaluates its full **NDI + Drex** stack—using a fast System-1 decision model (**Drex**) to recursively search a structured document hierarchy (**Nace Document Intelligence**, or NDI) on behalf of a frontier reasoning agent. Across **OfficeQA Pro** (697 U.S. Treasury Bulletins, 10 model/harness configs) and **CUAD** (200 commercial contracts, 8 configs), the NDI + Drex stack cuts main-agent iterations by **53%** and **51%**, cuts main-agent input tokens by **57%** and **44%**, and lowers **total** cost per question (explicitly including Drex's own calls at published Drex Max pricing) by **43%** (0.742 USD → 0.422 USD) and **21%** (0.046 USD → 0.037 USD), with slightly higher mean accuracy (noting CUAD accuracy excludes failed runs).
+
+**Why it matters now.** Long-horizon document agents frequently hit an economic wall before an intelligence wall: on OfficeQA Pro, **7 of 10 saved agent iterations (70%)** and **491k of 604k saved input tokens (81%)** came purely from eliminating file-navigation overhead. Drex for Search is a concrete production pattern for the **System-1 / System-2 split**—using a cheap decision model to absorb parallel, high-fan-out relevance judgments so the expensive reasoning model only reads verified evidence.
+
+**What to skip on a first read.** Treat the exact headline numbers as **vendor-reported whole-stack results** (the raw and hybrid baselines ran on the datasets' published text rather than NDI-parsed PDFs, and although Nace publishes open weights for `drex-v2.0`, the evaluated Drex Max + NDI stack is closed). Focus on the **two-layer architecture**, the **navigation-savings breakdown**, and the **cascading-recall trade-off**.
+
+## Key idea
+
+### 1 · Why frontier agents waste most of their budget navigating
+
+When a reasoning agent searches an enterprise document store using standard tools (`grep`, file reads, or flat chunk search), two distinct cognitive jobs get fused into the same expensive autoregressive loop:
+
+1. **Navigation & triage:** deciding which folders, files, sections, spreadsheet tabs, and pages could possibly contain the answer.
+2. **Reasoning & synthesis:** reconciling numbers across tables, interpreting contract clauses, and computing a final answer.
+
+Paying frontier reasoning-model prices (and serial round-trip latency) for job #1 scales poorly as corpora grow.
+
+### 2 · NDI tree + recursive System-1 Drex calls
+
+Nace.AI splits the two jobs across two components:
+
+- **Nace Document Intelligence (NDI)** parses raw files (PDFs, tables, spreadsheets, charts) into an explicit hierarchy: **groups → files → sections / sheets → pages**.
+- **Drex** (a System-1 decision model) walks that hierarchy recursively in parallel fan-out calls. Because each Drex call scores relevance directly over structured node descriptions or page contents, **retrieval and relevance judgment happen inside the same System-1 pass**.
+
+Instead of issuing 15–20 exploratory file-search tool calls, the main reasoning agent asks the search layer for evidence, receives curated high-relevance pages/sections, and spends its turns verifying and synthesizing the answer.
+
+<KeyPoints>
+- **Large iteration and token reductions (whole-stack NDI + Drex):** across 10 configs on OfficeQA Pro and 8 configs on CUAD, the NDI + Drex stack cuts main-agent iterations by **53%** and **51%** and main-agent input tokens by **57%** and **44%**, while achieving slightly higher mean accuracy (CUAD mean accuracy excludes failed runs).
+- **Beats a strong hybrid-search baseline too:** compared directly against `pi-knowledge-search` (BM25 + dense embeddings + Reciprocal Rank Fusion over the published dataset text), NDI + Drex still cuts iterations and input tokens by **47% / 50%** on OfficeQA Pro and **50% / 44%** on CUAD.
+- **Total cost drops even with hundreds of Drex calls:** OfficeQA Pro averages **~580 Drex calls (1.35M tokens)** per question yet drops total cost **43%** (0.742 USD → 0.422 USD); CUAD averages **~30 Drex calls (145k tokens)** yet drops total cost **21%** (0.046 USD → 0.037 USD).
+- **Navigation dominates the savings:** on OfficeQA Pro, **7 of 10** saved agent iterations (70%) and **81%** (491k of 604k) of saved input tokens come purely from eliminating document navigation.
+</KeyPoints>
+
+## Reported results
+
+All metrics below are **vendor-reported whole-stack results** from Nace.AI's November 1, 2026 research report (and earlier Oct 26 BrowseComp-Plus announcement):
+
+| Benchmark | Corpus & scope | Iterations vs. baseline | Input tokens vs. baseline | Total cost / question (incl. Drex) | Drex load / notes |
+|---|---|---|---|---|---|
+| **OfficeQA Pro** | 697 U.S. Treasury Bulletins (10 model/harness configs) | **−53%** (−47% vs. hybrid BM25+dense+RRF) | **−57%** (−50% vs. hybrid) | **−43%** (0.742 USD → 0.422 USD) | ~580 calls, 1.35M tokens |
+| **CUAD** | 200 commercial contracts (8 configs) | **−51%** (−50% vs. hybrid BM25+dense+RRF) | **−44%** (−44% vs. hybrid) | **−21%** (0.046 USD → 0.037 USD) | ~30 calls, 145k tokens; accuracy excludes failed runs |
+| **BrowseComp-Plus** (Oct 26) | Fixed web-search corpus (with GPT-5) | — | — | — | Vendor reports **92.05%** accuracy at **12.6 searches / question** |
+
+**Why the cost drop is bigger on OfficeQA Pro than CUAD.** OfficeQA Pro requires hunting across nearly 700 dense numerical Treasury Bulletins, so the whole raw-harness answer costs ~0.742 USD per question—leaving massive navigation waste to remove relative to Drex's ~0.081 USD token overhead (at the Nov 1 Drex Max rate of 0.06 USD/M input tokens). CUAD questions average only ~0.046 USD end-to-end on the baseline, so Drex's ~0.0087 USD overhead consumes ~19% of the baseline budget before net savings begin.
+
+## Limitations & open questions
+
+- **Vendor-reported, confounded whole-stack comparison.** Raw and hybrid baselines ran over the datasets' published text while the Drex arm ran over PDFs parsed by NDI, so these results measure **NDI + Drex together** rather than isolating Drex's search policy over an identical representation. While Nace publishes open weights for [`drex-v2.0`](https://huggingface.co/nace-ai/drex-v2.0), the evaluated Drex Max + NDI search stack is proprietary and no peer-reviewed paper with full per-config confidence intervals has been released.
+- **Offline NDI ingestion cost is separate.** Parsing hundreds of complex PDFs and spreadsheets into a clean hierarchical tree adds ingestion latency, compute cost, and maintenance whenever source documents change.
+- **Cascading recall risk in trees.** Unlike flat retrieval, hierarchical pruning is multiplicative: if a System-1 gate misclassifies a relevant folder or section near the root, its child pages are never scored. Upper tree levels must use conservative, recall-first thresholds calibrated on labelled examples (see [Hamel & Saha](/learning-stack/decisions/evaluation/hamel-decision-model-evals/) and [selective decisions](/learning-stack/decisions/evaluation/selective-decisions/)).
+- **Latency fan-out.** Running ~580 Drex calls per question requires massive parallel batching and low tail latency from the System-1 endpoint; without high concurrency, wall-clock latency could erase the token-cost win.
+
+## Connections
+
+- **Decision-model landscape & alternatives:** compare Drex on the [decision-model landscape](/learning-stack/decisions/models/landscape/) against open-weight System-1 models ([Perplexity Decider v1.3](/learning-stack/decisions/models/perplexity-decider/), [Liquid d1 open checkpoints](/learning-stack/decisions/models/liquid-d1/)) and closed hosted APIs ([Gemini Decision 1](/learning-stack/decisions/models/gemini-decision-1/), [Jev](/learning-stack/decisions/models/jev/)), plus [other decision models](/learning-stack/decisions/models/other-decision-models/).
+- **System-1 in agentic search:** directly complements [SOARS & SearchJev](/learning-stack/ir/reasoning/soars-and-searchjev/) (using a System-1 model as a fast reranker inside multi-step search) and [routing and agents](/learning-stack/decisions/uses/routing-and-agents/).
+- **Structured trees vs. raw file grep:** contrast NDI's upfront tree parsing with file-system retrieval in [GrepMem & MIRIX 2](/learning-stack/agents/memory/grepmem-and-mirix2/).
+- **Evaluating search filters properly:** apply [Hamel & Saha's decision-model eval procedure](/learning-stack/decisions/evaluation/hamel-decision-model-evals/) and [BrowseComp-Plus](/learning-stack/evals/benchmarks/browsecomp-plus/) controlled ablations before trusting vendor claims.

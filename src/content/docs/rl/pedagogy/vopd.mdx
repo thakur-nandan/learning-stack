@@ -34,7 +34,7 @@ questions:
       - 'Plain OPD optimizes reverse KL toward p_T, which equals KL(p_θ ‖ p_ref) − E[d] for implicit teacher reward d(s,a) = log(p_T/p_ref); without extrapolation or verifier steering, the student is anchored near the teacher distribution.'
       - 'Adding a sparse scalar GRPO advantage directly to dense per-token OPD grades (OPD+GRPO) mixes a noisy episode-level signal with dense token-level distillation without telling the update when the teacher''s own log-ratio direction is trustworthy.'
       - 'VOPD instead projects the verifier advantage A_i^V onto the standardized cumulative teacher reward A_i^D within each prompt group to form c_x in [−1, 1], then applies that scalar to the dense token-level log-ratio log(p_T/p_ref) rather than using noisy sequence-level RL gradients directly.'
-      - 'Rao–Blackwellization replaces single-sample estimates of the extrapolation term with the expectation over the vocabulary (approximated over top-16 tokens in the experiments), lowering gradient variance while preserving dense per-token supervision.'
+      - 'Rao–Blackwellization replaces single-sample estimates of the extrapolation term with the expectation over the vocabulary (approximated over the student''s top-16 tokens in the experiments), lowering gradient variance while preserving dense per-token supervision.'
       - 'Because c_x varies substantially across prompt groups even when its mean stays positive, VOPD extrapolates past the teacher on prompts where verifier and teacher agree and pulls back toward p_ref where they disagree, letting the 4B student beat its 64.16 teacher.'
   - type: ablation
     q: 'In VOPD''s λ ablation on Qwen3-4B (AIME24 / AIME25), λ = −0.25 gives 70.02 / 65.42, λ = 0 gives 69.58 / 65.83, λ = 0.25 gives 73.33 / 68.12, λ = 0.5 gives 72.91 / 67.91, and λ = 0.75 gives 71.88 / 66.67. Interpret the shape of this curve and explain what fails at both ends (λ ≤ 0 and λ ≥ 0.75), as well as the role of the zero-variance fallback.'
@@ -42,7 +42,7 @@ questions:
       - 'λ = 0 turns off the extrapolation term completely, reducing VOPD to plain reverse-KL OPD (69.58 / 65.83); λ = −0.25 flips the sign when c_x > 0, pulling toward p_ref instead of extrapolating past the teacher.'
       - 'λ = 0.25 hits the peak (73.33 / 68.12), a +3.75 point jump on AIME24 and +2.29 on AIME25 over OPD.'
       - 'At λ = 0.5 and 0.75 performance declines (down to 71.88 / 66.67) because overly large λ c_x sharpens p_T^(1 + λ c_x) p_ref^(−λ c_x) too aggressively, over-amplifying teacher modes and harming exploration/generalization.'
-      - 'When all rollouts in a group receive the same verifier score, verifier variance is zero and A_i^V is undefined; falling back to a fixed λ = 0.25 keeps updates defined without dropping the prompt, though it temporarily loses prompt-specific calibration.'
+      - 'When all rollouts in a group receive the same verifier score, verifier variance is zero and A_i^V (hence c_x) is undefined; setting the effective extrapolation coefficient directly to 0.25 keeps updates defined without dropping the prompt, though it temporarily loses prompt-specific calibration.'
   - type: critique
     q: 'VOPD shows a Qwen3-4B student reaching 66.38 across eight math benchmarks versus its RL-trained Qwen3-4B teacher at 64.16. Identify the main methodological and scope limitations in this evaluation and design an experiment that would test whether VOPD''s advantage persists outside the paper''s setup.'
     covers:
@@ -56,13 +56,13 @@ questions:
       - 'Reverse-KL OPD minimizes KL(p_θ ‖ p_T) = KL(p_θ ‖ p_ref) − E[d(s,a)], where d(s,a) = log(p_T/p_ref) is the implicit teacher reward relative to the reference model; VOPD recovers OPD when λ = 0 or c_x = 0.'
       - 'ExOPD extrapolates from p_ref past p_T using a constant strength across all prompts, which equals VOPD when c_x is fixed to 1.'
       - 'GRPO supplies the group-standardized verifier advantage A_i^V across n rollouts per prompt, but instead of driving policy updates directly via sparse outcomes, VOPD uses A_i^V only to estimate the group correlation c_x with the standardized cumulative teacher reward A_i^D.'
-      - 'Compute overhead over plain OPD is one additional frozen forward pass per rollout through p_ref (plus verifier scoring and group rollouts), because d(s,a) = log(p_T/p_ref) cannot be computed without the pre-RL reference policy p_ref.'
+      - 'Compute overhead over plain OPD is one additional frozen forward pass per rollout through p_ref (the student''s frozen initialization in the paper''s setup, plus verifier scoring and group rollouts), because d(s,a) = log(p_T/p_ref) cannot be computed without evaluating p_ref.'
   - type: design
-    q: 'You have an RL-trained 32B coding teacher derived from a known SFT reference checkpoint, a unit-test verifier, and a 7B student you want to train on 8×A100-class hardware. Explain how you would configure VOPD, how you would handle prompts where all student rollouts fail unit tests, and what diagnostics you would log to decide between VOPD and fixed ExOPD.'
+    q: 'You have an RL-trained 32B coding teacher, a unit-test verifier, and a 7B student you want to train on 8×A100-class hardware. Explain how you would configure VOPD (including how to set p_ref per the paper''s setup vs. a teacher-ancestor variant), how you would handle prompts where all student rollouts fail unit tests, and what diagnostics you would log to decide between VOPD and fixed ExOPD.'
     covers:
-      - 'Teacher–reference pairing: use the exact SFT checkpoint from which the 32B teacher was RL-trained as p_ref so d(s,a) = log(p_T/p_ref) isolates the teacher''s RL improvement rather than pretraining mismatch; confirm shared tokenizer with the 7B student.'
-      - 'Cost control: compute top-16 (or similar top-k) Rao–Blackwellized expectations over teacher and reference log-probs, caching frozen p_T and p_ref prefill passes alongside vLLM rollouts in verl/FSDP.'
-      - 'Zero-variance handling: on hard coding prompts where all n rollouts fail tests (zero verifier variance), VOPD falls back to fixed λ = 0.25; monitor how often this triggers, because if 80% of prompts trigger the fallback, VOPD collapses toward fixed ExOPD.'
+      - 'Reference checkpoint p_ref: to reproduce the paper''s experimental setup, set p_ref to the 7B student''s frozen initialization (confirming a shared tokenizer with the 32B teacher). Using the 32B teacher''s own pre-RL SFT ancestor is a distinct proposed variant that changes implicit rewards, group correlations c_x, target distributions, and forward-pass memory/compute budget (running a second frozen 32B model instead of a frozen 7B model).'
+      - 'Cost control: compute Rao–Blackwellized expectations over the student''s top-16 tokens for teacher and reference log-probs, caching frozen p_T and p_ref prefill passes alongside vLLM rollouts in verl/FSDP.'
+      - 'Zero-variance handling: on hard coding prompts where all n rollouts fail tests (zero verifier variance, so c_x is undefined), VOPD sets the effective extrapolation coefficient directly to 0.25; monitor how often this triggers, because if 80% of prompts hit the fallback, VOPD collapses toward fixed ExOPD.'
       - 'Diagnostics: track the distribution (not just the mean) of c_x across prompt groups, token entropy, and held-out pass rates across λ in {0, 0.25, 0.5}; prefer VOPD over ExOPD when c_x shows wide spread (including negative-agreement groups where fixed extrapolation over-amplifies bad teacher modes).'
 ---
 
@@ -74,7 +74,7 @@ import KeyPoints from '../../../../components/KeyPoints.astro';
 
 ## Key idea
 
-**Implicit teacher reward.** Let $p_T$ be the RL-trained teacher and $p_{\text{ref}}$ be the frozen reference policy before RL. Define the token-level implicit teacher reward as
+**Implicit teacher reward.** Let $p_T$ be the RL-trained teacher and $p_{\text{ref}}$ be the frozen reference policy — in the paper's experimental setup (`2611.30325v1`), **$p_{\text{ref}}$ is the student's frozen initialization** (which is distinct from the teacher's pre-RL SFT ancestor in cross-size 4B→1.7B transfer). Define the token-level implicit teacher reward as
 
 $$
 d(s, a) = \log \frac{p_T(a \mid s)}{p_{\text{ref}}(a \mid s)}.
@@ -92,9 +92,9 @@ $$
 c_x = \frac{1}{n} \sum_{i=1}^n A_i^V A_i^D \in [-1, 1],
 $$
 
-which is the within-group correlation between verifier success and the teacher's implicit reward. When the within-group verifier variance is zero (all rollouts pass or all fail), VOPD falls back to a fixed extrapolation strength $\lambda = 0.25$.
+which is the within-group correlation between verifier success and the teacher's implicit reward. When the within-group verifier variance is zero (all rollouts pass or all fail, leaving $c_x$ undefined), VOPD sets the **effective extrapolation coefficient directly to $0.25$**.
 
-**Rao–Blackwellized loss and adaptive ExOPD equivalence.** VOPD evaluates the extrapolation term in expectation over the vocabulary (Rao–Blackwellized, approximated over the top-16 tokens in practice):
+**Rao–Blackwellized loss and adaptive ExOPD equivalence.** VOPD evaluates the extrapolation term in expectation over the vocabulary (Rao–Blackwellized, approximated over the **student's top-16 tokens** in practice):
 
 $$
 \ell_{\text{VOPD}}(\theta) = \mathrm{KL}(p_\theta \| p_T) - \lambda c_x \sum_a p_\theta(a \mid s) \log \frac{p_T(a \mid s)}{p_{\text{ref}}(a \mid s)}.
@@ -117,8 +117,8 @@ The only added model evaluation compared to plain OPD is one frozen forward pass
 - **Implicit teacher reward:** $d(s,a) = \log(p_T / p_{\text{ref}})$ recasts reverse-KL OPD as $\mathrm{KL}(p_\theta \| p_{\text{ref}}) - \mathbb{E}[d]$.
 - **Per-prompt verifier gate:** $c_x = \frac{1}{n}\sum A_i^V A_i^D \in [-1, 1]$ measures whether the teacher's implicit reward agrees with the verifier on each prompt group.
 - **Adaptive ExOPD:** $\ell_{\text{VOPD}}$ equals reverse-KL to $q \propto p_T^{1 + \lambda c_x} p_{\text{ref}}^{-\lambda c_x}$, generalizing both OPD ($c_x = 0$) and ExOPD ($c_x = 1$).
-- **Low-variance dense updates:** Rao–Blackwellization over the vocabulary (top-16 approximation) keeps dense token-level supervision instead of injecting noisy episode-level RL gradients directly.
-- **Minimal extra compute:** requires only one frozen forward pass through $p_{\text{ref}}$, falling back to fixed $\lambda = 0.25$ when within-group verifier variance is zero.
+- **Low-variance dense updates:** Rao–Blackwellization over the vocabulary (approximated over the student's top-16 tokens) keeps dense token-level supervision instead of injecting noisy episode-level RL gradients directly.
+- **Minimal extra compute:** requires only one frozen forward pass through $p_{\text{ref}}$ (the student's frozen initialization), setting the effective extrapolation coefficient directly to $0.25$ when within-group verifier variance is zero.
 </KeyPoints>
 
 ## Key results
