@@ -1,0 +1,141 @@
+---
+title: 'Inkling 2 Mini: Looped Decoder MoE and Variable-Depth Monitorability'
+description: 'Thinking Machines Lab''s 26.4B-total / 3.4B-active looped MoE (Apache-2.0) that runs its middle 12 layers three times for 48 layer applications, trained with SFT, 2.2T tokens of RL and OPD alignment, alongside a variable-loop research checkpoint studying latent reasoning and CoT monitorability.'
+sidebar:
+  label: Inkling 2 Mini
+  order: 32
+paper:
+  kind: blog
+  authors: Thinking Machines Lab
+  year: 2026
+  links:
+    blog: https://thinkingmachines.ai/news/inkling-2-mini/
+    site: https://thinkingmachines.ai/model-card/inkling-2-mini/
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/reports/inkling-2-small, pretraining/architecture/recycler]
+  tags: [moe, looped-transformer, recurrent-depth, nvfp4, mxfp8, multimodal, agentic-rl, opd, cot-monitorability]
+  minutes: 45
+  rubric: { F: 2, S: 2, L: 2, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Inkling 2 Mini has 24 unique MoE layers where the middle 12 layers run k = 3 times with shared weights, giving 3.4B active parameters at k = 1 and 5.4B "effective active" parameters at k = 3 (about +1.0B per extra loop). Verify the total layer applications at k = 1, 3 and 10, estimate the effective active parameter compute at k = 10 under the +1.0B-per-loop model, and explain why weight memory stays near 20 GB even as k grows.'
+    covers:
+      - 'Unique layers are 6 prelude + 12 middle + 6 postlude = 24. Total layer applications are 12 + 12·k: 24 at k = 1, 48 at k = 3, and 132 at k = 10.'
+      - 'At k = 1, 3.4B parameters are active; each extra loop re-applies the 12 middle layers, adding ~1.0B active compute per pass, giving 3.4 + 2·1.0 = 5.4B at k = 3 and 3.4 + 9·1.0 = 12.4B effective active parameters at k = 10.'
+      - 'Because the middle 12 layers share weights across all loop passes, total stored parameters stay fixed at 26.4B (~20 GB in mostly NVFP4 with the last 4 layers in MXFP8).'
+      - 'In memory-bandwidth-bound decoding, reusing weights already in cache or keeping total weights at 20 GB trades extra compute for depth without growing the model''s HBM weight footprint, though KV cache and serial latency still scale with the loop design.'
+  - type: mechanism
+    q: 'Why does looping the middle 12 layers help Inkling 2 Mini on serial reasoning and long-context tasks (GraphWalks BFS, MRCR v2) while giving little or no gain on factual knowledge tasks (AA-Omniscience, SimpleQA Verified)? Connect this to what Goodfire''s preliminary interpretability study observes about attention residuals across loops.'
+    covers:
+      - 'Looping increases effective computational depth (48 layer applications instead of 24) without adding new stored parameters (still 26.4B total).'
+      - 'Multi-step reasoning, graph traversal (GraphWalks BFS), and long-context aggregation (MRCR v2) are bottlenecked by serial computation depth per token, so extra passes through the middle layers refine intermediate state.'
+      - 'Closed-book factual recall (AA-Omniscience, SimpleQA Verified) is bottlenecked by parameter capacity for storing facts; reusing the same weights 3× does not add new stored knowledge.'
+      - 'Goodfire''s preliminary analysis notes that attention residuals let each layer''s input decompose as a weighted sum of earlier outputs, and across loops a layer can write to itself or read from outputs produced by "later" layers in the previous iteration, supporting iterative state refinement.'
+  - type: ablation
+    q: 'In the variable-loop study (TML-d24-varloop-research), the model is trained up to 5 loops and evaluated from 1 to 10 loops. Contrast what happens across loop counts for (a) no-CoT time horizon, (b) serial reasoning beyond 5 loops, and (c) chain-of-thought length and legibility. What would break if loop depth were fixed at k = 3 during training instead?'
+    covers:
+      - 'No-CoT time horizon more than doubles from 16s at 1 loop to 37s at 3 loops, showing that latent depth absorbs some multi-step work that would otherwise require external tokens.'
+      - 'Serial reasoning continues to improve out to 10 loops even though training stopped at 5, demonstrating depth extrapolation.'
+      - 'With more loops, emitted CoT becomes shorter yet remains legible, and at this scale monitorability does not meaningfully degrade nor does sabotage increase.'
+      - 'Training at a fixed k = 3 gives the model no incentive to produce usable representations at intermediate iterations (k = 1, 2) or to remain stable when iterated further (k > 3), removing test-time depth control.'
+  - type: critique
+    q: 'Thinking Machines reports DeepSWE v1.1 48.2% and Vals Index v2.2 46.5%, calling Inkling 2 Mini the best open model under 100B total while noting Qwen3.8-27B leads on some benchmarks. Identify the main confounds when comparing a 26.4B-total looped MoE against dense ~30B models and larger-active MoEs, and specify the missing comparison needed to isolate the value of looping.'
+    covers:
+      - 'Total parameters (26.4B) hide effective compute (5.4B active across 48 layer applications) and post-training scale (2.2T tokens of RL over 2,000 steps plus OPD), which can easily outweigh architectural differences.'
+      - 'Comparing against dense 27B–31B baselines (Qwen3.8-27B, Gemma 4 31B) confounds MoE sparsity, NVFP4/MXFP8 numerics, training data, and RL compute with looping.'
+      - 'Because looping adds serial compute per token while keeping weights at 20 GB, comparing by total parameters favors looped models on memory while ignoring decode latency per token.'
+      - 'To isolate looping, you need a matched-compute, matched-RL-budget non-looped control (either a 48-unique-layer MoE or a wider/deeper standard MoE) trained on the identical data and RL pipeline — exactly the question LoopTitan raises.'
+  - type: design
+    q: 'You are deploying Inkling 2 Mini (~20 GB footprint) on a single high-memory workstation GPU for an interactive coding and document-search assistant, with access to a variable-loop checkpoint. Design a dynamic loop-count routing policy that chooses k ∈ {1, 3, 6} per query or turn, and explain how you would evaluate its latency–accuracy trade-off and monitorability risk.'
+    covers:
+      - 'Route lookup, chat, and closed-book factual turns to k = 1 (3.4B active) since looping does not improve knowledge recall and saves ~37% active compute relative to k = 3.'
+      - 'Use k = 3 (5.4B effective active) as the default for standard coding and multi-document retrieval synthesis (MRCR-like tasks), and escalate to k = 6 only on hard serial-reasoning or debugging turns where latency budget permits.'
+      - 'Validate on a latency-vs-accuracy Pareto frontier (time-to-first-token, decode tokens/s, end-to-end task completion) rather than accuracy alone, because each loop adds serial layer depth.'
+      - 'Track CoT length compression and run an automated CoT monitor across k = 1, 3, 6 to verify that higher loop counts do not silently hide reasoning or increase unmonitored failure modes on your domain.'
+  - type: connect
+    q: 'Compare how Inkling 2 Mini, Recycler and Inkling 2 Small add effective computation or capacity for reasoning. Contrast where recurrence happens (within-token vertical loops vs cross-token horizontal recycling vs no recurrence), what each costs at prefill and decode, and how their RL recipes relate.'
+    covers:
+      - 'Inkling 2 Mini loops its middle 12 layers vertically k = 3 times per token (shared weights, 48 layer applications, 26.4B total / 5.4B effective active), keeping weights compact (~20 GB) at the cost of extra per-token compute at both prefill and decode.'
+      - 'Recycler feeds the previous token''s top hidden state horizontally into the next token''s embedding: decode is nearly free, but k = 2 prefill roughly doubles prompt compute and training depth is approximated with 2 parallel passes.'
+      - 'Inkling 2 Small is a non-looped 48-layer MoE (594B total / 17B active) with 22× more total parameters; both Inkling 2 models use native NVFP4 training/serving, large-scale RL (3T+ tokens / 1,075 steps for Small; 2.2T tokens / 2,000 steps for Mini) and OPD alignment.'
+      - 'Inkling 2 Mini sits at the intersection of compact weights and latent serial depth: it gets Inkling 2 Small''s 48-layer depth at 1/22 the parameter count, trading factual capacity for serial compute.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Inkling 2 Mini (Thinking Machines Lab, November 20, 2026) is the first production open-weight model (Apache-2.0) built around a **looped decoder**. It has **26.4B total** parameters and **3.4B active** parameters per single pass, arranged as 24 MoE layers in 4 blocks where the middle 12 layers (layers 7–18) run **3 times with shared weights** — giving **48 layer applications** and **5.4B "effective active"** parameters while keeping the deployed footprint near **20 GB** (mostly native NVFP4, last 4 layers in MXFP8). Post-training combines SFT, **2.2T tokens of RL over 2,000 steps**, and on-policy distillation (OPD) for alignment. Alongside the production model, Thinking Machines released a variable-loop research model (`TML-d24-varloop-research`) to study whether latent looping erodes chain-of-thought monitorability.
+
+**What to skip on a first read.** If you only want the architectural takeaway, read Key Idea sections 1 and 2 and the benchmark caveats; skip the interpretability detail in section 4 until you are comparing looped models side by side on the [Looped Transformers](/learning-stack/pretraining/architecture/looped-transformers/) synthesis page.
+
+## Key idea
+
+**1 · Trading weights for vertical depth.** A standard Transformer fixes its compute depth equal to its unique layer count: a 48-layer model stores 48 distinct sets of weights. A **looped transformer** instead reuses a middle block of weights multiple times on the same token before emitting a logit.
+
+Intuitively, think of the unique layers as a workshop's set of tools and the loop count $k$ as how many passes you make over the workpiece before moving on:
+
+- **Total unique layers:** 24 decoder-only MoE layers (4 blocks of 6; 8 of 128 experts routed per token; hybrid local/global attention; 1M context; text + image in, text out).
+- **Looped core:** the middle 12 layers (layers 7–18) execute $k = 3$ times with shared weights, connected with **attention residuals**.
+- **Effective depth:** $6 + 3 \times 12 + 6 = 48$ layer applications — matching the depth of [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/) (594B total / 17B active) at roughly 1/22 of the parameter count.
+- **Worked parameter-vs-compute math:** one pass activates 3.4B parameters, and each extra pass through the middle 12 layers adds roughly 1.0B active parameters:
+
+$$
+N_{\text{eff-active}}(k) \approx 3.4\text{B} + (k - 1)\cdot 1.0\text{B}, \qquad L_{\text{eff}}(k) = 12 + 12k.
+$$
+
+| Loop count $k$ | Unique layers | Layer applications $L_{\text{eff}}$ | Stored params (footprint) | Effective active params |
+|---|---|---|---|---|
+| 1 | 24 | 24 | 26.4B (~20 GB) | 3.4B |
+| 3 (production) | 24 | 48 | 26.4B (~20 GB) | 5.4B |
+| 5 (varloop train max) | 24 | 72 | 26.4B (~20 GB) | 7.4B (extrapolated proxy) |
+| 10 (varloop eval max) | 24 | 132 | 26.4B (~20 GB) | 12.4B (extrapolated proxy) |
+
+*Note:* Thinking Machines directly states 3.4B active, 5.4B effective active at $k=3$, and ~1.0B per extra loop; the $k=5$ and $k=10$ active-parameter numbers in the table are linear arithmetic from that stated +1.0B-per-loop increment.
+
+**2 · Precision and post-training recipe.** Inkling 2 Mini runs mostly in **native NVFP4**, keeping the **last 4 layers in MXFP8** for numerical stability (matching the mixed 4-bit/8-bit training recipe in Thinking Machines' [End-to-End 4-Bit Training](/learning-stack/pretraining/optimization/end-to-end-4bit-and-distill-opt/) post). Post-training follows three stages:
+1. **SFT** to initialize instruction and agent formatting;
+2. **Large-scale RL** over **2.2T tokens and 2,000 steps** (comparable in token scale to [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/)'s 3T+ tokens over 1,075 steps, spread across nearly twice as many updates);
+3. **OPD (on-policy distillation)** for alignment.
+
+<KeyPoints>
+- **First production open looped decoder:** Apache-2.0 weights on Hugging Face (`thinkingmachines/Inkling-2-Mini`, created Nov 17, modified Nov 24, 2026), ~20 GB footprint, 1M context, multimodal text+image input.
+- **Depth helps reasoning, not fact storage:** looping boosts serial reasoning and long-context tasks (GraphWalks BFS, MRCR v2), while closed-book knowledge tasks (AA-Omniscience, SimpleQA Verified) do not gain from extra passes.
+- **Variable-loop research variant:** `TML-d24-varloop-research` (trained up to 5 loops) extrapolates serial reasoning out to 10 loops at test time.
+- **Monitorability finding:** no-CoT time horizon more than doubles from 16s (1 loop) to 37s (3 loops), CoT shrinks yet stays legible, and Thinking Machines reports no increase in sabotage and no meaningful monitorability drop at this scale.
+</KeyPoints>
+
+**3 · The variable-loop monitorability study (`TML-d24-varloop-research`).** A central safety question for recurrent-depth models is whether doing more thinking inside hidden states lets a model hide reasoning from chain-of-thought (CoT) monitors. Thinking Machines released a companion variable-loop checkpoint (`https://thinkingmachines.ai/model-card/tml-d24-varloop-research/`) trained up to 5 loops and probed it up to 10:
+- **Latent reasoning grows:** without any CoT tokens, the model's solvable task time horizon rose from **16s at 1 pass to 37s at 3 passes**.
+- **Depth extrapolation holds:** serial reasoning kept improving up to **10 loops**, double the 5-loop training maximum.
+- **Task split:** gains concentrated in serial reasoning and long-context retrieval/aggregation (**GraphWalks BFS**, **MRCR v2**), whereas factual recall benchmarks (**AA-Omniscience**, **SimpleQA Verified**) stayed flat — matching the intuition that looping buys computation steps, not memorized encyclopedia entries.
+- **CoT safety check:** emitted CoTs became shorter as loop count increased, yet remained legible, with no observed rise in sabotage and no meaningful drop in CoT monitorability at Mini's scale.
+
+**4 · Companion mechanistic view (Goodfire, Nov 20, 2026).** On launch day, Goodfire published a preliminary interpretability note, [*Interpreting Inkling 2 Mini*](https://www.goodfire.com/research/interpreting-inkling-2-mini) (Andrew Lee, Kamesh Krishnamurthy, Jack Merullo, Dan Balsam, Ekdeep Singh Lubana). Because Inkling 2 Mini uses **attention residuals**, any layer's input decomposes as a weighted sum of earlier layer outputs. In a looped block, that creates two unusual circuits: a layer can **write to itself** across iterations, and an earlier layer in loop $t+1$ can **read from "future" layers** (higher layer indices) written during loop $t$. The authors flag these observations as preliminary.
+
+## What the numbers say
+
+All launch numbers below are **vendor-reported** from Thinking Machines' November 20, 2026 blog post:
+
+| Metric / comparison | Reported result | Caveat / context |
+|---|---|---|
+| DeepSWE v1.1 | **48.2%** | Vendor-reported; compare Inkling 2 Small at 72.1% (17B/594B) |
+| Vals Index v2.2 | **46.5%** | Vendor-reported; compare Inkling 2 Small at 56.1% |
+| Under-100B open positioning | Claimed best overall under 100B total | Compared against Gemma 4 31B, Muse Glimmer, Qwen3.8-27B, Nemotron 3.5 Super VL; **Qwen3.8-27B is ahead on some benchmarks** |
+| No-CoT time horizon (`TML-d24-varloop-research`) | **16s → 37s** (1 → 3 loops) | Companion research variant, not the fixed-3-loop production weights |
+| Serial reasoning extrapolation | Improves to **10 loops** (trained to 5) | Demonstrates test-time depth scaling on serial tasks |
+
+## What to be careful about
+
+- **Total parameters vs effective compute.** Grouping Inkling 2 Mini with "sub-100B" models is fair on memory footprint (~20 GB), but its 2.2T-token RL run and 48 layer applications pack far more training and per-token serial compute than a typical 24-layer 26B model.
+- **No matched non-looped control in the blog.** The launch post does not report an equal-FLOP, equal-RL-budget 48-unique-layer MoE baseline. Keep this alongside the counter-evidence from LoopTitan on the [Looped Transformers](/learning-stack/pretraining/architecture/looped-transformers/) page.
+- **Scale caveat on monitorability.** "No meaningful drop in monitorability at this scale" does not guarantee safety for frontier looped models; a 2.3× jump in no-CoT horizon (16s → 37s) at 26.4B shows that latent compute already carries real multi-step work.
+- **Preliminary interpretability.** Goodfire's attention-residual decomposition is a same-day exploratory study, not yet a full causal circuit proof.
+
+## Connections
+
+- **Family sibling:** [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/) (594B total / 17B active, 48 unique layers) shares the NVFP4 numerics, large-scale RL, and OPD alignment stack.
+- **Broader architecture wave:** [Looped Transformers (Nov 2026)](/learning-stack/pretraining/architecture/looped-transformers/) puts Inkling 2 Mini beside GLM-5.4, MoLT, Scaling Looped MoE, Sparrow, and the LoopTitan counter-evidence.
+- **Horizontal vs vertical recurrence:** [Recycler](/learning-stack/pretraining/architecture/recycler/) recycles hidden states across *tokens* rather than looping layers vertically within one token.
+- **Numerics:** [End-to-End 4-Bit Training](/learning-stack/pretraining/optimization/end-to-end-4bit-and-distill-opt/) covers Thinking Machines' NVFP4/MXFP8 training recipe.
+- **Post-training & safety:** [On-Policy Distillation](/learning-stack/rl/pedagogy/on-policy-distillation/) for OPD alignment; [CoT Monitorability](/learning-stack/rl/reward-hacking/cot-monitorability/) for why no-CoT horizon and shorter CoTs matter; [SimpleQA](/learning-stack/evals/benchmarks/simpleqa/) for the factual-recall benchmark where looping does not help.

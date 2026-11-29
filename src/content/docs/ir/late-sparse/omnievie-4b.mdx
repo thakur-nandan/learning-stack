@@ -1,0 +1,99 @@
+---
+title: 'OmniEVIE-4B: Evidence-Vector-Informed Multi-Modal Multi-Vector Retrieval'
+description: Tencent's 4.5B multimodal multi-vector embedder compresses each text, image, document, video, or tool record to at most 128×64 int8 vectors (8.82 GiB per million records), runs a 3-stage coarse-to-fine search in 54.2 ms at 1M records, and localises hits to page regions or video spans.
+sidebar:
+  label: OmniEVIE-4B
+  order: 75
+paper:
+  kind: paper
+  authors: Zifei Wang, Wei Wen, Qiang Ji, Qian-Wen Zhang, Ruizhi Qiao, He Liu, Xing Sun, Qiang Lin
+  year: 2026
+  venue: arXiv (Nov 24, 2026; Tencent)
+  arxiv: '2611.32203'
+  links:
+    paper: https://arxiv.org/abs/2611.32203
+    code: https://github.com/Tencent/OmniEVIE
+    site: https://huggingface.co/tencent/OmniEVIE-4B
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colbertv2, ir/late-sparse/colpali, ir/late-sparse/pplx-embed-v2-late]
+  tags: [multi-vector, late-interaction, multimodal, quantization, video-localization, vidore, mmeb, tencent]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'OmniEVIE-4B stores at most K = 128 int8 vectors of dimension d = 64 per record, reporting 9,472 bytes per record and 8.82 GiB per million records. (a) Compute the raw payload size of 128 × 64 int8 values, compare it to 9,472 bytes, and check the 1M-record GiB conversion (1 GiB = 2^30 bytes). (b) Compare that storage against a single 4,096-d fp16 dense vector per record and against an uncompressed 1,024-token × 128-d fp16 ColPali-style visual-document representation.'
+    covers:
+      - '(a) Raw int8 vectors: 128 × 64 × 1 B = 8,192 bytes. The remaining 9,472 − 8,192 = 1,280 bytes cover per-record metadata/auxiliaries (such as the mean vector, 1-bit sign vectors, and quantisation scales needed by the 3-stage index).'
+      - '1,000,000 × 9,472 B = 9.472 × 10^9 B; dividing by 2^30 = 1,073,741,824 gives 8.8215 GiB, matching the reported 8.82 GiB per million records.'
+      - '(b) A single 4,096-d fp16 dense vector takes 4,096 × 2 = 8,192 bytes (7.63 GiB/M), so OmniEVIE''s full 3-stage multi-vector record is only ~1.16× larger than one 4096-d fp16 vector.'
+      - 'An uncompressed 1,024 × 128 fp16 page representation takes 262,144 bytes (244 GiB/M)—roughly 27.7× larger than OmniEVIE''s 9,472-byte record.'
+  - type: mechanism
+    q: 'OmniEVIE-4B runs a three-stage search (mean vector → 1-bit signs → int8 multi-vectors) and applies ST-HAC candidate compression during training rather than only at indexing time. Explain why matching the training representation to the index compression matters, and how the 3-stage cascade preserves both retrieval speed and span/region localisation.'
+    covers:
+      - 'If a multi-vector model is trained only on uncompressed token sequences and clustered/merged post-hoc to K <= 128 vectors at index time, token pooling shifts the geometry and drops fine-grained evidence vectors.'
+      - 'Running ST-HAC candidate compression during training forces the model and its saliency gate to concentrate discriminative evidence into the <= 128 surviving cluster vectors that will actually sit in the index.'
+      - 'Stage 1 (mean vector) acts as a fast single-vector coarse filter over millions of records; Stage 2 (1-bit signs) does cheap bitwise Hamming/XNOR multi-vector pruning; Stage 3 (int8 MaxSim over <= 128 × 64 vectors) scores only the shortlisted candidates.'
+      - 'Because the Stage-3 vectors retain spatial/temporal provenance (page regions or video intervals) after ST-HAC clustering, the winning MaxSim vector directly localises the evidence span without a separate grounding model.'
+  - type: ablation
+    q: 'On MMEB-V3 (190 tasks), OmniEVIE-4B scores 60.68 with full d = 2,048 representations and 60.06 with its compressed K128×d64 int8 index—a drop of only 0.62 points while cutting latency 236× at 1M records and 532× at 5M records versus full int8 MaxSim. Predict which modalities or task types suffer most from that 0.62-point compression gap and from the Stage-1 mean-vector filter, and design an ablation to diagnose where errors enter.'
+    covers:
+      - 'Two distinct error sources exist: representation compression (d = 2,048 → 128×64 int8) and 3-stage approximate candidate pruning (mean vector + 1-bit signs dropping true positives before Stage 3).'
+      - 'Dense text-heavy visual documents (small table cells or footnotes in ViDoRe) and long multi-event videos are most vulnerable to Stage-1 mean-vector dilution, because a small relevant region averages out inside a global mean vector.'
+      - 'Diagnostic ablation: compare exact int8 MaxSim (no Stage-1/2 pruning) against full 3-stage search to separate compression loss from recall@K loss at Stage 1 and Stage 2, broken down by modality (text, image, VisDoc, video, tools) and document/video length.'
+  - type: critique
+    q: 'OmniEVIE reports 54.2 ms query latency at 1M records (11.1× faster than exact 4,096-d single-vector search and 236× faster than full int8 MaxSim) and 62.96 on ViDoRe V3. Identify the key apples-to-apples questions you must resolve before concluding OmniEVIE is faster than dense retrieval or stronger than competing late-interaction models.'
+    covers:
+      - 'The 11.1× and 25.3× dense speedups are against *exact* brute-force 4,096-d search, not against an ANN index (HNSW/IVF-PQ) or a smaller 768-d/1,024-d dense index at matched recall.'
+      - 'All reported benchmark and latency numbers come from the paper abstract (vendor-reported) without independent verification of hardware, query batch size, threading, or recall-vs-exact targets for Stages 1–2.'
+      - 'On ViDoRe V3, compare against peer late-interaction systems under the same split and storage budget (for instance, pplx-embed-v2-late 9B reports 65.2 and EVIE-8B 66.4 on ViDoRe-V3 images at larger parameter and storage footprints).'
+      - 'QVHighlights localisation (78.0% peak hit; 94.3% span intersection for 18% video length) should be checked against a uniform-span baseline and specialised temporal-grounding baselines, not only random 44.9%.'
+  - type: design
+    q: 'You are building a multimodal enterprise search index over 5M records (a mix of scanned PDFs, slide decks, and recorded training videos) with a 150 ms retrieval budget and a requirement to jump directly to the matching slide region or video timestamp. Evaluate OmniEVIE-4B against a single-vector multimodal embedder plus a separate grounding model, computing index memory and listing the production risks to test.'
+    covers:
+      - 'Index memory at 5M records: 5 × 8.82 GiB ≈ 44.1 GiB for OmniEVIE''s 9,472-byte records—small enough to stay resident in RAM on a single modern server.'
+      - 'Latency fits the budget on paper: OmniEVIE reports 120.2 ms at 5M records (leaving ~30 ms headroom for query encoding and network overhead, so query-encoding latency for the 4.5B backbone must be budgeted explicitly).'
+      - 'Unified retrieval + localisation avoids running a second VLM grounding pass over every retrieved video or PDF page; QVHighlights shows 78.0% peak accuracy and 94.3% span overlap using the returned multi-vectors directly.'
+      - 'Key production tests: measure 4.5B query-encoding latency under concurrency, verify Stage-1 mean-vector recall on long videos (where a short clip can be diluted in the mean), and check tool/PDF OCR-heavy slices where 64-d int8 quantisation may lose fine text.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** **OmniEVIE-4B** (*Evidence-Vector-Informed Embedding for Multi-modal Retrieval*; Tencent, arXiv `2611.32203`, Nov 24, 2026) is an open-weight **4.5B multimodal multi-vector embedder** covering text, images, visual documents, video, and tools. Each record is compressed to at most **128 int8 vectors of dimension 64** (**9,472 bytes/record**, **8.82 GiB per million records**) and searched via a **three-stage cascade** (mean vector $\rightarrow$ 1-bit signs $\rightarrow$ int8 multi-vectors). On vendor-reported abstract benchmarks, the compressed index scores **60.06** on MMEB-V3 (vs **60.68** full $d=2048$), **77.96** on MMEB-V2, and **62.96** on ViDoRe V3, while running in **54.2 ms at 1M records** and localising hits directly to page regions or video spans.
+
+**Why it matters now.** Multi-vector late interaction ([ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/), [ColPali](/learning-stack/ir/late-sparse/colpali/), [pplx-embed-v2-late](/learning-stack/ir/late-sparse/pplx-embed-v2-late/)) excels on visual documents and fine-grained matching, but raw token-level vectors blow up index memory and MaxSim latency—especially for video. OmniEVIE brings multi-vector storage down to roughly the footprint of a single 4,096-d fp16 vector while keeping the spatial and temporal localisation that single-vector embeddings throw away.
+
+## Architecture, index, and training recipe
+
+<KeyPoints>
+- **Compact multi-vector footprint.** Every indexed record (text, image, visual document, video, or tool) stores at most **$K = 128$ int8 vectors of dimension $d = 64$**, totalling **9,472 bytes per record** (**8.82 GiB per million records**).
+- **Three-stage coarse-to-fine search.** Queries cascade through (1) a **mean vector** coarse filter, (2) **1-bit sign** pruning, and (3) **int8 multi-vector** scoring. Because the surviving vectors preserve spatial/temporal mapping, matching vectors localise directly to a **page region** or **video interval**.
+- **Train–index alignment via ST-HAC.** Rather than compressing token vectors only after training, OmniEVIE applies **ST-HAC candidate compression during training** together with a **saliency gate**, forcing the model to pack evidence into the $\le 128$ indexed vectors.
+- **Evidence-aware negatives and merging.** Training uses a **three-grade evidence check** to filter false negatives, **dynamic sampling** driven by the baseline–teacher gap, and **block-wise merging** of stage and specialist models.
+- **Open artifacts.** Weights ([`tencent/OmniEVIE-4B`](https://huggingface.co/tencent/OmniEVIE-4B)) and code ([`Tencent/OmniEVIE`](https://github.com/Tencent/OmniEVIE)) were released alongside the paper.
+</KeyPoints>
+
+## Vendor-reported results (arXiv abstract)
+
+All figures below come from the paper's arXiv abstract and have not yet been independently reproduced:
+
+| Benchmark / metric | OmniEVIE-4B result | Comparator / note |
+|---|---|---|
+| **MMEB-V3** (190 tasks) | **60.06** ($K128 \times d64$ int8) | **60.68** with full $d = 2048$ (only 0.62-pt compression loss) |
+| **MMEB-V2** (78 tasks) | **77.96** | Multimodal retrieval & classification suite |
+| **ViDoRe V3** (48 tasks) | **62.96** | Visual document retrieval |
+| **Latency @ 1M records** | **54.2 ms** | **11.1×** faster than exact 4,096-d single-vector; **236×** faster than full int8 MaxSim |
+| **Latency @ 5M records** | **120.2 ms** | **25.3×** faster than exact 4,096-d single-vector; **532×** faster than full int8 MaxSim |
+| **QVHighlights** (1,083 queries) | **78.0%** peak in segment; **94.3%** span overlap | Returned span averages **18%** of video length (vs **44.9%** random overlap) |
+
+## Caveats and open questions
+
+- **Exact dense baseline in latency ratios.** The 11.1× and 25.3× latency speedups compare OmniEVIE's 3-stage approximate cascade against *exact* 4,096-d single-vector search, not against an ANN-indexed (HNSW / IVF-PQ) or smaller-dimension dense baseline at matched recall.
+- **Query-encoding cost.** At 4.5B parameters, online query encoding adds non-trivial GPU compute compared with small query encoders (such as `pplx-embed-v2-late`'s 0.6B query path); total serving latency must sum query encoding and the 54–120 ms index search.
+- **Stage-1 dilution on long inputs.** Using a single mean vector as Stage 1 is fast, but when a small relevant cue sits inside a very long video or dense multi-page document, mean-vector recall becomes the ceiling for Stages 2 and 3.
+
+## Connections
+
+- **Multi-vector lineage:** [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/) and [PLAID](/learning-stack/ir/late-sparse/plaid/) introduced residual compression and centroid-pruned multi-stage search for text; [ColPali](/learning-stack/ir/late-sparse/colpali/) extended late interaction to document images; [pplx-embed-v2-late](/learning-stack/ir/late-sparse/pplx-embed-v2-late/) explores asymmetric 0.6B/9B multimodal late interaction.
+- **Single-vector multimodal peers:** compare against [EmbeddingGemma 2](/learning-stack/ir/embeddings/embeddinggemma-2/) (744M single-vector on-device multimodal embedder) on the trade-off between single-vector simplicity and multi-vector region/span localisation.

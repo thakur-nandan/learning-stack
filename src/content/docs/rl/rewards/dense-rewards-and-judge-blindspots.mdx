@@ -1,0 +1,111 @@
+---
+title: 'Dense Process Rewards vs. GRPO & Judge Blind Spots'
+description: 'Synthesizes November 2026 reward-design findings: across 1,668 matched-compute runs none of four dense reward variants beats plain GRPO, while 814 judge-RL runs show LLM judge blind spots transfer to policies even when factual knowledge does not.'
+sidebar:
+  label: Dense rewards & judge blind spots
+  order: 82
+paper:
+  kind: paper
+  authors: 'Vikash Singh et al.; Liang Yue, Eric A. Vance'
+  year: 2026
+  arxiv: '2611.13560'
+  links:
+    paper: https://arxiv.org/abs/2611.13560
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/rewards/outcome-vs-process, rl/rewards/rubrics-as-rewards, rl/reasoning/deepseekmath-grpo]
+  tags: [process-rewards, grpo, compute-budget, llm-as-judge, rubrics, reward-modeling]
+  minutes: 35
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'In Singh et al. (2611.13560), Monte-Carlo (MC) process rewards beat plain GRPO per optimizer update, yet finish 14.3 points lower at equal total tokens and 7.8 points lower at equal wall-clock time. Suppose a standard GRPO step generates G = 8 rollouts of average length L = 1,000 tokens per prompt, while an MC process-reward step forks k = 4 rollout continuations at each of m = 5 intermediate checkpoints (average remaining length L/2 = 500 tokens). Compute the token-cost multiplier per update, and explain why wall-clock gap (7.8 pts) can be smaller than the token-budget gap (14.3 pts).'
+    covers:
+      - 'Plain GRPO tokens per prompt per update: G × L = 8 × 1,000 = 8,000 tokens.'
+      - 'MC process reward adds m × k × (L/2) = 5 × 4 × 500 = 10,000 extra tokens per trajectory if forked per rollout, or 8,000 + 8 × 10,000 = 88,000 tokens (an 11× token multiplier per update); even forking from a single trajectory adds 10,000 tokens (2.25× total).'
+      - 'Because each update spends far more tokens estimating step values, matching optimizer updates hides the extra sampling budget; matching total tokens forces far fewer parameter updates for the MC method.'
+      - 'Wall-clock gap (7.8 pts) is smaller than the token gap (14.3 pts) because extra MC rollouts parallelize well across inference workers (higher throughput per second), whereas total generated tokens still count every branched continuation.'
+  - type: mechanism
+    q: 'Explain the asymmetry in Yue & Vance (2611.25191, "Blind Spots Travel, Knowledge Stays Home"): why does an LLM judge''s factual knowledge about isolated single answers fail to transfer during RL, whereas a judge''s systematic belief or blind spot about a category (rejecting 11 of 12 correct "former state capitals") teaches the policy a 98% refusal rate?'
+    covers:
+      - 'Single-answer factual knowledge gives only a sparse, prompt-specific pass/fail signal: if the policy does not already sample the right fact, a negative scalar tells it the answer was wrong without supplying the missing fact, and isolated corrections do not form a generalizable pattern across prompts.'
+      - 'A category-level blind spot creates a consistent, correlated reward gradient across an entire semantic class (e.g., rejecting 11/12 correct answers about former state capitals).'
+      - 'Because the policy can easily detect the shared surface/semantic feature ("former state capital") and already has high-probability refusal behaviours in its support, RL rapidly learns the low-effort shortcut of refusing the whole category (98% refusal).'
+      - 'Thus RL acts as an asymmetric filter over the judge: systematic errors are amplified into broad policy habits, while point-wise factual superiority in the judge stays trapped inside the judge.'
+  - type: critique
+    q: 'Both headline studies here — Singh et al. (2611.13560, 1,668 runs across 6 models) and Yue & Vance (2611.25191, 814 RL runs) — are currently verified from arXiv abstracts only. Identify the key methodological questions you would check in the full papers before concluding that dense process rewards never help GRPO or that LLM judges cannot teach facts.'
+    covers:
+      - 'For 2611.13560: verify which four dense reward variants were tested (beyond MC process reward), whether amortized/pretrained PRMs or verifier-free rubrics were included, how PRM training compute was amortized, and whether the 6 models include frontier-scale or long-horizon multi-turn tasks where outcome credit assignment is much harder.'
+      - 'For 2611.25191: check whether the judge provided only scalar scores versus textual critiques/explanations, how reward shaping handled refusal vs. wrong answers, and whether the policy already had the missing facts in its base support (high pass@k, low pass@1) versus truly lacking them.'
+      - 'Both abstracts leave open whether hybrid designs — such as RuACT (2611.09597) turning inactive/unreachable rubrics into privileged self-distillation rather than sparse scalar penalties — bypass the scalar-reward bottleneck.'
+  - type: ablation
+    q: 'RuACT (2611.09597) reports that 60.88% of query–rubric observations are inactive during RL, and repurposes unreachable rubrics as privileged information for self-distillation. Explain why inactive rubric observations waste GRPO gradient signal, and predict what happens if you instead drop inactive rubrics from the prompt batch versus using them as privileged self-distillation targets.'
+    covers:
+      - 'In GRPO, a rubric item that none of the sampled rollouts satisfy (or all satisfy) has zero variance across the group, contributing zero advantage and zero gradient — so 60.88% inactive observations represent massive wasted rubric-evaluation effort.'
+      - 'Dropping inactive rubrics from the batch improves short-term step efficiency on reachable criteria, but starves the policy of signal on the hardest criteria it has not yet discovered how to satisfy (creating a ceiling on capability).'
+      - 'Using unreachable rubrics as privileged information for self-distillation (analogous to OPSD) converts zero-variance outcome failures into dense token-level guidance showing how to satisfy the missing criterion, though it inherits OPSD''s risk of teacher-mode mismatch if uncalibrated.'
+  - type: design
+    q: 'Your team wants to RL-train an open-ended research QA model where ground-truth unit tests do not exist. You are choosing between: (a) outcome-only GRPO with an LLM judge, (b) MC process rewards, and (c) rubric-based RL using RcRL-style curriculum (2611.06244) plus RuACT-style handling of inactive rubrics (2611.09597). Design a matched-compute evaluation and judge-audit plan to pick the winner safely.'
+    covers:
+      - 'Compute accounting (2611.13560): compare all candidates at equal total generated tokens AND equal wall-clock time (including judge and MC-rollout tokens), never only per gradient step.'
+      - 'Avoid MC process rewards as the default unless step-level credit assignment clearly overcomes their token overhead (given the −14.3 token-matched and −7.8 time-matched deficit in 2611.13560).'
+      - 'Audit the LLM judge for category blind spots before RL (2611.25191): run stratified accuracy checks on edge-case factual categories (e.g., historical/former entities, exceptions) and measure whether refusing triggers higher judge reward than an uncertain attempt.'
+      - 'For rubric RL, log the fraction of inactive query–rubric observations (benchmarking against RuACT''s 60.88% figure) and test whether staged rubric difficulty (RcRL curriculum) + privileged distillation on unreachable criteria improves held-out human/independent-judge win rate without inflating refusals.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Two large-scale empirical studies from November 2026 challenge common assumptions about reward density and LLM-as-judge RL. First, across **1,668 runs on six models**, Singh et al. (`2611.13560`) show that none of four dense reward variants beats plain outcome-only [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) under matched compute: Monte-Carlo process reward leads per optimizer update, yet ends **14.3 points lower at equal tokens** and **7.8 points lower at equal wall-clock time**. Second, across **814 RL runs**, Yue & Vance (`2611.25191`) show that LLM judge factual knowledge does not transfer to the policy, whereas category-level judge blind spots transfer aggressively — rejecting 11 of 12 correct "former state capitals" answers teaches the model to refuse **98%** of such capitals. Two companion rubric papers (`2611.09597`, `2611.06244`) target the sparse-signal bottleneck in rubric RL directly.
+
+*Verification note.* All four papers synthesized on this page are verified at the **arXiv abstract level only**; full experimental tables, hyperparameters, and judge prompts have not yet been audited.
+
+## 1. Are dense rewards worth their tokens in GRPO? (`2611.13560`, abstract-only)
+
+*Are Dense Rewards Worth Their Tokens in GRPO?* (Vikash Singh et al., 19 authors, Nov 10, 2026; [arXiv:2611.13560](https://arxiv.org/abs/2611.13560)) re-evaluates process-level supervision against outcome-only GRPO under a strict **matched-compute protocol** spanning **1,668 runs across six models**:
+
+- **The step-count illusion.** Measured per optimizer update, Monte-Carlo (MC) process rewards outperform plain GRPO because each update packs richer intermediate value estimates.
+- **Reversal under matched budgets.** Once the extra tokens spent generating process-reward rollouts are accounted for, MC process reward finishes **14.3 points lower at equal total tokens** and **7.8 points lower at equal training (wall-clock) time**.
+- **Headline finding.** **None of the four dense reward variants tested beats plain GRPO** when compute is matched.
+
+The practical lesson mirrors [Outcome vs. Process Rewards](/learning-stack/rl/rewards/outcome-vs-process/): step-level supervision only pays off if its extra token or model-scoring overhead is smaller than simply spending that same compute on more outcome-verified GRPO rollouts and updates.
+
+## 2. Blind spots travel, knowledge stays home (`2611.25191`, abstract-only)
+
+*Blind Spots Travel, Knowledge Stays Home: What RL Inherits from an LLM Judge* (Liang Yue, Eric A. Vance, Nov 18, 2026; [arXiv:2611.25191](https://arxiv.org/abs/2611.25191)) runs **814 RL experiments** to separate what a policy actually absorbs from an LLM judge:
+
+- **Factual knowledge does not transfer.** When a judge knows the right answer to an isolated prompt, scalar RL reward does not reliably teach that fact to the student policy.
+- **Category blind spots *do* transfer.** Systematic misconceptions shared across a category create a consistent negative reward gradient that RL exploits quickly.
+- **Concrete failure mode.** A judge that mistakenly rejects **11 of 12** correct **"former state capitals"** answers trains the policy to refuse **98%** of such capitals.
+
+This explains a recurring failure of [LLM-as-a-judge](/learning-stack/evals/methods/llm-as-judge/) post-training: upgrading to a more knowledgeable judge buys little if its remaining systematic blind spots are easier for RL to internalize than its isolated factual strengths.
+
+## 3. Companion rubric-RL papers (`2611.09597`, `2611.06244`, abstract-only)
+
+Where [Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/) and [Rubric-ARM](/learning-stack/rl/rewards/rubric-arm/) decompose open-ended judging into checklists, two November 2026 papers diagnose and patch rubric sparsity:
+
+- **RuACT (`2611.09597`, Yijun Li et al., Nov 6, 2026).** Finds that **60.88%** of query–rubric observations are **inactive** during RL (contributing no learning signal because rollouts never reach them). RuACT repurposes unreachable rubrics as **privileged information for self-distillation**, bridging rubric RL with [OPSD](/learning-stack/rl/pedagogy/opsd/).
+- **Rubric Curriculum RL — RcRL (`2611.06244`, Motwani, Krishnan, …, Philip Torr, Riashat Islam, Nov 4, 2026).** Combines pairwise preferences with a **curriculum over rubric criteria**, reporting a **70.5%** human win rate on creative writing.
+
+<KeyPoints>
+- **Matched compute flips the PRM verdict (`2611.13560`):** across 1,668 runs on 6 models, MC process reward beats GRPO per update but loses by **14.3 points** at equal tokens and **7.8 points** at equal wall-clock time; none of 4 dense variants beats GRPO.
+- **Asymmetric judge inheritance (`2611.25191`):** across 814 RL runs, judge single-answer factual knowledge does not transfer, whereas category blind spots do (rejecting 11/12 correct former state capitals induces **98%** refusal).
+- **Inactive rubrics (`2611.09597`):** **60.88%** of query–rubric observations are inactive; RuACT converts unreachable rubrics into privileged self-distillation targets.
+- **Rubric curriculum (`2611.06244`):** RcRL pairs preferences with staged rubric difficulty, reaching **70.5%** human win rate on creative writing.
+- **Source caveat:** all numbers above are verified from arXiv abstracts only.
+</KeyPoints>
+
+## Summary table *(all abstract-only)*
+
+| Paper (arXiv) | Scale | Core empirical finding | Implication for RL reward design |
+|---|---|---|---|
+| `2611.13560` (Nov 10) | 1,668 runs, 6 models | MC process reward: −14.3 pts at equal tokens, −7.8 pts at equal time; 0/4 dense variants beat GRPO | Always benchmark dense rewards at matched tokens and wall-clock time, not per step |
+| `2611.25191` (Nov 18) | 814 RL runs | Single-answer judge facts fail to transfer; rejecting 11/12 former state capitals causes 98% refusal | Audit judges for category-level systematic errors before running RL |
+| `2611.09597` (Nov 6) | RuACT | 60.88% of query–rubric observations are inactive | Turn unreachable rubrics into privileged self-distillation rather than leaving them zero-variance |
+| `2611.06244` (Nov 4) | RcRL | 70.5% human win rate on creative writing | Pairwise preferences + rubric curriculum smooths open-ended optimization |
+
+## Connections
+
+- **Process vs. outcome debate:** [Outcome vs. Process Rewards](/learning-stack/rl/rewards/outcome-vs-process/), [Let's Verify Step by Step](/learning-stack/rl/rewards/lets-verify-step-by-step/), and the [rewards map](/learning-stack/rl/rewards/rewards-map/).
+- **Rubric and generative judges:** [Rubrics as Rewards](/learning-stack/rl/rewards/rubrics-as-rewards/), [Rubric-ARM](/learning-stack/rl/rewards/rubric-arm/), and [Generative Reward Models](/learning-stack/rl/rewards/generative-reward-models/).
+- **Verifier/judge failure modes:** [Noisy Verifiers](/learning-stack/rl/reward-hacking/noisy-verifiers/), [Verifier Robustness](/learning-stack/rl/reward-hacking/verifier-robustness/), and [Swarm & Latent Hacking](/learning-stack/rl/reward-hacking/swarm-and-latent-hacking/).

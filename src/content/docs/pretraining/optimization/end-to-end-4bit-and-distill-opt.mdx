@@ -1,0 +1,100 @@
+---
+title: 'Nov 2026 Training Numerics & Stability: End-to-End 4-Bit Training, KL-Distillation Optimizers and Stable GDN-2'
+description: 'Three November 2026 optimization and stability results: Thinking Machines'' End-to-End 4-Bit Training (NVFP4 forward, MXFP8 backward, stochastic rounding; +8% pretraining, +20% RL), Ghita & Desai''s negative result on matrix optimizers in KL distillation (2611.19419), and Stable Gated DeltaNet-2''s O(√T) symmetric-erasure bound (2611.34051).'
+sidebar:
+  label: 4-Bit Training, Distill Opt & Stable GDN-2
+  order: 15
+paper:
+  kind: blog
+  authors: 'Jack Cook et al. (Thinking Machines); Ghita & Desai; Zhang, Su, Li et al. (MemTensor)'
+  year: 2026
+  links:
+    blog: https://thinkingmachines.ai/blog/end-to-end-4-bit-training/
+    paper: https://arxiv.org/abs/2611.19419
+    site: https://arxiv.org/abs/2611.34051
+  track: pretraining
+  tier: extended
+  era: frontier
+  prereqs: [pretraining/optimization/fp8-lm, pretraining/optimization/muon, pretraining/architecture/gated-deltanet]
+  tags: [nvfp4, mxfp8, 4-bit-training, stochastic-rounding, optimizer, muon, kl-distillation, gated-deltanet, stability]
+  minutes: 35
+  rubric: { F: 1, S: 2, L: 1, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Thinking Machines'' End-to-End 4-Bit Training uses NVFP4 in the forward pass and MXFP8 in the backward pass with stochastic rounding, giving +8% faster pretraining and +20% faster RL versus MXFP8. (a) In a standard Transformer training step (1 forward pass ≈ 2N FLOPs, 2 backward matmuls ≈ 4N FLOPs), what fraction of training GEMM FLOPs actually run in 4-bit when only the forward pass is NVFP4? (b) Why does RL see a 2.5× larger wall-clock speedup (+20% vs +8%) than pretraining from this same forward-only 4-bit recipe?'
+    covers:
+      - '(a) Forward GEMMs are 2N / (2N + 4N) = 1/3 (33.3%) of training GEMM FLOPs, while the backward pass (activation gradients + weight gradients, 4N = 2/3) stays in MXFP8 — which caps the maximum possible pretraining speedup and matches the modest +8% end-to-end pretraining gain once non-GEMM and communication overheads are included.'
+      - '(b) RL is heavily dominated by forward-pass rollout generation (autoregressive sampling) rather than backward passes; accelerating forward GEMMs and halving weight bandwidth from 8-bit to 4-bit directly speeds up the sampler bottleneck, producing +20% end-to-end RL speedup.'
+      - 'Keeping the backward pass in MXFP8 avoids the severe gradient quantization noise of 4-bit backprop while still letting the sampler and learner share exact NVFP4 forward numerics, reducing train–inference mismatch in RL.'
+  - type: mechanism
+    q: 'Explain the common stability principle linking stochastic rounding in NVFP4 training (Cook et al.), symmetric erasure in Stable Gated DeltaNet-2 (arXiv 2611.34051), and why matrix-preconditioned optimizers like Muon and SOAP fail to beat AdamW on KL distillation (arXiv 2611.19419).'
+    covers:
+      - 'Stochastic rounding in NVFP4 ensures that rounding small values to a coarse 4-bit grid has zero expected bias (E[SR(x)] = x), preventing systematic quantization drift from accumulating across thousands of steps.'
+      - 'In Stable Gated DeltaNet-2, replacing the asymmetric delta update with symmetric erasure bounds recurrent state norm growth to O(√T) over sequence length T, preventing long-context state explosion and yielding +6.80 on 128K RULER at ~1.6B scale.'
+      - 'In KL distillation (2611.19419), the dense soft-target logit loss has a much better-conditioned, smoother landscape than hard one-hot cross-entropy pretraining, so matrix orthogonalization / second-order preconditioning (Muon, SOAP, Shampoo reductions) no longer provides a consistent advantage over AdamW.'
+      - 'Together, all three results show that training tricks (precision, recurrence, preconditioning) are tightly coupled to the noise geometry of the specific objective and phase.'
+  - type: critique
+    q: 'All three November 2026 results come with scope boundaries: +8%/+20% NVFP4 speedups come from an engineering blog post, Ghita & Desai''s KL-distillation negative result (2611.19419) challenges Muon''s generality, and Stable Gated DeltaNet-2 (2611.34051) reports +6.80 on 128K RULER at ~1.6B scale. For each result, name the biggest extrapolation risk when moving to a 500B frontier post-training pipeline.'
+    covers:
+      - 'NVFP4/MXFP8: Inkling 2 Mini still had to keep its last 4 layers in MXFP8 rather than pure NVFP4, showing that tail layers and outlier channels remain fragile at 4-bit and speedups depend tightly on Blackwell NVFP4 tensor-core support.'
+      - 'KL distillation (2611.19419): standard off-policy KL distillation differs from online on-policy distillation (OPD) and large-scale RL; moreover, Moonlight showed a pretrain–finetune optimizer mismatch where Muon-pretrained checkpoints preferred Muon over AdamW during SFT, so switching to AdamW mid-pipeline must be tested carefully.'
+      - 'Stable GDN-2 (2611.34051): +6.80 on 128K RULER is measured on a pure recurrent ~1.6B model; production frontier models (like Qwen3.8-Flash-Next) deploy GDN in 3:1 hybrids with sparse attention, where attention layers already carry long-range retrieval and may shrink the marginal gain of symmetric erasure.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Three compact November 2026 releases sharpen our understanding of low-precision training, matrix optimizers, and linear-recurrent stability:
+1. **Thinking Machines — End-to-End 4-Bit Training** (Nov 13, 2026; Jack Cook et al.): **NVFP4 forward + MXFP8 backward + stochastic rounding** yields **+8% faster pretraining** and **+20% faster RL** versus MXFP8 — the exact recipe powering [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/) and [Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/).
+2. **Do Pretraining Optimizer Gains Transfer to KL Distillation?** (`arXiv:2611.19419`, Nov 14, 2026; Ghita & Desai): a clean **negative result** — no matrix-preconditioned optimizer (**SOAP**, **Shampoo reductions**, or **Muon**) consistently beats **AdamW** on KL distillation.
+3. **Stable Gated DeltaNet-2** (`arXiv:2611.34051`, Nov 25, 2026; Xichong Zhang, …, Jianlin Su, Zhiyu Li at MemTensor): **symmetric erasure** yields an **$O(\sqrt{T})$ state-growth bound**, lifting 128K RULER by **+6.80** for the recurrent variant at ~1.6B scale.
+
+**What to skip on a first read.** Treat this page as three bite-sized updates to existing core pages ([FP8-LM](/learning-stack/pretraining/optimization/fp8-lm/), [Muon](/learning-stack/pretraining/optimization/muon/), and [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/)). Jump directly to whichever of the three topics matches your current bottleneck.
+
+## Key idea
+
+### 1 · End-to-End 4-Bit Training (Thinking Machines, Nov 13, 2026)
+
+Moving from FP8 ([FP8-LM](/learning-stack/pretraining/optimization/fp8-lm/)) down to **4-bit (NVFP4)** hits a classic asymmetry: forward activations and weights tolerate coarse 4-bit quantization far better than backward gradients do, because rounding small gradients deterministically to nearest creates bias that stalls convergence.
+
+Thinking Machines' recipe (Jack Cook et al., [blog](https://thinkingmachines.ai/blog/end-to-end-4-bit-training/)) splits precision across the pass boundary:
+- **Forward pass:** **NVFP4** (4-bit block-scaled floating point).
+- **Backward pass:** **MXFP8** (microscaling 8-bit floating point) to preserve gradient fidelity.
+- **Stochastic rounding:** rounds a value $x$ between adjacent grid points $q_{\text{low}}$ and $q_{\text{high}}$ randomly with probability proportional to its distance, ensuring $\mathbb{E}[\text{SR}(x)] = x$ so quantization noise averages out instead of biasing updates.
+
+**Why RL gains 2.5× more than pretraining.** In a standard pretraining step, forward GEMMs are roughly $1/3$ of matmul FLOPs ($2N$) while backward GEMMs are $2/3$ ($4N$), so accelerating only the forward pass caps pretraining gains at **+8%** over MXFP8. In RL, however, **rollout generation is all forward passes** and is memory-bandwidth-bound — so halving forward weight traffic and running forward passes in NVFP4 delivers **+20% faster RL** while also matching sampler and learner forward numerics. (Even so, [Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/) kept its final 4 layers in MXFP8, showing tail-layer sensitivity remains.)
+
+### 2 · Do Pretraining Optimizer Gains Transfer to KL Distillation? (`arXiv:2611.19419`, Nov 14, 2026)
+
+After [Muon](/learning-stack/pretraining/optimization/muon/)'s ~2× FLOP savings over [AdamW](/learning-stack/pretraining/optimization/adamw/) in pretraining, a natural assumption is that matrix-preconditioned optimizers should also dominate distillation. Ghita and Desai test **SOAP**, **Shampoo reductions**, and **Muon** against **AdamW** on **KL distillation** and report a **negative result**: none of the matrix optimizers consistently beats AdamW.
+
+Why might pretraining speedups fail to transfer? Cross-entropy pretraining on sparse one-hot next-token targets produces ill-conditioned, low-stable-rank gradient matrices where spectral orthogonalization (Muon) shines. KL [knowledge distillation](/learning-stack/llm/adaptation/knowledge-distillation/), by contrast, provides dense, smooth probability supervision from a teacher at every token, changing the curvature geometry so AdamW's diagonal preconditioning is already competitive. This pairs directly with Moonlight's pretrain–finetune optimizer-mismatch warning: **never assume a pretraining optimizer win carries over to post-training without an explicit ablation**.
+
+### 3 · Stable Gated DeltaNet-2 (`arXiv:2611.34051`, Nov 25, 2026)
+
+Recall [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/)'s state update:
+
+$$
+S_t = S_{t-1}\big(\alpha_t (I - \beta_t k_t k_t^\top)\big) + \beta_t v_t k_t^\top.
+$$
+
+Over very long contexts ($T = 128\text{K}$+), subtle asymmetries in how keys erase and write to the matrix memory $S_t$ can let state norms drift or grow undesirably. **Stable Gated DeltaNet-2** (Xichong Zhang, …, Jianlin Su, Zhiyu Li at MemTensor) introduces **symmetric erasure**, which yields a clean **$O(\sqrt{T})$ state-growth bound** across sequence length $T$. Empirically, at roughly **1.6B scale**, the recurrent variant gains **+6.80 points on 128K [RULER](/learning-stack/llm/long-context/ruler/)**.
+
+<KeyPoints>
+- **Asymmetric precision works in production:** NVFP4 forward + MXFP8 backward + stochastic rounding gives **+8% pretraining** and **+20% RL** throughput over MXFP8, because RL spends most of its wall time in forward-only rollouts.
+- **Matrix optimizers are phase-dependent:** `2611.19419` finds SOAP, Shampoo reductions, and Muon do not consistently beat AdamW on KL distillation — an essential caveat alongside Muon's pretraining wins.
+- **State-norm bounds matter at 128K:** Stable GDN-2's symmetric erasure bounds state growth to $O(\sqrt{T})$ and adds **+6.80** on 128K RULER at ~1.6B scale.
+</KeyPoints>
+
+## Summary comparison
+
+| Release & date | Mechanism / finding | Headline number | Primary caveat |
+|---|---|---|---|
+| **End-to-End 4-Bit Training** (Nov 13, Thinking Machines) | NVFP4 forward, MXFP8 backward, stochastic rounding | **+8%** pretraining, **+20%** RL vs MXFP8 | Vendor engineering blog; production Inkling 2 Mini still kept last 4 layers in MXFP8 |
+| **KL Distillation Optimizers** (`2611.19419`, Nov 14, Ghita & Desai) | Tests SOAP, Shampoo reductions, Muon vs AdamW on KL distillation | **Negative result:** no matrix optimizer consistently beats AdamW | Abstract-verified; check transfer to online on-policy distillation (OPD) and Muon-pretrained bases |
+| **Stable Gated DeltaNet-2** (`2611.34051`, Nov 25, MemTensor) | Symmetric erasure giving an $O(\sqrt{T})$ state-growth bound | **+6.80** on 128K RULER (recurrent variant, ~1.6B) | Pure recurrent ~1.6B scale; marginal gain in 3:1 GDN+attention frontier hybrids remains to be tested |
+
+## Connections
+
+- **4-bit lineage & deployments:** builds directly on [FP8-LM](/learning-stack/pretraining/optimization/fp8-lm/) and explains the NVFP4/MXFP8 numerics reported in [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/) and [Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/).
+- **Optimizer caveats:** read `2611.19419` alongside [Muon](/learning-stack/pretraining/optimization/muon/), [AdamW](/learning-stack/pretraining/optimization/adamw/), and [Knowledge Distillation](/learning-stack/llm/adaptation/knowledge-distillation/). Related Nov 2026 Muon diagnostics noted in the literature include delayed temporary weight decay (`2611.17876`) and curvature decomposition at 124M scale (`2611.24644`).
+- **Linear-recurrent stability:** direct follow-up to [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/), evaluated on [RULER](/learning-stack/llm/long-context/ruler/), and relevant to GDN-based hybrids like [Qwen3.8-Flash-Next](/learning-stack/pretraining/reports/qwen3-8-flash-next/).

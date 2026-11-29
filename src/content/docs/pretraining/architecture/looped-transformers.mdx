@@ -1,0 +1,132 @@
+---
+title: 'The Looped-Transformer Wave (Nov 2026): Production Ships, Theory and Counter-Evidence'
+description: 'Synthesizing the November 2026 surge in looped / recurrent-depth transformers: GLM-5.4 (secondary mirror caveat), Mixture-of-Loops Transformer (MoLT, 2611.34923), Scaling Looped MoE (2611.34276), Fixed-Point Recurrent Depth / Sparrow (2611.31513), and the critical LoopTitan counter-evidence (2611.34821).'
+sidebar:
+  label: Looped Transformers (Nov 2026)
+  order: 20
+paper:
+  kind: paper
+  authors: 'Zhu et al. (MoLT); Bai et al.; Pethick (Sparrow); Tian et al. (LoopTitan); Z.ai (GLM-5.4)'
+  year: 2026
+  links:
+    paper: https://arxiv.org/abs/2611.34923
+    code: https://github.com/hustvl/MoLT
+    site: https://github.com/datamllab/LoopTitan
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/recycler, pretraining/architecture/moe-handbook, pretraining/optimization/muon]
+  tags: [looped-transformer, recurrent-depth, weight-sharing, kv-cache, moe, fixed-point, optimizer, counter-evidence]
+  minutes: 55
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Consider an unrolled MoE with L_eff = 60 layer applications and total parameter budget P. A looped MoE (following arXiv 2611.34276) uses core depth L_core = 0.30 · L_eff = 18 unique layers looped k times (plus negligible prelude/postlude for this toy model) and reallocates the saved unique-layer parameters into extra routed experts per layer. (a) Compute the loop count k needed to match L_eff = 60, and the factor by which expert count per unique layer can grow while keeping total parameters fixed at P. (b) Compare naive per-iteration KV-cache memory (separate KV per loop) against GLM-5.4''s hybrid reuse (loop 2 reuses loop 1''s sparse KV plus a sliding window of length w = 512) at context length N = 128,000 for 28 looped layers.'
+    covers:
+      - '(a) Matching L_eff = 60 from 18 core layers requires k = 60 / 18 ≈ 3.33 (so k = 3 gives 54 applications or k = 4 gives 72; with a prelude/postlude, e.g., 6 + 3×18 = 60). Shrinking unique layers by 1/0.30 ≈ 3.33× lets you place ~3.33× as many routed experts inside each unique layer at the exact same total parameter count P.'
+      - 'Active parameters per token stay fixed if top-k routing per layer stays fixed, so per-token FLOPs at L_eff = 60 match the unrolled 60-layer model — meaning looping + expert reallocation turns depth parameters into wider MoE specialization.'
+      - '(b) Naive separate KV across 2 loops doubles KV storage for those 28 layers: 2 × 28 × N = 56N token-layer slots (at N = 128K, 7.17M slots).'
+      - 'With GLM-5.4''s hybrid reuse (per mirror), loop 2 reuses loop 1''s sparse KV and stores only its own sliding window w = 512: total is 28 × (N_sparse + 512) instead of 2 × 28 × N_sparse. At N = 128K, 512 is just 0.4% of N, so the extra loop adds near-zero long-context KV overhead.'
+  - type: mechanism
+    q: 'Why does naive weight-tied looping (applying the same block f_θ repeatedly: h^(t+1) = f_θ(h^(t))) often diverge or collapse to a trivial state as iteration count t grows, and how do Pethick''s Halpern-iteration / Lipschitz-SwiGLU formulation (arXiv 2611.31513) and the gated progressive updates in GLM-5.4 and Scaling Looped MoE (arXiv 2611.34276) stabilize multi-loop dynamics?'
+    covers:
+      - 'Repeatedly applying a non-contractive map f_θ amplifies or decays activations exponentially across loops, causing exploding norms, vanishing gradients through backprop-through-time, or drift away from the token''s input information.'
+      - 'Pethick (2611.31513) proves that input injection — mixing the original input back into each iteration — corresponds to Halpern iteration for finding a fixed point, which guarantees convergence when the operator is non-expansive.'
+      - 'To keep the operator non-expansive, Pethick derives a Lipschitz weight constraint for SwiGLU and introduces the Sparrow optimizer as a drop-in replacement for Muon/MuonH that respects these spectral bounds.'
+      - 'Empirically, GLM-5.4 (per-token, per-iteration gated progressive updates) and Scaling Looped MoE (gated inner-loop state updates + cross-stage residual) achieve a related stabilization by letting the model damp updates token-by-token once a representation has converged.'
+  - type: ablation
+    q: 'LoopTitan (arXiv 2611.34821) claims that matched non-revisit controls capture all of a looped MoE''s apparent gains, and that under Muon a deeper standard MoE recovers 90.2% of the advantage. Which three confounds does LoopTitan identify as the true drivers of looped-transformer gains, and how do those confounds challenge the conclusions of MoLT (2611.34923) and Scaling Looped MoE (2611.34276)?'
+    covers:
+      - 'LoopTitan attributes the apparent win of parameter revisiting to three architectural/training confounds: (1) network shape (effective depth-to-width ratio), (2) residual scaling, and (3) optimizer choice (AdamW vs Muon).'
+      - 'When a non-looped standard MoE is given a deeper shape, matched residual scaling, and trained with Muon, it recovers 90.2% of the looped model''s gain across LoopTitan''s 17 pretrained models.'
+      - 'This directly challenges Scaling Looped MoE (+1.16pp on 69B MLA, +2.29pp on 51B KDA) and MoLT (1.7× token efficiency vs OLMo3 at 700M): if the baseline kept a shallower unrolled shape, different residual scaling, or AdamW, the gain may reflect better shape/optimization rather than weight sharing itself.'
+      - 'Crucially, LoopTitan does not deny that looping saves stored weight memory when HBM is hard-capped (as in Inkling 2 Mini''s ~20 GB footprint) or enables test-time variable depth — it questions whether weight revisiting buys quality at equal parameter/compute budgets.'
+  - type: critique
+    q: 'GLM-5.4 (Nov 23, 2026) is marketed as the "first Loop Transformer flagship" at ~750B scale claiming 2T–3T-parameter-level intelligence by looping 28 GLM-5 layers twice via continued training. Identify three distinct epistemic and methodological weaknesses in relying on the currently available GLM-5.4 evidence.'
+    covers:
+      - 'Secondary-source provenance: the official z.ai blog is JS-rendered and was not directly fetched, the Hugging Face repo returned 401, and there is no new GLM-5.4 arXiv report (the mirror cites the earlier GLM-5 paper 2602.15763). All details come from a third-party mirror (openlm.ai).'
+      - 'Unfalsified "2T–3T-level intelligence" claim: equivalence to a 2T–3T model is a vendor framing without a controlled 2T–3T baseline trained on the same data, nor an equal-compute continued-training baseline without looping.'
+      - 'Continued-training confound: looping was added on top of a pretrained GLM-5 base, so extra continued-training tokens, updated data/RL recipes, and gated residual tweaks are confounded with the 2× loop itself.'
+      - 'Until weights and a dedicated technical report are independently audited, GLM-5.4 should be treated as an architectural design signal (hybrid KV reuse + indexer reuse across loops) rather than verified scaling evidence.'
+  - type: design
+    q: 'You have a fixed 1T-token pretraining budget and must build a ~60B-total sparse MoE serving long-context (128K+) coding and search agents under two different hardware constraints: (A) edge/workstation serving capped at 24 GB HBM (4-bit), and (B) datacenter serving with ample HBM but strict time-per-output-token (TPOT) latency. Decide whether to loop or build a deeper non-looped MoE in each case, specify the KV-reuse and optimizer choices, and describe the minimal pilot that validates your call.'
+    covers:
+      - 'Case A (24 GB HBM cap): a 60B model will not fit in 24 GB even at 4-bit (~30+ GB), so looping a ~25–30B unique-weight MoE 2–3× (like Inkling 2 Mini) is justified to hit deep effective layers inside the memory wall, paired with hybrid KV reuse (MoLT-KV / GLM-5.4 style) so KV does not double.'
+      - 'Case B (ample HBM, strict TPOT latency): LoopTitan''s finding matters directly — a deeper standard MoE trained with Muon recovers ~90.2% of the looped gain without serial loop overhead or KV-reuse complexity, and keeps full capacity for factual recall.'
+      - 'If looping is used, adopt gated inner-loop updates + cross-stage residuals (2611.34276) or Halpern input injection + Sparrow/Muon (2611.31513), and reuse sparse-attention indices across loops so indexing cost stays 1×.'
+      - 'Minimal pilot (at 1–3B MoE scale, ~100B tokens): compare (1) standard shallow MoE, (2) deeper non-looped MoE with matched residual scale + Muon (LoopTitan control), and (3) looped MoE with core depth 25–35% + extra experts; evaluate both reasoning/long-context and factual QA plus measured TPOT latency.'
+  - type: research
+    q: 'LoopTitan (2611.34821) shows deeper standard MoEs under Muon recover 90.2% of looped-MoE gains during pretraining, while Inkling 2 Mini''s variable-loop study shows serial reasoning extrapolating to 10 loops after training up to 5. Propose a controlled experiment to test the hypothesis that parameter revisiting is redundant at fixed training depth k_train = k_test, yet uniquely unlocks test-time depth extrapolation (k_test > k_train) on serial tasks.'
+    covers:
+      - 'Hypothesis: weight tying does not beat a shape- and optimizer-matched unrolled MoE at equal fixed compute (LoopTitan), but enables convergent fixed-point refinement (Pethick 2611.31513) that lets k_test scale beyond k_train without new weights.'
+      - 'Matched arms trained with Muon / Sparrow on identical data: (1) LoopTitan-style deep non-looped MoE of depth L, (2) fixed-k looped MoE (k = 3, effective depth L), and (3) variable-k looped MoE (k ∈ {1..5} with Halpern input injection + gated updates).'
+      - 'Evaluate all three at matched compute (depth L) on language modeling, factual QA (SimpleQA), and serial reasoning (GraphWalks BFS, MRCR); then scale arm (3) to k_test = 6..10 and compare against an unrolled model spending the same extra test-time FLOPs on short CoT tokens.'
+      - 'Falsification: if variable-k looping loses to the equal-FLOP unrolled-MoE-plus-CoT baseline on serial reasoning, or diverges past k_train even with Sparrow/Halpern stabilization, then vertical looping has no test-time scaling edge beyond memory-constrained deployment.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Within a single week in November 2026, **looped / recurrent-depth transformers** jumped from academic curiosity to the defining pretraining theme of the month. Two production models shipped — Thinking Machines' open-weight [Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/) (Nov 20) and Z.ai's **GLM-5.4** flagship (Nov 23, *secondary mirror caveats below*) — followed immediately by four research papers (Nov 23–25): **MoLT** (`2611.34923`), **Scaling Looped MoE** (`2611.34276`), **Fixed-Point Recurrent Depth / Sparrow** (`2611.31513`), and a sharp counter-study, **LoopTitan** (`2611.34821`), which argues that well-shaped non-looped MoEs under Muon recover **90.2%** of the gain. Read this page as a balanced map of *what looping buys, how the KV-cache bottleneck is solved, and when a deeper standard MoE is better*.
+
+**What to skip on a first read.** Read the plain-language intuition, the worked compute/KV-cache math, and the five-work comparison table. You can skim the Halpern-iteration fixed-point view on a first pass and come back to it when designing training stability recipes.
+
+## Key idea
+
+**1 · Intuition: height without extra weights.** A standard Transformer with $L$ layers applies $L$ distinct parameter blocks $f_1, f_2, \dots, f_L$ in sequence. A **looped transformer** splits the network into a small prelude, a shared **core block** of $L_{\text{core}}$ layers run $k$ times, and a small postlude:
+
+$$
+h^{(0)} = \text{Prelude}(x), \qquad h^{(t)} = \text{Core}_\theta\!\left(h^{(t-1)},\, h^{(0)}\right) \quad (t = 1, \dots, k), \qquad y = \text{Postlude}\!\left(h^{(k)}\right).
+$$
+
+That creates two completely different ways to use looping, and confusing them is why half the literature talks past the other half:
+- **Memory-constrained compression (fixed small weights, higher effective depth):** keep total stored weights small (e.g., [Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/)'s 26.4B / ~20 GB) while getting the computational depth of a 48-layer model, or retrofit depth onto an existing checkpoint via continued training (GLM-5.4, MoLT on Qwen3.5).
+- **Budget-matched MoE reallocation (same total params, wider experts):** cut unique layers to 25–35% of unrolled depth (`2611.34276`) and spend the saved parameter budget on *more routed experts per layer*, keeping both total parameters and active FLOPs matched.
+
+**2 · Worked compute and KV-cache math.** Why didn't looped transformers dominate earlier? Because naively running $L_{\text{core}}$ layers $k$ times multiplies **KV-cache memory** and **sparse-attention indexing cost** by $k$!
+
+Suppose you loop 28 layers twice ($k=2$) at context length $N = 128{,}000$:
+- **Naive looping:** storing distinct keys and values on both loops costs $2 \times 28 \times N = 56N$ token-layer KV entries — doubling HBM KV pressure and sparse-indexer work.
+- **Hybrid KV + indexer reuse (GLM-5.4, per mirror; MoLT-KV):** loop 1 computes and caches the long-range sparse KV and top-$k$ attention indices; loop 2 **reuses loop 1's sparse KV and indices** (zero extra indexing cost) and only keeps its own local sliding-window KV of width $w$ (say $w = 512$):
+
+$$
+\text{KV}_{\text{hybrid}} = 28 \cdot \big(N_{\text{sparse}} + w\big) \approx 28 \cdot N_{\text{sparse}} \quad \text{when } w \ll N.
+$$
+
+At $N = 128{,}000$ and $w = 512$, the sliding window adds just **0.4%** extra slots — turning the KV penalty of a second loop from +100% into a rounding error.
+
+**3 · The November 2026 wave side by side.**
+
+| Work & date | Source / status | Core mechanism | Key reported result | Main caveat |
+|---|---|---|---|---|
+| **[Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/)** (Nov 20) | Blog + Apache-2.0 weights (TML) | 24 MoE layers, middle 12 looped 3× (48 apps), attention residuals, NVFP4/MXFP8 | 26.4B/3.4B active (5.4B eff.), ~20 GB; no-CoT horizon 16s→37s; serial reasoning scales to 10 loops | No matched 48-layer non-looped control in blog; knowledge tasks do not gain |
+| **GLM-5.4** (Nov 23) | **Secondary mirror** (`openlm.ai/glm-5.4/`); official `z.ai` JS-only, HF 401, no new arXiv | ~750B scale; loops 28 GLM-5 layers 2× via continued training; gated progressive updates + hybrid KV reuse + zero-cost indexer reuse | Claims 2T–3T-parameter-level intelligence; 1M context, 128K output, vision | **Secondary-sourced**, unverified vendor claim, continued-training confound |
+| **MoLT** (`2611.34923`, Nov 25) | arXiv + GitHub (`hustvl/MoLT`); Zhu, Wang, Wang, Bai, Wang, Bai | Mixture-of-Loops Attention reusing KV across loops (MoLT-R, MoLT-KV, U-MoLT) | 400B PT beats OLMo3 at 700M/1.5B dense & 3B MoE (**1.7×** token efficiency at 700M); 100B CT on Qwen3.5-0.8B gives **1.4×**; latency **996.6 vs 1000.6 ms** | Affiliation mismatch (arXiv HUST/Qwen vs HF ByteDance Seed); small-to-medium scale |
+| **Scaling Looped MoE** (`2611.34276`, Nov 25) | arXiv; Bai, …, Cai (Meituan/LongCat inferred, unconfirmed) | Gated inner-loop updates + cross-stage residual; core depth **25–35%** of unrolled depth; saved params → extra experts | After 1T tokens, **69B MLA (+1.16pp)** and **51B KDA (+2.29pp)** MoEs beat budget-matched baselines | Check whether baselines match LoopTitan's shape/residual/Muon controls |
+| **Fixed-Point / Sparrow** (`2611.31513`, Nov 23) | arXiv; Thomas Pethick | Shows input injection = **Halpern iteration**; Lipschitz constraint for SwiGLU; **Sparrow** optimizer (Muon/MuonH drop-in) | Principled convergence/stability recipe for recurrent depth | Theory & optimizer focus; frontier-scale validation still needed |
+| **LoopTitan** (`2611.34821`, Nov 25) | arXiv (45p Phase 1 report) + 17 models (`NaturalScale`, `datamllab/LoopTitan`); Tian, …, Hu, Wang | Systematic matched non-revisit controls varying network shape, residual scale, and optimizer | **Matched controls capture all of the gain**; under **Muon**, a deeper standard MoE recovers **90.2%** of the looped advantage | Phase 1 focuses on fixed-depth pretraining, not variable-$k$ test-time extrapolation or HBM-capped edge weights |
+
+**4 · Understanding the theory vs counter-evidence tension.** Two papers published two days apart frame the real scientific debate:
+- **Why looping is hard to train cleanly (Pethick, `2611.31513`):** feeding the loop's output back into the same weights creates a discrete dynamical system. Pethick shows that injecting the initial input $h^{(0)}$ at every iteration is mathematically **Halpern iteration** — a classic fixed-point method that converges if the repeated block is non-expansive. Standard SwiGLU MLPs can violate non-expansiveness, so Pethick derives a **Lipschitz weight constraint for SwiGLU** and proposes the **Sparrow** optimizer as a drop-in upgrade for Muon/MuonH. In practice, both GLM-5.4 (per-token, per-iteration gated progressive updates) and `2611.34276` (gated inner-loop state updates + cross-stage residuals) add learned gating to keep multi-loop updates well behaved.
+- **Why many looped wins disappear under strict controls (LoopTitan, `2611.34821`):** across 17 pretrained models, Tian et al. ask *what parameter revisiting itself buys an MoE* once you stop changing everything else at the same time. Their answer is sobering: **matched non-revisit controls capture the entire gain**. The apparent win in typical comparisons comes from three confounds — **network shape** (making the model effectively deeper), **residual scaling**, and **optimizer choice**. Simply giving a standard non-looped MoE a deeper shape and training it with **Muon** recovers **90.2%** of the looped advantage.
+
+<KeyPoints>
+- **KV reuse solved the main systems blocker:** both GLM-5.4 (hybrid sparse + sliding-window KV + zero-cost indexer reuse, per mirror) and MoLT (`2611.34923`, latency 996.6 vs 1000.6 ms) prevent looping from multiplying KV memory.
+- **Looping helps compute-bound depth, not memorized knowledge:** across Inkling 2 Mini and the academic papers, serial reasoning and long-context aggregation improve while closed-book fact recall does not.
+- **LoopTitan is the mandatory sanity check:** before claiming parameter revisiting beats standard MoEs, match network depth/shape, residual scale, and Muon optimization.
+- **Two niches remain genuinely compelling even under LoopTitan:** (1) fitting deep effective computation inside a strict weight-memory ceiling (~20 GB edge/workstation GPUs), and (2) test-time variable-depth extrapolation ($k_{\text{test}} > k_{\text{train}}$), which unrolled models cannot do.
+</KeyPoints>
+
+## What to be careful about
+
+- **GLM-5.4 is secondary-sourced.** The official `https://z.ai/blog/glm-5.4` page is JS-rendered and was not directly fetchable, the Hugging Face repo returned 401, and no dedicated GLM-5.4 arXiv report exists (the mirror cites [GLM-5](/learning-stack/pretraining/reports/glm-5/), `2602.15763`; related prior work is GLM-5.2 IndexShare, `2603.12201`). Treat GLM-5.4's architectural summary as mirror-reported (`https://openlm.ai/glm-5.4/`) and its "2T–3T-level intelligence" figure as an unverified marketing claim.
+- **MoLT affiliation conflict.** The arXiv preprint (`2611.34923`) lists HUST vision-lab authors (plus Qwen-affiliated Jinze Bai), while Hugging Face lists it under ByteDance Seed — an unresolved provenance discrepancy.
+- **Unconfirmed lab attribution on `2611.34276`.** A Meituan/LongCat affiliation is inferred from the author list (Shipeng Bai, …, Xunliang Cai) rather than explicitly stated on the page.
+- **Other Nov 2026 looped preprints exist.** Additional titles appeared in the same window (`2611.32452`, `2611.31939`, `2611.33952`, `2611.31481`, `2611.31977`) but were not abstract-verified and are therefore omitted from this synthesis.
+
+## Connections
+
+- **Production open-weight anchor:** [Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/) is the concrete 26.4B-A3.4B open-weight looped MoE with variable-loop monitorability data and Goodfire's attention-residual study.
+- **Base model behind GLM-5.4:** [GLM-5](/learning-stack/pretraining/reports/glm-5/) (`2602.15763`) describes the 744B-A40B MoE + DSA base whose 28 layers GLM-5.4 reportedly loops twice via continued training.
+- **Horizontal recurrence contrast:** [Recycler](/learning-stack/pretraining/architecture/recycler/) passes hidden states *horizontally* from token $t$ to token $t+1$ instead of looping *vertically* on token $t$.
+- **Optimizer confound & upgrade:** [Muon](/learning-stack/pretraining/optimization/muon/) is central to both LoopTitan's 90.2% recovery result and Pethick's Sparrow drop-in optimizer (`2611.31513`).
+- **Scaling laws context:** [Chinchilla](/learning-stack/pretraining/scaling/chinchilla/) and [MoE Training Handbook](/learning-stack/pretraining/architecture/moe-handbook/) frame the parameter-vs-FLOP budget trade-offs that `2611.34276` and LoopTitan contest.

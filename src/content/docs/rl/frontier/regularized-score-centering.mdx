@@ -1,0 +1,124 @@
+---
+title: 'Regularized Score Centering (RSC) & Async Agent RL'
+description: 'Formalizes the score centering used in Inkling 2 by combining advantage centering A^μ = Q^μ − V^μ with a per-history KL penalty β · KL(π_θ ‖ μ) estimated via E_μ[ρ log ρ], surviving high learning rates on async SWE-bench Verified and topping six agentic tasks.'
+sidebar:
+  label: Regularized Score Centering (RSC)
+  order: 62
+paper:
+  kind: paper
+  authors: Hao Bai, Chenlu Ye, Xuanchang Zhang, Aviral Kumar, Tong Zhang
+  year: 2026
+  arxiv: '2611.21791'
+  links:
+    paper: https://arxiv.org/abs/2611.21791
+    blog: https://biechi.github.io/blog/rsc/
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/frontier/areal, rl/frontier/async-rlhf, rl/frontier/missing-old-logits]
+  tags: [async-rl, off-policy, score-centering, kl-regularization, agentic-rl, swe-bench, systems]
+  minutes: 35
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'RSC regularizes score centering by subtracting β · KL(π_θ ‖ μ) at each sampled history, estimating the KL from rollouts drawn under the fixed behaviour policy μ as E_μ[ρ log ρ] with ρ = π_θ / μ. (a) Prove that E_{a ~ μ}[ρ(a) log ρ(a)] = KL(π_θ ‖ μ) whenever μ has full support on π_θ. (b) Compute the per-sample estimate ρ log ρ for three ratios ρ = 0.5, 1.0, and 2.0, and show why individual samples can be negative even though the expectation is non-negative.'
+    covers:
+      - '(a) E_{a ~ μ}[ρ(a) log ρ(a)] = Σ_a μ(a) · (π_θ(a)/μ(a)) · log(π_θ(a)/μ(a)) = Σ_a π_θ(a) log(π_θ(a)/μ(a)) = KL(π_θ ‖ μ).'
+      - '(b) At ρ = 0.5: 0.5 · ln(0.5) ≈ −0.347. At ρ = 1.0: 1.0 · ln(1.0) = 0. At ρ = 2.0: 2.0 · ln(2.0) ≈ +1.386.'
+      - 'Because ρ log ρ is negative on (0, 1) and positive on (1, ∞), single-sample realizations can be negative, while convexity of f(ρ) = ρ log ρ and E_μ[ρ] = 1 guarantee E_μ[ρ log ρ] ≥ 1 · log(1) = 0 by Jensen''s inequality.'
+      - 'Note the variance implication: when π_θ drifts far from μ (high staleness or large LR), large ρ values spike ρ log ρ, which explains why pairing RSC with truncated importance sampling (TIS) helps at higher learning rates (2e-6).'
+  - type: mechanism
+    q: 'Explain why plain score centering (SC: replacing Q^μ with A^μ = Q^μ − V^μ without full importance sampling) works moderately well at learning rate 1e-6 on async SWE-bench Verified (58.48%) yet collapses to 21.13% at 2e-6, and how adding the β · KL(π_θ ‖ μ) penalty in RSC restores stability (47.89% without IS, 54.47% with TIS).'
+    covers:
+      - 'In async RL, rollouts come from a stale sampler policy μ while the learner updates π_θ. A larger learning rate (2e-6 vs. 1e-6) moves π_θ further away from μ between sampler refreshes, increasing off-policyness.'
+      - 'Plain importance sampling (IS) suffers exploding variance under high off-policyness and collapses completely at 2e-6 (57.08% → 0.40%).'
+      - 'Score centering drops full IS and uses A^μ = Q^μ − V^μ, avoiding ratio explosion at 1e-6 (58.48%), but without a trust region on π_θ vs. μ the policy can drift far from the stale behaviour distribution at 2e-6 (21.13%).'
+      - 'RSC explicitly penalizes β · KL(π_θ ‖ μ) with μ fixed until the next sampler refresh, anchoring π_θ near the behaviour distribution that generated the advantages and restoring convergence and reward-improvement guarantees.'
+      - 'At 2e-6, combining RSC with truncated importance sampling (RSC+TIS) bounds both policy drift and ratio variance, achieving the top 2e-6 score (54.47%) even though RSC without IS leads at 1e-6 (61.14%).'
+  - type: ablation
+    q: 'In Table 2 (fully async SWE-bench Verified, Avg@8 %), RSC without IS leads at LR 1e-6 (61.14 vs. 54.77 for RSC+TIS), while at LR 2e-6 the ranking flips (RSC+TIS 54.47 vs. RSC without IS 47.89). Interpret this crossover across all six columns (IS, TIS, SC, SC+TIS, RSC no IS, RSC TIS) and state what caveats limit how strongly you can conclude from Table 2.'
+    covers:
+      - 'At LR 1e-6 (lower off-policyness): TIS introduces clipping bias that costs roughly 4.7–6.4 points relative to unclipped counterparts (IS 57.08 vs. TIS 52.33; RSC no IS 61.14 vs. RSC TIS 54.77), while SC+TIS (59.06) slightly edges SC (58.48).'
+      - 'At LR 2e-6 (higher off-policyness): unclipped IS collapses to 0.40 and SC falls to 21.13; every variant with TIS or KL regularization degrades much less, and combining both (RSC+TIS, 54.47) holds nearly flat relative to its 1e-6 score (54.77).'
+      - 'Key caveats explicitly noted in the paper: SWE-bench runs are single-seed, and the learning-rate comparison is observational rather than a controlled multi-seed staleness sweep.'
+      - 'Therefore, the qualitative survival pattern at high off-policyness is strong, whereas 1–2 point gaps at 1e-6 (e.g., SC 58.48 vs. SC+TIS 59.06) need repeated seeds before being treated as definitive.'
+  - type: critique
+    q: 'RSC replaces μ with the newer checkpoint whenever a sampler refresh happens, and Inkling 2 Small uses score centering (StableReinforce in Tinker) in a 2,048-GPU async run with long-horizon rollouts. Identify the main systems and theoretical gaps between RSC''s idealized fixed-μ analysis and a production async agent trainer where trajectories span multiple weight versions.'
+    covers:
+      - 'In RSC''s formulation, μ is held fixed for each sampled history and updated cleanly on sampler refresh; in long-horizon async agent RL (e.g., Inkling 2 rollouts up to 1.5M tokens and 4 h), a single trajectory can experience stale or mixed sampler checkpoints.'
+      - 'If in-flight rollouts are interrupted and resumed under new weights (as in AReaL), μ is a composite behaviour policy across tokens, and missing or approximated old logits (Missing Old Logits) can bias both ρ = π_θ/μ and the E_μ[ρ log ρ] KL estimator.'
+      - 'Because RSC''s SWE-bench results are single-seed and observational across LR, the interaction between β, sampler refresh cadence, and hard staleness limits (such as CTRL''s staleness limit 2) remains under-characterized.'
+      - 'A clean ablation would hold LR fixed while varying explicit staleness lag and refresh cadence across seeds, logging both ρ tail quantiles and KL(π_θ ‖ μ).'
+  - type: design
+    q: 'You are building an 8×H100 async multi-turn agent RL trainer on top of verl for a software-engineering environment where rollouts vary from 2 turns to 40 turns. Combine RSC (2611.21791), CTRL''s GPU co-residency (2611.27119), and BudgetMix RL / Pass@(K,T) evaluation (2611.06483) into one training and evaluation plan, specifying how you choose between RSC (no IS) and RSC (TIS).'
+    covers:
+      - 'Systems layout (CTRL, 2611.27119): co-locate a learner rank beside a persistent rollout engine under CUDA MPS with a tight staleness cap (CTRL reports 1.23× verl colocate_async on 8×H100 and 1.11–2.24× across 24 settings at staleness limit 2) to eliminate synchronous straggler bubbles from 40-turn rollouts.'
+      - 'Algorithm choice (RSC, 2611.21791): start with RSC (no IS) if staleness is capped at 2 and LR is conservative (~1e-6), since it avoids TIS bias and scored highest at 1e-6 (61.14% on SWE-bench Verified); switch to RSC (TIS) if higher LR or looser staleness pushes ρ tails high.'
+      - 'Multi-turn budget mixture (2611.06483): train with BudgetMix RL across varied turn budgets rather than one fixed horizon, because multi-turn RL primarily improves error recovery and gains depend strongly on the turn budget T.'
+      - 'Evaluation: report Pass@(K, T) curves across multiple turn budgets T rather than a single fixed-budget pass rate, and track ρ quantiles alongside per-seed variance.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Regularized Score Centering (**RSC**, Bai, Ye, Zhang, Kumar & Zhang, Nov 16, 2026) formalizes the score-centering update used in Thinking Machines' [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/) (StableReinforce in Tinker) for asynchronous off-policy agent RL. Score centering replaces the continuation value $Q^\mu$ with the advantage $A^\mu = Q^\mu - V^\mu$ without full importance sampling; RSC adds a per-history KL penalty $-\beta\,\mathrm{KL}(\pi_\theta \| \mu)$ estimated via $\mathbb{E}_\mu[\rho \log \rho]$ with $\rho = \pi_\theta / \mu$. RSC reaches top performance across all six agentic tasks (**+14.3%** on AppWorld, **9.9×** the strongest baseline on BabyAI) and lets fully async SWE-bench Verified training survive doubled learning rates where standard IS collapses to **0.40%**.
+
+**Why it matters.** Long-horizon agent rollouts (tool calls, multi-turn debugging, long contexts) make synchronous RL severely GPU-starved, yet asynchronous RL introduces staleness between the sampler policy $\mu$ and the learner $\pi_\theta$. Plain importance sampling explodes when off-policyness grows; plain score centering avoids ratio explosion at mild staleness but drifts at higher learning rates. RSC gives a lightweight, theoretically grounded stabilizer that works with or without truncated importance sampling (TIS).
+
+## Key idea
+
+**From score centering (SC) to RSC.** In asynchronous RL, trajectories are generated by a fixed behaviour (sampler) policy $\mu$ while the learner updates $\pi_\theta$.
+
+1. **Score centering (SC)** replaces the continuation value $Q^\mu$ with the centered advantage
+
+$$
+A^\mu = Q^\mu - V^\mu,
+$$
+
+without multiplying by full importance-sampling ratios.
+
+2. **Regularized Score Centering (RSC)** subtracts a KL trust-region penalty toward the behaviour policy $\mu$ at each sampled history:
+
+$$
+-\beta\,\mathrm{KL}(\pi_\theta \| \mu), \qquad \mathrm{KL}(\pi_\theta \| \mu) = \mathbb{E}_{\mu}[\rho \log \rho], \qquad \rho = \frac{\pi_\theta}{\mu},
+$$
+
+with $\mu$ held fixed during updates and refreshed whenever a sampler weight sync occurs.
+
+- **Compatibility with TIS.** RSC can be run without importance sampling (**RSC (no IS)**) or paired with truncated importance sampling (**RSC (TIS)**).
+- **Theory.** The paper proves that adding this behaviour-policy KL regularizer improves both convergence and reward-improvement guarantees under off-policy updates.
+- **Connection to Inkling 2.** [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/) used the score-centering variant (StableReinforce in Tinker) to stabilize a 2,048-GPU, 9-day, 1,075-step async run of 17M+ rollouts with staleness; RSC provides the formal objective and theory behind that recipe.
+
+<KeyPoints>
+- **Score centering:** replaces $Q^\mu$ with $A^\mu = Q^\mu - V^\mu$, avoiding full importance-sampling variance.
+- **KL regularization to $\mu$:** RSC subtracts $\beta\,\mathrm{KL}(\pi_\theta \| \mu)$ estimated as $\mathbb{E}_\mu[\rho \log \rho]$ ($\rho = \pi_\theta / \mu$), refreshing $\mu$ when the sampler syncs.
+- **Strong agentic gains:** top final performance on all six agentic tasks (+14.3% AppWorld; 9.9× strongest baseline on BabyAI).
+- **Survives higher off-policyness:** at LR `2e-6` on fully async SWE-bench Verified, IS collapses to 0.40% and SC drops to 21.13%, whereas RSC reaches 47.89% (no IS) and 54.47% (with TIS).
+- **Caveats:** SWE-bench runs are single-seed, and the learning-rate comparison is observational.
+</KeyPoints>
+
+## Key results (full text verified)
+
+Across six agentic benchmarks, RSC achieves the top final score on every task, including **+14.3%** on AppWorld and **9.9×** the strongest baseline on BabyAI.
+
+**Fully async SWE-bench Verified (Avg@8, %, Table 2):**
+
+| Learning rate | IS | TIS | SC | SC+TIS | RSC (no IS) | RSC (TIS) |
+|---|---:|---:|---:|---:|---:|---:|
+| `1e-6` | 57.08 | 52.33 | 58.48 | 59.06 | **61.14** | 54.77 |
+| `2e-6` | 0.40 | 51.51 | 21.13 | 36.04 | 47.89 | **54.47** |
+
+- **Interpreting the crossover.** The paper's explicit reading is that larger learning rates increase off-policyness between sampler refreshes. At `1e-6`, **RSC (no IS)** leads at **61.14%** because it avoids TIS clipping bias. At `2e-6`, unclipped IS collapses (**0.40%**) and unregularized SC falls to **21.13%**, while **RSC (TIS)** holds nearly steady at **54.47%**.
+- **Limitations.** The SWE-bench runs are **single-seed**, and the `1e-6` vs. `2e-6` comparison is **observational**.
+
+## Companion November 2026 async & multi-turn agent RL notes *(abstract-only)*
+
+Two companion papers from the same window complement RSC on the systems and multi-turn evaluation sides (both verified from arXiv abstracts only):
+
+- **CTRL: Concurrent Training and Rollout via GPU Co-Residency (`2611.27119`, Ruijia Yang et al., Nov 20, 2026).** Co-locates a learner rank beside a persistent rollout engine on the same GPU under **CUDA MPS**, eliminating idle switching bubbles. Reports **1.11–2.24×** the throughput of the stronger `verl` async baseline across 24 settings (at staleness limit 2) and **1.23×** `verl` `colocate_async` on 8×H100.
+- **What Does Multi-Turn RL Really Improve in LLM Agents? (`2611.06483`, Kejian Zhu et al., CASIA, Nov 4, 2026; [project site](https://rethinking-agentic-rl.github.io)).** Analyzes multi-turn agents via **Pass@(K, T)** across sample count $K$ and turn budget $T$: RL gains depend strongly on the turn budget, and the primary capability improved by multi-turn RL is **error recovery**. Introduces **BudgetMix RL** to train across mixed turn budgets.
+
+## Connections
+
+- **Production deployment:** [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/) runs score centering (StableReinforce) at 2,048-GPU scale.
+- **Async RL lineage:** [Asynchronous RLHF](/learning-stack/rl/frontier/async-rlhf/), [AReaL](/learning-stack/rl/frontier/areal/) (decoupled PPO with bounded staleness), [Missing Old Logits](/learning-stack/rl/frontier/missing-old-logits/) (logit mismatch under partial rollouts), and [verl / HybridFlow](/learning-stack/agents/agentic-rl/verl-hybridflow/).
+- **Multi-turn agent RL:** [RAGEN](/learning-stack/rl/frontier/ragen/) and [ScaleRL](/learning-stack/rl/frontier/scalerl/).

@@ -1,0 +1,111 @@
+---
+title: 'DealRank and Optimal Re-Ranking Depth: Better Schedules and Per-Query Budgets for Rerankers'
+description: Two November 2026 IR papers cut reranking waste from opposite angles—DealRank deals candidates round-robin by first-stage rank (11× faster than sliding window at 1,000 candidates), while Optimal Re-Ranking Depth predicts per-query depth via IR-DCG@10 (3×–5× compute reduction).
+sidebar:
+  label: DealRank & Optimal Re-Ranking Depth
+  order: 17
+paper:
+  kind: paper
+  authors: Benjamin Clavié, Herumb Shandilya, Hanna Lichtenberg, …; Siqing Huo, Andrew Parry, Debasis Ganguly, Charles L. A. Clarke
+  year: 2026
+  venue: arXiv (Nov 2026) & SIGIR 2026
+  arxiv: '2611.22392'
+  links:
+    paper: https://arxiv.org/abs/2611.22392
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/reranker-map, ir/rerankers/rankgpt, ir/rerankers/rankzephyr]
+  tags: [reranking, listwise, scheduling, dealrank, rerank-depth, qpp, efficiency, sigir]
+  minutes: 30
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'You must find the top-10 out of N = 100 candidates using a listwise reranker with window size W = 20. (a) For a standard RankGPT sliding window with stride S = 10 (back-to-front), count the sequential LLM calls for one pass. (b) Now split the 100 candidates into G = 5 equal buckets of 20 using round-robin dealing (DealRank), where bucket g gets ranks g, g+5, g+10, ..., and each bucket promotes its top 4 to a final 20-candidate round. Count total LLM calls, sequential rounds (parallel depth), and the maximum number of true top-10 documents that can be cut if all 10 true positives happen to lie in the first-stage top-10.'
+    covers:
+      - '(a) Sliding window over 100 docs with W = 20, S = 10: 1 + (100 − 20)/10 = 9 sequential calls; all 9 are strictly serial because each window depends on the top-10 promoted from the previous window.'
+      - '(b) Round-robin 2-round tournament: 5 parallel calls in Round 1 + 1 final call in Round 2 = 6 total calls, with sequential latency of only 2 rounds (4.5× lower sequential depth than sliding window).'
+      - 'Under round-robin dealing, the first-stage top-10 are distributed evenly: exactly 2 land in each of the 5 buckets. Since each bucket promotes its top 4 (4 >= 2), zero of the first-stage top-10 are cut in Round 1.'
+      - 'Contrast with contiguous chunking ([1..20], [21..40], ...): all 10 of the first-stage top-10 land in bucket 1, which only promotes 4, immediately cutting 6 of the top-10—and the better the first-stage retriever is, the worse contiguous chunking behaves.'
+  - type: mechanism
+    q: 'DealRank proves that no equal-quota partition cuts fewer of the true top-10 than round-robin dealing by first-stage rank, and that contiguous chunking gets strictly worse as the first-stage retriever improves. Explain the intuition behind both parts of that result, and explain why round-robin dealing also slashes listwise format-repair calls (59% down to 14% of queries).'
+    covers:
+      - 'Any good first-stage retriever concentrates true relevant documents near the top of its ranked list (monotonically decreasing relevance probability by rank).'
+      - 'In an equal-quota bucket schedule where each bucket advances only q winners, a true top-10 document is lost whenever more than q true top-10 items collide in the same bucket.'
+      - 'Contiguous chunking packs the highest-probability ranks [1..W] together into one bucket, maximising collisions precisely when the first-stage retriever is most accurate. Round-robin dealing spreads consecutive high ranks across all buckets, balancing expected relevant count per bucket and minimising overflow.'
+      - 'Sliding windows chain many sequential calls per query (and every call carries a chance of malformed IDs, missing items, or repeats); cutting the number of calls per query and avoiding dense near-duplicate clusters inside a single window reduces the query-level rate of repair calls from 59% to 14%.'
+  - type: ablation
+    q: 'In Optimal Re-Ranking Depth (Huo et al.), standard query performance prediction (QPP) methods fail to predict the right re-ranking depth, whereas an LLM-assessed first-stage quality predictor (IR-DCG@10) cuts average depth by up to 3× while preserving effectiveness (and oracle depth gains >7% effectiveness while cutting depth 5× on MS MARCO DEV). Explain why effectiveness can actually degrade when you rerank deeper than the optimal depth, and why traditional QPP signals miss it.'
+    covers:
+      - 'Reranking deeper increases recall of missed relevant passages, but also exposes the imperfect reranker to many hard non-relevant distractors from lower first-stage ranks; when the reranker promotes false positives above true top-10 items, nDCG@10 drops.'
+      - 'Therefore, queries whose first-stage top-10 are already strong (high IR-DCG@10) have little upside and high downside from deep reranking, whereas weak first-stage queries genuinely need deeper pools.'
+      - 'Traditional unsupervised QPP features (score variance, NQC, clarity) correlate only weakly with actual top-10 relevance quality, especially for neural first-stage retrievers whose score distributions vary poorly with ground-truth gain.'
+      - 'Directly estimating first-stage DCG@10 with an LLM judge targets the exact quantity that governs upside: high predicted first-stage quality → shallow depth; low predicted quality → deep depth.'
+  - type: critique
+    q: 'Optimal Re-Ranking Depth relies on an LLM-assessed first-stage quality predictor (IR-DCG@10) and dense LLM relevance judgments to establish and predict per-query depth. Identify two potential circularities or operational bottlenecks in that setup, and propose an experiment to test whether the 3× depth savings translate into real end-to-end latency and cost savings.'
+    covers:
+      - 'Judge–predictor alignment bias: if both the ground-truth dense labels and the IR-DCG@10 predictor come from LLM assessors (potentially from the same family), the predictor may look more accurate than it would against human judgments.'
+      - 'Latency/cost overhead of predicting depth: calling an LLM at query time to assess the first-stage top-10 before deciding whether to rerank deeper adds a serial LLM call that can eat into the latency saved by avoiding deeper reranking.'
+      - 'Validation experiment: measure total end-to-end wall-clock latency and GPU/API cost—including the IR-DCG@10 predictor call (or a lightweight distilled/System-1 surrogate)—against fixed-depth baselines, evaluated on human-judged test sets (e.g., TREC DL) rather than LLM labels alone.'
+  - type: design
+    q: 'You operate a search service that currently runs a listwise LLM reranker over a fixed top-1000 candidate pool with a sliding window, causing high tail latency. Show how to compose Optimal Re-Ranking Depth and DealRank into a two-stage adaptive reranking scheduler, specifying when each component runs, how you bound tail latency, and which metrics you track before rolling out.'
+    covers:
+      - 'Stage 1 (depth selection): run a fast first-stage quality estimator (e.g., a lightweight System-1 decision model or distilled IR-DCG@10 predictor over the top-10) to bucket each query into a small depth tier (e.g., depth 20, 100, or 500–1,000).'
+      - 'Stage 2 (DealRank): deal the selected depth-D pool round-robin across buckets of size W so Round 1 runs in parallel across GPUs/API workers, followed by a single Round 2 final window—capping sequential LLM latency at 2 rounds regardless of D.'
+      - 'Hard queries get deep recall at 2-round parallel latency (11× faster than sliding window at D = 1,000); easy queries avoid deep reranking altogether (cutting total compute up to 3× and avoiding deep-pool degradation).'
+      - 'Track p50/p95 end-to-end latency (including the depth predictor), total LLM calls/query, format-repair rate, and nDCG@10 broken down by first-stage quality decile to ensure hard queries are not under-served.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Reranking cost is controlled by two orthogonal choices: **how deep** into the first-stage list you rerank ($k$), and **how you schedule** candidates through a fixed-window listwise reranker. Two November 2026 papers attack those two axes directly:
+- **DealRank** (Clavié, Shandilya, Lichtenberg, Shakir, Kato; arXiv `2611.22392`, Nov 17, 2026) replaces sequential sliding windows and contiguous chunks with **round-robin dealing by first-stage rank**. Across 6 LLMs, it stays within **0.1 nDCG@10** of the best schedules in just **2 parallel rounds**, runs **1.1–1.4× faster than BlitzRank** and **11× faster than a sliding window at 1,000 candidates**, and cuts format-repair calls from **59% to 14%** of queries.
+- **Optimal Re-Ranking Depth** (Huo, Parry, Ganguly, Clarke; [arXiv 2611.05908](https://arxiv.org/abs/2611.05908), Nov 4, 2026; SIGIR '26 pp. 3799–3804) shows via dense LLM relevance judgments that many queries have a **query-specific optimal depth** beyond which effectiveness stagnates or actually drops. Standard QPP fails to predict it, but an LLM-assessed first-stage quality predictor (**IR-DCG@10**) cuts average depth by **up to 3×** at matched effectiveness—while oracle depth improves effectiveness by **$>7\%$** while cutting depth **5×** on MS MARCO DEV.
+
+**Why it matters now.** Classic listwise reranking ([RankGPT](/learning-stack/ir/rerankers/rankgpt/), [RankZephyr](/learning-stack/ir/rerankers/rankzephyr/)) defaults to a fixed depth (top-100 or top-1,000) processed by a strictly sequential back-to-front sliding window. That wastes compute twice: it reranks deeply on queries whose top-10 are already solved, and it serialises LLM calls that could run in parallel. Together, these two papers turn listwise reranking from a serial fixed-depth bottleneck into an adaptive, 2-round parallel schedule.
+
+## 1. DealRank: round-robin dealing for listwise schedules (`2611.22392`)
+
+When a candidate pool exceeds a listwise LLM's window size $W$, you must split candidates into groups and promote winners across rounds. Two naive approaches fail for opposite reasons:
+
+- **Sliding window** (RankGPT): strictly sequential—each window depends on the top items carried forward from the previous window, so latency scales linearly with candidate count $N$.
+- **Contiguous chunking** (ranks $1\dots W$ in bucket 1, $W+1\dots 2W$ in bucket 2, etc.): parallelisable, but packs all the best first-stage candidates into bucket 1. If each bucket only advances a fixed quota $q$, bucket 1 overflows with true positives and discards them before Round 2.
+
+**DealRank's fix.** Deal candidates **round-robin** like cards across $G$ equal-quota buckets by first-stage rank: rank $r$ goes to bucket $(r - 1) \bmod G$.
+
+<KeyPoints>
+- **Optimality proof.** Clavié et al. prove that under any equal-quota split, **no partition cuts fewer of the true top-10** than round-robin dealing by retriever rank. Conversely, contiguous chunking cuts *more* of the true top-10 as the first-stage retriever improves.
+- **2-round accuracy.** Across 6 LLMs, DealRank stays within **0.1 nDCG@10** of the best competing schedules in just **2 rounds** (parallel Round 1 across buckets, followed by a single Round 2 consolidation).
+- **Large wall-clock speedup.** DealRank is **1.1–1.4× faster than BlitzRank** and **11× faster than a sliding window at 1,000 candidates**.
+- **Fewer broken outputs.** Listwise LLMs often drop or repeat passage IDs, triggering format-repair retries; DealRank lowers repair calls from **59% to 14%** of queries.
+</KeyPoints>
+
+## 2. Optimal Re-Ranking Depth (`2611.05908`, SIGIR '26)
+
+Even with an optimal schedule, reranking every query to a fixed depth $k$ assumes deeper is always better (or at least harmless). Using dense LLM relevance judgments across candidate pools, Huo, Parry, Ganguly, and Clarke show that assumption is false:
+
+- **Per-query depth optimum.** Many queries exhibit a clear optimal re-ranking depth $k^*(q)$ beyond which effectiveness plateaus or **degrades**—because deeper pools feed the reranker more hard false positives that can displace relevant top-10 passages.
+- **Oracle headroom.** On MS MARCO DEV, selecting the oracle depth $k^*(q)$ per query **improves effectiveness by $>7\%$** while simultaneously **cutting average re-ranking depth by 5×**.
+- **Standard QPP fails.** Traditional query performance prediction (QPP) methods fail to predict the optimal depth reliably.
+- **IR-DCG@10 predictor.** Estimating first-stage ranking quality directly via an LLM-assessed predictor (**IR-DCG@10**) reduces average re-ranking depth by **up to 3×** while preserving effectiveness. The authors release both the dense judgments and code.
+
+## Putting both together
+
+| Axis | Default practice | November 2026 upgrade | Gain |
+|---|---|---|---|
+| **How deep ($k$)** | Fixed top-100 / top-1,000 for every query | Per-query depth via **IR-DCG@10** (`2611.05908`) | Up to **3×** less average depth at matched quality (**5×** & **$>7\%$** quality with oracle) |
+| **How to schedule** | Sequential sliding window (RankGPT) | **DealRank** round-robin 2-round tournament (`2611.22392`) | **11×** faster at 1,000 candidates; **1.1–1.4×** faster than BlitzRank; repairs **59% → 14%** |
+
+Because the two interventions act on orthogonal knobs, they compose cleanly: predict a per-query depth tier first (for example, using a fast System-1 decision model or lightweight IR-DCG@10 estimator), then deal that query's pool round-robin in two parallel rounds.
+
+## Caveats and open questions
+
+- **Predictor overhead.** Using an LLM to estimate IR-DCG@10 adds its own latency and cost; in production, distilling that predictor into a fast System-1 decision model or small encoder is essential so depth estimation does not erase the savings.
+- **Dense LLM judgments vs human labels.** Optimal Re-Ranking Depth establishes per-query optima using dense LLM judgments; checking how sensitive the oracle and IR-DCG@10 curves are to human-only judgments (e.g., TREC DL) guards against assessor bias.
+- **Interaction with calibrated cut-offs.** Optimal Re-Ranking Depth controls *input* depth into the reranker, whereas [Beyond Ranking](/learning-stack/ir/rerankers/beyond-ranking/) controls *output* cut-off after reranking—an interesting open question is how both budgets interact end to end.
+
+## Connections
+
+- **Direct predecessors:** [RankGPT](/learning-stack/ir/rerankers/rankgpt/) (sliding-window listwise prompting), [RankZephyr](/learning-stack/ir/rerankers/rankzephyr/) (distilled listwise rerankers), and the [Reranker map](/learning-stack/ir/rerankers/reranker-map/).
+- **Output-side budget:** [Beyond Ranking](/learning-stack/ir/rerankers/beyond-ranking/) selects per-query *output* cut-offs via calibrated expected F1.
+- **In-loop agent reranking:** [SOARS and SearchJev](/learning-stack/ir/reasoning/soars-and-searchjev/) apply System-1 reranking inside multi-step search agents where every saved call compounds across turns.

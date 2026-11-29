@@ -1,0 +1,126 @@
+---
+title: 'K2-Horizon: A Frontier Fleet of Fully Open Language Models'
+description: 'IFM/MBZUAI''s LLM360-open fleet of six models from ~1.1B dense to 375B-A23B MoE (~15.10T tokens, ~10T synthetic tokens, checkpoints, xLLM and RL360), introducing Mixture-of-Value Attention (MoVA), softplus attention gating, and Uno lossless diffusion adapters.'
+sidebar:
+  label: K2-Horizon
+  order: 34
+paper:
+  kind: paper
+  authors: K2 Team (IFM / MBZUAI)
+  year: 2026
+  arxiv: '2611.21003'
+  links:
+    paper: https://arxiv.org/abs/2611.21003
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/deepseekmoe, pretraining/reports/olmo]
+  tags: [moe, open-source, llm360, mova, attention-gating, diffusion-adapter, synthetic-data, agentic]
+  minutes: 45
+  rubric: { F: 2, S: 2, L: 2, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'K2-Horizon''s 36B-A4B MoE (using MoVA and softplus attention gating) nearly matches a 32B dense model trained on the same data while using about one-seventh the active parameters (4B active). Using the 2N-FLOPs-per-token decode proxy and 6N-FLOPs-per-token training proxy, compute the per-token FLOP savings at inference and training for 4B active vs 32B dense (ignoring attention overhead), and explain why a 2.2× Uno diffusion-adapter decode speedup compounds with active-parameter sparsity.'
+    covers:
+      - 'Decode linear-layer proxy (2N): 2 × 4B = 8 GFLOPs/token vs 2 × 32B = 64 GFLOPs/token — an 8× reduction in dense-matmul FLOPs (matching the paper''s ~1/7 active-parameter framing when embedding/attention overhead is included).'
+      - 'Training proxy (6N): 6 × 4B = 24 GFLOPs/token vs 6 × 32B = 192 GFLOPs/token on the same token budget, though total parameter storage is larger (36B vs 32B) and MoE all-to-all communication adds overhead.'
+      - 'Because Uno is a lossless diffusion adapter giving up to 2.2× decode speedup without a separate draft model, its wall-clock speedup multiplies on top of the active-parameter reduction (reducing sequential forward passes per generated token).'
+      - 'Notice the memory trade-off: 36B total weights actually require slightly more HBM than a 32B dense model, so the gain is in active FLOPs and bandwidth read per token rather than total RAM.'
+  - type: mechanism
+    q: 'Standard MoE models (such as DeepSeekMoE) sparsify only the feed-forward network (FFN), leaving attention projections dense. Explain what Mixture-of-Value Attention (MoVA) changes by routing the attention value projections through an MoE, why value projections are easier to sparsify than keys and queries in autoregressive decoding, and what role softplus attention gating plays alongside it.'
+    covers:
+      - 'MoVA replaces or augments the dense attention value projection with routed experts, allocating extra capacity to what information is extracted from attended tokens without increasing active parameters per token.'
+      - 'Queries and keys govern pairwise dot-product routing across the entire sequence and keys must sit uniformly in the KV cache; value projections transform token content after attention weights are computed (or into the value representation), making conditional expert specialization cleaner without complicating query-key inner products.'
+      - 'Softplus attention gating modulates attention outputs smoothly with a strictly positive, unbounded gate (softplus(x) = log(1 + exp(x))), avoiding the hard zero-gradient saturation of ReLU or upper-bound saturation of sigmoid while still damping noisy attention heads.'
+      - 'Together, MoVA and softplus gating expand attention expressivity per active FLOP, which is why the 36B-A4B model closely tracks a 32B dense baseline on the same data.'
+  - type: ablation
+    q: 'K2-Horizon''s flagship 375B-A23B model is trained over phases summing to ~15.10T tokens, and the release includes ~10T synthetic pretraining tokens. What happens to downstream generalization and benchmark contamination risk if synthetic tokens dominate two-thirds of a pretraining mix, and what ablation would separate the benefit of synthetic data quality from simple benchmark overlap?'
+    covers:
+      - 'Synthetic tokens can raise sample efficiency on reasoning, code, and agentic formatting by packing clean multi-step traces, explaining how ~15.10T tokens competes with 24T–45T frontier runs.'
+      - 'Risks include distribution collapse ("model collapse" / narrow stylistic modes), inherited teacher biases, and accidental near-duplicate leakage of public coding/agent benchmarks.'
+      - 'Separating quality from overlap requires: (a) n-gram and embedding decontamination audits on the ~10T synthetic corpus against held-out suites like Toolathlon-Verified, and (b) matched-token ablations on smaller fleet models (e.g., 5.1B or 9.0B dense) varying the synthetic-to-web ratio and evaluating on post-cutoff tasks.'
+      - 'Because K2-Horizon releases intermediate checkpoints and data under the LLM360 standard, third parties can actually run decontamination and trajectory-level checks — unlike closed-data open-weight releases.'
+  - type: critique
+    q: 'On agentic and coding benchmarks, K2-Horizon 375B-A23B ranks first or second against GLM-5.2, MiniMax M3, Nemotron 3 Ultra and Inkling, leading all four on Toolathlon-Verified (65.3). Critique what this comparison does and does not establish about K2-Horizon''s architecture (MoVA + softplus gating) versus its open training stack (xLLM, RL360, ~10T synthetic tokens).'
+    covers:
+      - 'Comparing finished 375B-class post-trained models mixes architecture, pretraining data (~10T synthetic tokens), RL stack (RL360), and prompt/tool harnesses; it cannot isolate MoVA or softplus gating at 375B scale.'
+      - 'The clean architectural evidence in the report is the controlled 36B-A4B vs 32B dense comparison on identical data, not the cross-lab 375B leaderboard.'
+      - 'Toolathlon-Verified (65.3) is a strong agentic signal, but all comparisons are lab-reported and exclude newer November 2026 peers such as Beam 500B or DeepSeek-V4.1-Flash.'
+      - 'To separate RL360 from the base architecture, one would need to evaluate the 375B-A23B base checkpoint directly against peer base checkpoints on matched few-shot suites, and run RL360 on a standard DeepSeekMoE base.'
+  - type: design
+    q: 'You need to pick one model from the K2-Horizon fleet (~1.1B, 5.1B, 9.0B, 34.8B dense; 36B-A4B and 375B-A23B MoE) plus Uno diffusion adapters for two workloads: (A) on-device edge summarization with a 12 GB RAM ceiling, and (B) a high-throughput cloud RAG reranker/synthesizer serving 50 concurrent users on 2×80 GB GPUs. Pick the model for each workload and justify the memory, latency and Uno-adapter trade-offs.'
+    covers:
+      - 'Workload A (12 GB edge RAM): the 36B-A4B MoE cannot fit in 12 GB even in 4-bit (~18 GB+), so pick the 5.1B or 9.0B dense model (in 4-bit, ~2.6 GB or ~4.5 GB, leaving room for KV cache and OS).'
+      - 'Workload B (2×80 GB = 160 GB cloud GPUs): 36B-A4B fits easily in BF16 (~72 GB) or FP8 (~36 GB), leaving huge KV-cache capacity for 50 concurrent RAG sessions while running at 4B-active FLOPs (vs 34.8B dense at ~8× the active compute).'
+      - 'Uno lossless diffusion adapters give up to 2.2× decode speedup without managing or loading a separate draft model, which simplifies deployment and preserves memory on both edge and cloud GPUs.'
+      - 'Validate by measuring acceptance/parallel-decoding speedup under batch=1 (edge) vs batch=50 (cloud), since multi-token verification gains shrink when the GPU becomes compute-bound at large batch sizes.'
+  - type: connect
+    q: 'Contrast K2-Horizon''s "LLM360" full openness (six model scales, intermediate checkpoints, ~10T synthetic tokens, xLLM and RL360) with weight-only Apache-2.0 releases such as Beam 500B and Inkling 2 Mini, and with OLMo. What research questions become answerable only when intermediate checkpoints and pretraining data are released together?'
+    covers:
+      - 'Weight-only open releases (Beam 500B, Inkling 2 Mini) allow deployment, fine-tuning, and mechanistic inspection of the final checkpoint, but hide data composition, phase transitions, and training dynamics.'
+      - 'Like OLMo, K2-Horizon adopts full LLM360 transparency — releasing intermediate checkpoints, ~10T synthetic tokens, and the xLLM/RL360 codebases — but scales that openness up to a frontier 375B-A23B MoE.'
+      - 'With intermediate checkpoints + data, researchers can study emergence vs smooth scaling across 0.9B–375B, audit contamination and memorization over training steps, and measure exact data-attribution effects of synthetic vs web mixtures.'
+      - 'The practical cost is much larger hosting and curation overhead, and the synthetic corpus itself still depends on whichever generator models produced it.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** **K2-Horizon** (`arXiv:2611.21003`, November 16, 2026; K2 Team at IFM / MBZUAI, 95 authors) is a **fully open fleet of six language models** spanning four dense sizes (**~1.1B, 5.1B, 9.0B, 34.8B**) and two DeepSeekMoE-style sparse MoEs (**36B-A4B** and **375B-A23B**). Following the **LLM360** open-source definition, the release includes intermediate checkpoints, the **xLLM** and **RL360** training stacks, and roughly **10T synthetic pretraining tokens** (with the 375B model's phases summing to **~15.10T tokens**). Architecturally, it introduces **Mixture-of-Value Attention (MoVA)**, **softplus attention gating**, and **Uno** lossless diffusion adapters (up to **2.2×** decoding speedup with no separate draft model).
+
+**What to skip on a first read.** Focus on the fleet table and the three architectural additions (MoVA, softplus gating, Uno); treat the 375B leaderboard comparisons as directional until independent third-party evaluations appear.
+
+## Key idea
+
+**1 · One coherent, fully open fleet across two orders of magnitude.** Most frontier releases drop a single final checkpoint with closed data and training code. K2-Horizon ships a graduated ladder of six models under the **LLM360** standard so researchers can study scaling, midtraining, and RL with full visibility:
+
+| Model class | Listed total / active sizes | Architecture notes |
+|---|---|---|
+| Dense fleet (4 models) | **~1.1B, 5.1B, 9.0B, 34.8B** (0.9B–34.8B range) | Standard dense ladder for controlled scaling & edge deployment |
+| Compact MoE | **36B-A4B** | DeepSeekMoE backbone + MoVA + softplus attention gating; nearly matches 32B dense on the same data |
+| Flagship MoE | **375B-A23B** | DeepSeekMoE backbone; training phases sum to **~15.10T tokens** |
+| Open artifacts | Checkpoints + code + data | Intermediate checkpoints, **xLLM** & **RL360** stacks, **~10T synthetic pretraining tokens** |
+
+**2 · Sparsifying attention, not just FFNs: MoVA + softplus gating.** In a typical MoE like [DeepSeekMoE](/learning-stack/pretraining/architecture/deepseekmoe/), tokens are routed to specialized feed-forward experts while attention layers remain shared and dense. As models shrink their active fraction, dense attention becomes a larger share of active compute and a bottleneck for specialization.
+
+K2-Horizon tackles attention from two angles:
+- **Mixture-of-Value Attention (MoVA):** applies MoE routing directly to the attention **value projections**. Intuitively, all tokens still negotiate *where* to look through shared query–key geometry, while routed value experts specialize *what content* is written into the attention output — adding representational capacity per active FLOP.
+- **Softplus attention gating:** modulates attention outputs through a smooth, positive $\mathrm{softplus}(x) = \log(1 + e^x)$ gate rather than hard clipping or unmodulated residuals.
+
+The clean controlled result in the report is at the 36B scale: **36B-A4B with MoVA and softplus gating nearly matches a 32B dense model trained on the exact same data using one-seventh the active parameters** (lab-reported).
+
+**3 · Uno: lossless diffusion adapters for draft-free speedup.** Standard [speculative decoding](/learning-stack/llm/efficiency/speculative-decoding/) requires training, hosting, and coordinating a separate draft model (like Beam's 1.93B DFlash 2 or Hy4's DFly2). K2-Horizon instead attaches **Uno lossless diffusion adapters** directly to the target model, drafting multiple tokens in parallel and verifying them losslessly against the autoregressive target distribution for up to a **2.2× decoding speedup** with no separate draft model to serve.
+
+<KeyPoints>
+- **True LLM360 openness at frontier scale:** intermediate checkpoints, `xLLM` (pretraining/serving) and `RL360` (RL) stacks, and ~10T synthetic pretraining tokens alongside all six model weights.
+- **MoVA + softplus gating:** moves conditional expert capacity into attention value projections, letting 36B-A4B rival 32B dense on identical data at ~1/7 active parameters.
+- **Uno diffusion adapters:** up to **2.2×** lossless decode speedup without a separate draft model.
+- **Data efficiency via heavy synthetic mix:** the 375B-A23B training phases sum to **~15.10T tokens** (backed by a ~10T synthetic corpus), reaching frontier agentic scores on roughly a third to a half the token budget of 30T–45T peers.
+</KeyPoints>
+
+## What the numbers say
+
+All figures below are **lab-reported** from `arXiv:2611.21003` (note: the project page `ifm.ai/k2/` returned HTTP 403 at verification time, so figures come from the arXiv paper record):
+
+| Claim / benchmark | Reported result | Context / caveat |
+|---|---|---|
+| Fleet span | **6 models**: ~1.1B, 5.1B, 9.0B, 34.8B dense; **36B-A4B**, **375B-A23B** MoE | Described as 0.9B dense up to 375B-A23B |
+| MoVA + softplus controlled win | **36B-A4B ≈ 32B dense** on same data | ~1/7 active parameters (4B active vs 32B dense) |
+| Uno decoding speedup | **Up to 2.2×** lossless speedup | No separate draft model; actual speedup depends on batch size and task entropy |
+| 375B-A23B token budget | Phases sum to **~15.10T tokens** | Release includes **~10T synthetic pretraining tokens** |
+| Agentic & coding ranking (375B-A23B) | **1st or 2nd** vs GLM-5.2, MiniMax M3, Nemotron 3 Ultra, Inkling | Lab-reported comparison set |
+| Toolathlon-Verified (375B-A23B) | **65.3** (leads all four peers above) | Lab-reported; verify against newer Nov 2026 models independently |
+
+## What to be careful about
+
+- **Comparison set is slightly earlier peers.** The 375B-A23B leaderboard pits K2-Horizon against GLM-5.2, MiniMax M3, Nemotron 3 Ultra, and Inkling — strong models, but predating mid-November launches like [Beam 500B](/learning-stack/pretraining/reports/beam-500b/) and [DeepSeek-V4.1-Flash](/learning-stack/pretraining/reports/deepseek-v4-1-flash/).
+- **Heavy synthetic pretraining share.** Releasing ~10T synthetic pretraining tokens alongside a ~15.10T total training sum raises classic questions about teacher provenance, stylistic diversity, and subtle benchmark leakage — though full LLM360 data release makes independent auditing possible.
+- **Uno speedup at high concurrency.** Lossless parallel-token verification gives its biggest wall-clock gains in memory-bandwidth-bound low-batch decoding; under heavy cloud batching, verify whether extra adapter/verification FLOPs erode the 2.2× ceiling.
+- **MoVA vs FFN-only MoE at 375B.** The tightest controlled ablation is at 36B-A4B vs 32B dense; check the full paper for separate ablations of MoVA alone vs softplus gating alone vs standard DeepSeekMoE at matched active and total parameters.
+
+## Connections
+
+- **MoE foundation:** [DeepSeekMoE](/learning-stack/pretraining/architecture/deepseekmoe/) defines the fine-grained routed + shared expert template that K2-Horizon's MoE layers extend into attention values via MoVA.
+- **Full-openness lineage:** [OLMo](/learning-stack/pretraining/reports/olmo/) pioneered fully open checkpoints, data, and training code at smaller scales; K2-Horizon brings LLM360-level openness to a 375B-A23B frontier fleet.
+- **Synthetic pretraining:** [Phi-4](/learning-stack/pretraining/data/phi-4/) is the compact-model case study for synthetic data design; K2-Horizon tests synthetic pretraining at ~10T-token scale.
+- **Fast lossless decoding:** compare Uno diffusion adapters with draft-model [Speculative Decoding](/learning-stack/llm/efficiency/speculative-decoding/) (Beam's DFlash 2, Hy4's DFly2) and backbone-reused drafting (ERNIE's ECHO on [ERNIE-5.5-Flash-Base](/learning-stack/pretraining/reports/ernie-5-5-flash/)).
+- **Nov 2026 open-weight peers:** [Beam 500B](/learning-stack/pretraining/reports/beam-500b/) (501.3B-A23.4B) and [Tencent Hy4 & Hy4 flash](/learning-stack/pretraining/reports/tencent-hy4/) (770B-A49B and 220B-A12B).

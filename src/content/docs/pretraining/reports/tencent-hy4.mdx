@@ -1,0 +1,131 @@
+---
+title: 'Tencent Hy4 and Hy4 flash: Sparse Indexing, LatentMoE and 63.5B Engram Tables'
+description: 'Tencent Hunyuan''s open-weight 770B-A49B flagship (Hy4) and 220B-A12B high-throughput sibling (Hy4 flash), documented via GitHub READMEs. Covers IndexCache/IndexPool sparse attention, 1:3 sparse-to-SWA hybrids, LatentMoE, 63.5B Engram N-gram tables, iHC 4-stream residuals, and DFly2 shared-KV speculative drafters.'
+sidebar:
+  label: Tencent Hy4 & Hy4 flash
+  order: 35
+paper:
+  kind: blog
+  authors: Tencent Hunyuan Team
+  year: 2026
+  links:
+    code: https://github.com/Tencent-Hunyuan/Hy4
+    site: https://github.com/Tencent-Hunyuan/Hy4-flash
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/mla, pretraining/reports/deepseek-v4-1-flash]
+  tags: [moe, latent-moe, engram, n-gram-embedding, sparse-attention, hyper-connections, speculative-decoding, kv-cache]
+  minutes: 45
+  rubric: { F: 2, S: 2, L: 2, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Hy4 flash has 42 layers (12 MLA sparse-attention layers with IndexPool and 30 sliding-window layers of window w = 512, interleaved 1:3) and 220B total parameters, of which 63.5B sit in Engram N-gram tables across 4 layers (layers 1, 11, 21, 31) and 12B are active (11.3B text). Compute (a) the fraction of layers storing long-range KV cache compared with an all-global 42-layer model, (b) the non-Engram backbone parameter count and its active fraction, and (c) the approximate Engram parameter count per Engram layer and per hash head (8 heads per layer).'
+    covers:
+      - '(a) Only 12 of 42 layers (28.6%) store long-range sparse KV entries; the other 30 layers (71.4%) keep a bounded 512-token sliding window, which combines with MLA and reduced hidden dimension (3,072 vs Hy4''s 6,144) to cut KV cache to 1/6 of Hy4 and 1/24 of Hy3.'
+      - '(b) Non-Engram parameters: 220B − 63.5B = 156.5B. Active fraction is 12B / 220B ≈ 5.5% overall, or 12B / 156.5B ≈ 7.7% of non-Engram parameters (11.3B text active).'
+      - '(c) Spreading ~63.4B–63.5B Engram parameters evenly across 4 layers gives ~15.9B parameters per Engram layer, and across 8 hash heads per layer gives ~1.98B parameters per hash table.'
+      - 'Notice that Engram lookup touches only a tiny row slice per token, adding virtually zero matrix-multiply FLOPs while dramatically increasing total parameter count.'
+  - type: mechanism
+    q: 'Explain how Hy4 flash''s LatentMoE (16 of 512 routed experts in a 1,536-d latent space vs hidden size 3,072) and DFly2 shared-KV/shared-index drafter (0.85B for Hy4 flash, 3.3B for Hy4) cut serving cost simultaneously on compute, communication and attention work.'
+    covers:
+      - 'LatentMoE projects the 3,072-d hidden state down to a 1,536-d latent space (2× narrower) before routing across 16 of 512 experts, halving per-token expert projection dimensions and all-to-all token-payload bandwidth across expert-parallel GPUs.'
+      - 'Fine-grained routing (16 of 512 + 1 shared) preserves combinatorial specialization inside that narrower latent space.'
+      - 'DFly2 shares both the KV cache and the sparse-attention top-k indices with the target model: each draft token attends to ~2K selected keys at constant attention cost rather than maintaining its own KV cache or re-running a full-context indexer.'
+      - 'Together with 4-bit quantization and megakernels, these cut Hy4 flash''s decoding latency past 150 tokens/s and reduce reported cost per task to 1/20 of Hy4.'
+  - type: ablation
+    q: 'The Hy4 flash README warns that its base checkpoint saw substantial synthetic instruction data during mid-training, which distorts few-shot base scores (MMLU 88.7, SimpleQA 37.5). Explain why synthetic instruction contamination in mid-training inflates or distorts few-shot base evaluations, and compare the SimpleQA gap between Hy4 Base (57.2) and Hy4 flash Base (37.5) in light of Hy4 flash''s 63.5B Engram tables.'
+    covers:
+      - 'Few-shot base evaluations assume the base model models raw text completions; mid-training on synthetic instruction data shifts formatting and answer priors, making few-shot scores non-comparable to pure pretraining checkpoints.'
+      - 'Hy4 Base (770B / 49B active) scores 57.2 on SimpleQA versus 37.5 for Hy4 flash Base (220B total including 63.5B Engram / 12B active) — a 19.7-point gap despite Hy4 flash''s huge 63.5B N-gram embedding tables.'
+      - 'That gap illustrates that raw N-gram hash-table parameter count does not equate one-for-one with dense/MoE parametric knowledge capacity at 770B scale, echoing Qwen3.8-Flash-Next''s caution about N-gram table scaling.'
+      - 'A clean ablation would evaluate Hy4 flash with and without the 63.5B Engram tables on SimpleQA and MMLU under an identical pretraining-only mix (no mid-training instruction data).'
+  - type: critique
+    q: 'Neither Hy4 nor Hy4 flash has an arXiv technical report yet — all architecture specifications, reliability improvements (hallucination 15.76% → 5.45%, speculative errors 23.1% → 5.6%), and benchmark wins (WorkIndex 42.1, financial tasks 3.04/4) come solely from vendor GitHub READMEs under a custom "Tencent Hy License". What key technical and evaluation gaps prevent a researcher from treating these claims on par with a peer-reviewed or full technical report?'
+    covers:
+      - 'No pretraining token count, data mixture, optimizer details, or scaling ablations are published, making it impossible to separate LatentMoE, iHC, and Engram contributions from data scale or distillation from Hy4.'
+      - 'Internal metrics (hallucination 15.76% → 5.45%, speculative errors 23.1% → 5.6%, 579 financial tasks 3.04/4, WorkIndex 42.1) lack public task definitions, judge prompts, or error bars.'
+      - 'Cost-per-task claims (1/20 of Hy4, 1/8 of DeepSeek-V4.1-Flash-1017) depend heavily on output-token length (RL cut Hy4 flash output tokens by 50%), serving hardware, and pricing assumptions that are not independently audited.'
+      - 'The custom Tencent Hy License ("other" on Hugging Face) is more restrictive than Apache-2.0/MIT, and the mixed release dates (HF Oct 29 / Nov 17–18 vs Nov 4 / Nov 16 announcements) leave checkpoint provenance lightly documented.'
+  - type: design
+    q: 'You are building a high-volume financial-analysis assistant (long filings up to 256K–1M tokens, strict latency SLO, tight cost budget) and must choose between hosting Hy4 (770B-A49B), Hy4 flash (220B-A12B with 63.5B Engram), or a tiered router using both. Design the serving topology and routing policy, accounting for KV-cache memory, off-GPU Engram placement, and hallucination risk.'
+    covers:
+      - 'Use Hy4 flash as the default tier for triage, extraction, and routine filings: 1/6 the KV cache of Hy4, >150 tokens/s decode with megakernels + 4-bit + 0.85B DFly2, and ~1/20 the reported cost per task.'
+      - 'Because 63.5B of Hy4 flash''s 220B parameters sit in Engram hash tables across 4 layers, evaluate offloading or prefetching Engram tables from host DRAM (like DeepSeek-V4.1-Flash / Qwen3.8) so GPU HBM serves the 156.5B MoE + KV cache cleanly.'
+      - 'Escalate complex synthesis, multi-document quantitative reasoning, or low-confidence cases to Hy4 (770B-A49B), which scores higher on factual recall (SimpleQA 57.2 vs 37.5) and 3.04/4 on Tencent''s financial suite.'
+      - 'Add retrieval grounding and verification checks on both tiers, since Tencent itself notes a remaining gap on long-horizon coding and research-level math, and internal hallucination rates must be re-measured on your filings.'
+  - type: connect
+    q: 'Hy4 flash, DeepSeek-V4.1-Flash and Qwen3.8-Flash-Next all combine three ideas in late 2026: sparse/hybrid attention, multi-stream residual connections (iHC/mHC/gated residual), and large N-gram lookup tables (Engram). Compare their concrete design choices across all three axes.'
+    covers:
+      - 'Attention: Hy4 flash interleaves MLA IndexPool sparse attention and 512-token SWA 1:3 (12 sparse, 30 SWA); DeepSeek-V4.1-Flash uses CED + CSA2 cross-layer KV/index sharing + FP4 KV; Qwen3.8-Flash-Next uses 3 Gated DeltaNet layers per 1 QSA sparse-attention layer.'
+      - 'N-gram tables: Hy4 flash places 63.5B bigram/trigram Engram tables (8 heads) at layers 1, 11, 21, 31; DeepSeek-V4.1-Flash places 196B orders 2–4 FP8 Engram tables at layers 1 and 14; Qwen3.8-Flash-Next places a 51B table at layer 2 (and warns that loss gains did not cleanly lift benchmarks).'
+      - 'Residuals: Hy4 / Hy4 flash use iHC (identity Hyper-Connections) with 4 residual streams; DeepSeek-V4.1-Flash uses mHC with 4 streams (Sinkhorn-balanced); Qwen3.8-Flash-Next uses a 4-branch gated residual.'
+      - 'Shared theme: frontier open models now scale capacity off the dense matmul critical path (N-gram memory) while shrinking KV caches via cross-layer index sharing and local/linear hybrids.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Tencent's **Hy4** (announced November 4, 2026; HF repo created October 29) and **Hy4 flash** (announced November 16; HF repos public November 17–18) are open-weight MoE siblings documented through detailed GitHub READMEs (**no arXiv paper yet**, licensed under the custom **Tencent Hy License**). **Hy4** is a **770B-total / 49B-active** flagship using gated DeepSeek Sparse Attention (DSA) with cross-layer **IndexCache**, **iHC** 4-stream residuals, and a **3.3B DFly2** shared-KV drafter. **Hy4 flash** shrinks this into a **220B-total / 12B-active** throughput specialist (11.3B text) by pairing **1:3 sparse-to-sliding-window attention**, **LatentMoE** (1,536-d latent expert space), and **63.5B Engram N-gram lookup tables** — cutting KV cache to **1/6 of Hy4** (1/24 of Hy3) and pushing decode past **150 tokens/s** (all numbers **vendor-reported** in the GitHub READMEs).
+
+**What to skip on a first read.** Use the side-by-side architecture table to compare Hy4 against Hy4 flash quickly; skip the vendor benchmark rows if you only want the architectural blueprint (LatentMoE, Engram, iHC, and DFly2).
+
+## Key idea
+
+**1 · Flagship vs throughput-optimized sibling.** The pair illustrates a clean 2026 split: build a massive flagship teacher (Hy4) for maximum reasoning and knowledge quality, then distill and RL-compress it into a low-KV, low-active-FLOP production workhorse (Hy4 flash).
+
+| Specification (vendor READMEs) | Hy4 (flagship) | Hy4 flash (high-throughput) |
+|---|---|---|
+| Total / active parameters | **770B / 49B** | **220B** (incl. **63.5B Engram**) / **12B** (11.3B text) |
+| Layers & hidden dim | 78 layers (1 dense, 77 MoE), $d = 6{,}144$ | 42 layers (1 dense, 41 MoE), $d = 3{,}072$ |
+| MoE routing | 256 routed (top-8) + 1 shared | **LatentMoE**: 512 routed (top-16) + 1 shared, **1,536-d** latent |
+| Attention | Gated DSA + **IndexCache** (`2603.12201`), MLA 64 heads; indexer 32×128, top-2,048 | **1:3 hybrid** MLA: 12 sparse (**IndexPool**) + 30 SWA ($w = 512$) |
+| N-gram memory (Engram) | Not listed | **~63.4B–63.5B** bigram/trigram, 8 heads, layers **1, 11, 21, 31** |
+| Residual streams | **iHC** (identity Hyper-Connections), **4 streams** | **iHC**, **4 streams** |
+| Speculative drafter (DFly2) | 5 layers, **3.3B** (shared KV + sparse indices) | **0.85B** (shared KV + sparse indices) |
+| Context / vision / vocab | 1M context | Vocab 120,832; SigLIP2-adapted vision encoder |
+| Open weight variants | Hy4, Hy4-FP8, Hy4-base | Hy4-flash, Hy4-flash-base |
+
+**2 · LatentMoE: routing experts in a compressed subspace.** In a standard MoE, every token's $d$-dimensional hidden vector is dispatched to experts and multiplied by $d \times d_{\text{ff}}$ matrices. **LatentMoE** in Hy4 flash first projects the $d = 3{,}072$ hidden state into a **$1{,}536$-d latent space** (half width) before routing across **16 of 512 experts** (plus 1 shared expert). That cuts both expert matrix dimensions and all-to-all communication volume per routed token while keeping fine-grained expert specialization.
+
+**3 · Engram N-gram lookup tables: cheap total capacity off the FLOP path.** Hy4 flash inserts bigram and trigram hash-lookup tables (8 heads each) at layers **1, 11, 21, and 31**, totaling roughly **63.4B–63.5B** parameters — nearly 29% of the model's 220B total count (~15.9B per Engram layer, ~2.0B per hash head). Because each token only reads a handful of hashed rows rather than multiplying dense weight matrices, Engram adds massive static lookup capacity at almost zero matrix-multiply cost (the same family of ideas seen in [DeepSeek-V4.1-Flash](/learning-stack/pretraining/reports/deepseek-v4-1-flash/) and [Qwen3.8-Flash-Next](/learning-stack/pretraining/reports/qwen3-8-flash-next/)).
+
+**4 · IndexCache / IndexPool and DFly2 shared-KV drafting.** Long-context sparse attention still pays two bills: running the top-$k$ token indexer at every layer, and feeding long contexts to a speculative drafter.
+- **Cross-layer index reuse:** Hy4 uses **IndexCache** (`arXiv:2603.12201`) with a 32-head × 128-dim indexer selecting top-2,048 tokens; Hy4 flash combines **IndexPool** sparse layers with 30 layers of 512-token sliding-window attention (1:3 ratio), shrinking its KV cache to **1/6 of Hy4** and **1/24 of Hy3**.
+- **DFly2 drafter:** both models attach a lightweight drafter (**3.3B** / 5 layers for Hy4; **0.85B** for Hy4 flash) that **reuses the target model's KV cache and sparse indices**. Each drafted token therefore attends to roughly **2K keys at constant cost** instead of building a separate KV cache or scanning the full 1M context.
+
+<KeyPoints>
+- **Distill-then-compress post-training (Hy4 flash):** self-distilled from flagship Hy4, followed by RL that cuts end-to-end output tokens by **50%**.
+- **Throughput stack (vendor-reported):** Hy4 flash exceeds **150 tokens/s** using megakernels, 4-bit quantization, and the 0.85B DFly2 drafter.
+- **Residual widening:** both models adopt **iHC** (identity Hyper-Connections) with **4 residual streams**, paralleling mHC in DeepSeek-V4 and ERNIE-5.5.
+- **Important base-eval caveat from the README itself:** Hy4 flash Base saw heavy synthetic instruction data during mid-training, which distorts its few-shot base benchmark scores.
+</KeyPoints>
+
+## What the numbers say
+
+Every figure below is **vendor-reported** from the official GitHub READMEs (`Tencent-Hunyuan/Hy4` and `Tencent-Hunyuan/Hy4-flash`), with **no accompanying arXiv paper**:
+
+| Benchmark / metric | Hy4 (770B-A49B) | Hy4 flash (220B-A12B) | Vendor comparison baseline |
+|---|---|---|---|
+| Base MMLU (5-shot) | **91.6** | **88.7** *(mid-train caveat)* | DeepSeek-V4-Pro-Base: 91.1 |
+| Base SimpleQA (5-shot) | **57.2** | **37.5** *(mid-train caveat)* | DeepSeek-V4-Pro-Base: 52.1 |
+| Base SuperGPQA (5-shot) | **62.7** | — | DeepSeek-V4-Pro-Base: 54.8 |
+| 579 financial tasks (out of 4) | **3.04 / 4** | — | DeepSeek-V4.1-Flash-1017: 2.97; Kimi K3.1 Pro & GLM-5.3: 2.68 |
+| WorkIndex | — | **42.1** | Hy4 preview: 39.7 |
+| Cost per task | 1× (reference) | **1/20 of Hy4** | **1/13** of Hy4 preview; **1/8** of DeepSeek-V4.1-Flash-1017 |
+| Reliability (internal, Hy4) | Hallucination **5.45%**; spec errors **5.6%** | — | Down from **15.76%** and **23.1%** on Hy4 preview |
+
+Notice one instructive contrast inside Tencent's own numbers: Hy4 Base reaches **57.2** on SimpleQA versus **37.5** for Hy4 flash Base, even though Hy4 flash carries **63.5B Engram parameters** — a reminder that N-gram hash tables do not automatically substitute for 770B of backbone knowledge capacity.
+
+## What to be careful about
+
+- **GitHub README only, no technical report.** Pretraining token count, optimizer recipe, data curation, and ablations for LatentMoE, iHC, and Engram are not published yet. Treat efficiency ratios and internal scores (WorkIndex, 579 financial tasks, hallucination rates) as vendor claims until independently replicated.
+- **Mid-training instruction distortion.** Tencent explicitly flags that Hy4 flash Base saw substantial synthetic instruction data during mid-training, so its 5-shot base scores (MMLU 88.7, SimpleQA 37.5) are not apples-to-apples with pure pretraining checkpoints.
+- **Stated capability gaps.** The Hy4 README openly notes a remaining gap to top proprietary models on **research-level math, long-horizon coding, and self-improvement**.
+- **License and release timeline.** Weights are under the custom **Tencent Hy License** (not Apache-2.0/MIT), and HF repository timestamps (Oct 29 for Hy4; Nov 17–18 for Hy4 flash and bases) slightly differ from BenchLM's Nov 4 / Nov 16 launch dates.
+
+## Connections
+
+- **Closest architectural cousins:** [DeepSeek-V4.1-Flash](/learning-stack/pretraining/reports/deepseek-v4-1-flash/) (CSA2 cross-layer KV/index reuse, 196B Engram tables, mHC, DSpark drafter) and [Qwen3.8-Flash-Next](/learning-stack/pretraining/reports/qwen3-8-flash-next/) (3:1 hybrid attention, 51B N-gram table, 4-branch gated residual).
+- **LatentMoE sibling:** [ERNIE-5.5-Flash-Base](/learning-stack/pretraining/reports/ernie-5-5-flash/) also adopts a Multi-Router Latent MoE (2,048-d latent space, 512 experts) alongside 4-stream mHC.
+- **Hybrid SWA + MoE context:** [MiMo-V2-Flash](/learning-stack/pretraining/reports/mimo-v2-flash/) is another production SWA-heavy sparse MoE designed for fast decoding.
+- **Core building blocks:** [MLA](/learning-stack/pretraining/architecture/mla/) for compressed KV attention, [Speculative Decoding](/learning-stack/llm/efficiency/speculative-decoding/) for how DFly2 accelerates decode, and [SimpleQA](/learning-stack/evals/benchmarks/simpleqa/) for the factual-recall gap between Hy4 and Hy4 flash.

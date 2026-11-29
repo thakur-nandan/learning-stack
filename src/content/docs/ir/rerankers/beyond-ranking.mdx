@@ -1,0 +1,111 @@
+---
+title: 'Beyond Ranking: Are Decision Models Calibrated Relevance Scorers?'
+description: Zhuang, Ma, Petri, and Jimmy Lin evaluate Jev, Perplexity Decider v1.1, and Cloudflare Clef-flash against cross-encoders and FLAN-UL2 on 8 BEIR sets and TREC DL19–21, finding uncalibrated native probabilities that transfer cleanly after two-parameter calibration and beat fixed top-k via expected-F1 cut-offs.
+sidebar:
+  label: Beyond Ranking (Calibrated Decision Rerankers)
+  order: 16
+paper:
+  kind: paper
+  authors: Shengyao Zhuang, Xueguang Ma, Matthias Petri, Jimmy Lin
+  year: 2026
+  venue: arXiv (Nov 8, 2026)
+  arxiv: '2611.11480'
+  links:
+    paper: https://arxiv.org/abs/2611.11480
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/reranker-map, ir/rerankers/monot5, decisions/foundations/calibration, decisions/models/jev]
+  tags: [reranking, decision-models, calibration, brier-score, expected-f1, cutoff, trec-dl, beir]
+  minutes: 30
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For a single query, a calibrated reranker assigns sorted relevance probabilities p = (0.90, 0.80, 0.40, 0.10) to its top four candidates and 0 to the rest. Under the independence assumption used by expected-F1 cut-off selection, the expected number of total relevant documents is E[R] = sum_i p_i and the expected number of true positives at cut-off k is E[TP_k] = sum_{i=1}^k p_i. Approximate expected F1 at cut-off k by 2 E[TP_k] / (k + E[R]), evaluate k = 1, 2, 3, 4, and identify the optimal per-query cut-off.'
+    covers:
+      - 'E[R] = 0.90 + 0.80 + 0.40 + 0.10 = 2.20.'
+      - 'k = 1: E[TP_1] = 0.90, approx F1 = 1.80 / (1 + 2.20) = 0.5625.'
+      - 'k = 2: E[TP_2] = 1.70, approx F1 = 3.40 / (2 + 2.20) = 0.8095.'
+      - 'k = 3: E[TP_3] = 2.10, approx F1 = 4.20 / (3 + 2.20) = 0.8077.'
+      - 'k = 4: E[TP_4] = 2.20, approx F1 = 4.40 / (4 + 2.20) = 0.7097.'
+      - 'Optimal cut-off is k = 2 (marginally above k = 3), demonstrating why adding a document with p = 0.40 can still lower F1 once precision dilution exceeds recall gain, without tuning a global threshold.'
+  - type: mechanism
+    q: 'The paper finds that after fitting a two-parameter calibration on 2,257 TREC DL19 pairs, Jev achieves a lower DL21 Brier score than FLAN-UL2 and all three cross-encoders (MiniLM, bge-reranker-v2-m3, monoT5-3B), yet its native probabilities are severely miscalibrated (only 66% of DL21 pairs scored above 0.9 are relevant). Use the Brier score decomposition (resolution vs reliability) to explain how a model can have poor native calibration yet win decisively on calibrated Brier score.'
+    covers:
+      - 'Brier score decomposes into Uncertainty − Resolution + Reliability (calibration error).'
+      - 'A monotonic two-parameter map (Platt-style slope and intercept) removes most of the reliability term while leaving the rank ordering—and therefore the separation between relevant and non-relevant documents—intact.'
+      - 'Native decision-model probabilities are overconfident on IR passage-relevance tasks (66% empirical precision above 0.9), creating high raw reliability error.'
+      - 'Once the scale is corrected, Jev''s and pplx-decider''s advantage in calibrated Brier (0.147 and 0.144 on DL21) comes primarily from stronger discrimination/resolution between grade >= 2 and lower-grade passages, not from a superior native probability scale.'
+  - type: ablation
+    q: 'Compare the three cut-off policies tested on DL21: fixed top-10 (F1 0.506 for Jev), a global threshold tuned on DL19 (F1 0.630 for Jev), and a parameter-free per-query expected-F1 cut-off (F1 0.638 for Jev; 0.658 for pplx-decider; at most 0.566 for cross-encoders). Why does per-query expected F1 beat both fixed top-k and a tuned global threshold, and what happens if you feed it uncalibrated native probabilities instead?'
+    covers:
+      - 'Fixed top-10 ignores query difficulty: easy queries with 25 relevant passages lose recall, while narrow queries with 2 relevant passages suffer heavy precision loss.'
+      - 'A global threshold adapts cut-off length per query, closing most of the gap (0.506 → 0.630), but still forces the same marginal probability cut regardless of how many relevant documents the query already has.'
+      - 'Expected F1 adapts the marginal inclusion threshold to each query''s own predicted total relevant count E[R]: when E[R] is small, each false positive hurts F1 steeply so the rule cuts early; when E[R] is large, it admits lower-probability candidates.'
+      - 'With uncalibrated native probabilities (e.g., 0.9+ actually meaning 0.66), E[R] and E[TP_k] are both inflated, causing the cut-off rule to admit too many non-relevant passages and lose its advantage over tuned thresholding.'
+  - type: critique
+    q: 'Calibration is fitted on 2,257 TREC DL19 pairs and tested on TREC DL21—both MS MARCO passage-retrieval collections judged under the same 0–3 rubric (binarised at grade >= 2) over BM25 top-100 pools. Identify the threats to external validity when deploying this two-parameter calibration in a real RAG pipeline, and design the experiment that would test transfer.'
+    covers:
+      - 'DL19 → DL21 is an in-domain transfer: same corpus family (MS MARCO), same first-stage retriever (BM25 top-100), and same relevance definition (grade >= 2). It does not prove calibration transfers across corpora, retrievers, or base rates.'
+      - 'Changing the first-stage retriever (e.g., from BM25 to dense or hybrid retrieval) shifts the candidate base rate and hardness distribution, which shifts the optimal calibration intercept.'
+      - 'Binarising graded judgments at grade >= 2 hides boundary ambiguity at grade 1 (partially relevant passages that may still help or distract a RAG generator).'
+      - 'Transfer experiment: keep the DL19 two-parameter fit frozen and evaluate calibrated Brier, ECE, and expected-F1 cut-off quality on out-of-domain BEIR sets (e.g., SciFact, TREC-COVID, FiQA) and under a dense first-stage retriever, comparing against domain-specific refits.'
+  - type: design
+    q: 'You run a RAG pipeline over an enterprise corpus where every passage passed to the generator costs latency and risks context distraction. You can deploy either a fast cross-encoder (bge-reranker-v2-m3 or monoT5-3B) or a decision model (pplx-decider or Jev) on the top-100 candidates, and you have budget to label 300 query–passage pairs from your domain. Design the reranking, calibration, and dynamic cut-off pipeline and state how you would validate it.'
+    covers:
+      - 'Use the decision model (e.g., pplx-decider with a 3-level prompt, or Jev) as the reranker if latency and token budget allow, since calibrated pplx-decider (0.658) and Jev (0.638) beat the best cross-encoder (<= 0.566) on dynamic cut-off F1.'
+      - 'Fit a two-parameter calibration (slope + intercept, or Platt scaling) via cross-validation on the 300 domain-labelled pairs rather than trusting native probabilities or a DL19 fit.'
+      - 'Apply expected-F1 cut-off selection (or precision-weighted F_beta if context pollution is costlier than missed recall) on the calibrated probabilities for each query instead of a fixed top-k.'
+      - 'Validate with out-of-fold Brier score, reliability diagrams at high confidence bins (> 0.8), dynamic-cutoff F1 against fixed top-k and tuned global threshold, and downstream RAG answer accuracy plus average tokens passed to the generator.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** *Beyond Ranking* (Shengyao Zhuang, Xueguang Ma, Matthias Petri, and Jimmy Lin; arXiv `2611.11480`, Nov 8, 2026) asks whether System One decision models can serve as **calibrated relevance scorers** for IR rather than just rankers. Reproducing the *Beyond Yes and No* protocol (BM25 top-100 across 8 BEIR collections, plus graded TREC DL19–21 human judgments with relevance defined as grade $\ge 2$), the authors test **Jev**, **pplx-decider-v1.1 (27B)**, and **Cloudflare Clef-flash (9B)** against **FLAN-UL2** and three supervised cross-encoders (**MiniLM**, **bge-reranker-v2-m3**, **monoT5-3B**). **No model is natively calibrated**—of the DL21 pairs Jev scores above 0.9, only 66% are relevant—but a two-parameter calibration fitted on 2,257 DL19 pairs transfers cleanly to DL21, where calibrated Jev and pplx-decider beat every cross-encoder on both Brier score and parameter-free **expected-F1 per-query cut-offs**.
+
+**Why it matters now.** Standard IR reranking optimises relative order (nDCG@10) and leaves downstream RAG systems guessing a fixed top-$k$. Decision models emit explicit probabilities via typed `noul` or `score` primitives, promising calibrated relevance probabilities out of the box. This paper provides the first controlled TREC/BEIR audit of that promise—and shows exactly where the promise breaks (raw probabilities) and where it pays off (post-calibration separation and dynamic per-query cut-offs).
+
+## Experimental setup
+
+- **Protocol.** Reproduces *Beyond Yes and No* (which introduced expected-relevance / probabilistic-relevance scoring with FLAN-UL2) on BM25 top-100 candidate pools across **8 BEIR collections**.
+- **Models compared.** Three decision models—**Jev**, **pplx-decider-v1.1 (27B)**, and **Cloudflare Clef-flash (9B)**—against **FLAN-UL2** and three cross-encoders: **MiniLM**, **bge-reranker-v2-m3**, and **monoT5-3B**.
+- **Calibration testbed.** Graded human judgments on **TREC DL19–21**, binarised with relevance defined as **grade $\ge 2$**. A two-parameter calibration map is fitted on **2,257 DL19 pairs** and evaluated out-of-sample on **DL21**.
+
+<KeyPoints>
+- **Native probabilities are miscalibrated everywhere.** Across every tested model, raw output probabilities cannot be read as empirical relevance rates. Among DL21 query–passage pairs where Jev outputs $> 0.9$, only **66%** are actually relevant.
+- **Two-parameter calibration transfers from DL19 to DL21.** Fitting two parameters on 2,257 DL19 pairs corrects the scale; on DL21, calibrated Jev achieves a lower Brier score than FLAN-UL2 and all three cross-encoders.
+- **Separation, not native scale, drives the win.** The calibrated Brier advantage comes mainly from sharper separation between relevant and non-relevant passages rather than from better-calibrated raw outputs.
+- **Perplexity Decider matches Jev and leads on BEIR.** After calibration, `pplx-decider-v1.1` matches Jev on DL21 Brier (**0.144** vs **0.147**) and, with the 3-level prompt, ranks ahead on all 8 BEIR collections. **Clef-flash (9B)** drops to FLAN-UL2 level.
+- **Dynamic expected-F1 cut-offs beat fixed top-10 and tuned thresholds.** Using calibrated probabilities to pick a per-query cut-off by maximising expected F1 (with no tuned threshold parameter) yields **F1 0.638** for Jev (vs **0.630** for a DL19-tuned global threshold and **0.506** for a fixed top-10). Both Jev (**0.638**) and pplx-decider (**0.658**) beat all tested cross-encoders (**at most 0.566**).
+</KeyPoints>
+
+## Key results summary
+
+| System / policy | DL21 calibrated Brier | DL21 cut-off F1 | Notes |
+|---|---|---|---|
+| **Jev** (expected-F1 cut-off) | **0.147** | **0.638** | Native $>0.9$ bin is only 66% relevant; DL19-tuned threshold 0.630; fixed top-10 0.506 |
+| **pplx-decider-v1.1 (27B)** | **0.144** | **0.658** | Matches Jev on Brier; 3-level prompt leads all 8 BEIR sets |
+| **Cross-encoders** (MiniLM, bge-reranker-v2-m3, monoT5-3B) | higher than Jev | **$\le 0.566$** | Trailed Jev and pplx-decider on both calibrated Brier and expected-F1 cut-off |
+| **Clef-flash (9B)** | FLAN-UL2 level | — | Substantially weaker than 27B Decider and Jev |
+
+## Why decision models fit the "Beyond Yes and No" line
+
+In *Beyond Yes and No*, extracting graded relevance expectations from an LLM required custom token-probability extraction over ordinal prompts. Decision models expose this directly through typed primitives: Jev's `score` primitive returns the full distribution over ordered relevance levels in a single forward pass with zero generated tokens.
+
+The practical lesson aligns with [Hamel Husain and Antaripa Saha's trace study](/learning-stack/decisions/evaluation/hamel-decision-model-evals/): **never trust raw decision-model probabilities at face value**, even from models explicitly trained for calibration. Fit a lightweight two-parameter calibration on in-domain relevance labels first; once calibrated, the strong ranking discrimination of frontier decision models turns directly into superior dynamic retrieval cut-offs.
+
+### Companion note: exploratory SciFact check (`2611.08014`)
+
+A smaller Nov 5 exploratory study by Bahadır Tatar and Cevat Şener (*"Probabilistic Relevance Decisions for Semantic Retrieval"*, [arXiv 2611.08014](https://arxiv.org/abs/2611.08014)) tests decision-model reranking on 300 BEIR SciFact queries, comparing **BGE-M3** against **OpenAI Decisions** (`predicate`) and **Jev** (`noul`). On full-corpus depth-50 reranking, nDCG@10 rises from **0.6413** (BGE-M3) to **0.7545** (OpenAI Decisions) and **0.7805** (Jev), with no significant change when expanding depth from 50 to 100. The authors explicitly note that this exploratory run does not establish probability calibration—making Zhuang et al.'s DL19–21 study the primary calibration evidence.
+
+## Caveats and open questions
+
+- **In-domain calibration transfer.** DL19 and DL21 share the MS MARCO passage family, BM25 top-100 pools, and the grade $\ge 2$ cutoff. Calibration transfer across domains, dense first-stage retrievers, or shifting base rates still requires domain-specific validation.
+- **Older model snapshots.** The paper tests `pplx-decider-v1.1` (Oct 5) rather than v1.2 or v1.3, and does not include Gemini Decision 1 or Liquid d1.2.
+- **Cost and latency trade-off.** At top-100 pointwise reranking, a 27B or hosted API decision model is far heavier than MiniLM or `bge-reranker-v2-m3`; dynamic depth reduction (as in [DealRank and Optimal Re-Ranking Depth](/learning-stack/ir/rerankers/dealrank-and-rerank-depth/)) is a natural companion.
+
+## Connections
+
+- **Foundations:** [Calibration and temperature scaling](/learning-stack/decisions/foundations/calibration/), [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/), and [thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/).
+- **Decision models tested:** [Jev](/learning-stack/decisions/models/jev/), [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/) (see also its Nov 2026 v1.3 reranking update), and [other decision models](/learning-stack/decisions/models/other-decision-models/) (Clef-flash).
+- **Reranking context:** [Reranker map](/learning-stack/ir/rerankers/reranker-map/), [monoT5](/learning-stack/ir/rerankers/monot5/), and [Hamel Husain's decision-model evals](/learning-stack/decisions/evaluation/hamel-decision-model-evals/).
