@@ -1,0 +1,91 @@
+---
+title: 'KVAE-3.0: aligning continuous multimodal latents'
+description: A small alignment probe shapes image and video VAE latents; compression ratios, reconstruction metrics and downstream generation must be evaluated separately.
+sidebar:
+  label: KVAE-3.0 (visual/audio latents)
+  order: 85
+paper:
+  kind: blog
+  authors: Kandinsky Lab
+  year: 2026
+  links:
+    blog: https://huggingface.co/blog/kandinskylab/kvae-3
+    code: https://github.com/kandinskylab/kvae
+    site: https://huggingface.co/collections/kandinskylab/kvae-30
+  track: pretraining
+  tier: extended
+  era: frontier
+  prereqs: [pretraining/data/bpe, pretraining/scaling/chinchilla]
+  tags: [vae, multimodal, latent-alignment, compression, image, video, audio]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: mechanism
+    q: 'KVAE-3 trains an eight-block alignment probe to predict frozen DINOv2 patch features from noisy image latents, then discards the probe. Explain how this can shape the retained encoder, and why reconstruction quality alone cannot establish downstream generative quality.'
+    covers:
+      - 'The target feature network is frozen; the probe loss sends gradients into the VAE encoder through its latent representation.'
+      - 'Removing the probe at inference does not undo the learned representation, but it removes the auxiliary prediction computation.'
+      - 'Pixel distortion, perceptual reconstruction and usefulness to a diffusion model are different objectives and can trade off.'
+      - 'A matched downstream generator and training budget are needed to isolate tokenizer effects.'
+  - type: derive
+    q: 'A video VAE changes compression from 4×16×16 with 64 latent channels to 4×32×32 with 128 channels. Ignoring boundary rounding, derive the ratio of latent positions and scalar values for the same video. Why does doubling channels not imply a larger latent tensor?'
+    covers:
+      - 'The temporal factor is unchanged; spatial latent positions fall by (16/32)² = 1/4.'
+      - 'Channels double, so scalar values fall to 1/4 × 2 = 1/2 of the previous tensor.'
+      - 'Latent positions and scalar width affect different transformer and projection costs; tensor size alone does not predict runtime.'
+  - type: critique
+    q: 'KVAE-3 reports COCO PSNR 32.18 versus FLUX.2 31.37, but LPIPS 0.0258 versus FLUX.2 0.0167. It also reports generation FD-CLIP 12.72 versus 13.05. Explain why declaring an unconditional reconstruction or generation winner from these rows is misleading.'
+    covers:
+      - 'Higher PSNR favors KVAE-3, while lower LPIPS favors FLUX.2; the reconstruction metrics disagree.'
+      - 'FD-CLIP is a CLIP-feature distribution distance, not standard Inception-feature FID.'
+      - 'The generation comparison uses matched 2B Kandinsky 5 DiTs at 200K steps; it supports that setting, not all generators.'
+      - 'Report uncertainty, human preference and compression/configuration differences rather than selecting only favorable metrics.'
+---
+
+**Intuition.** A generative model does not need a latent representation that merely reconstructs pixels well. It needs one in which useful semantic structure is accessible. KVAE-3.0 uses feature-alignment supervision to shape the encoder while keeping the deployed autoencoder compact.
+
+**Source:** Kandinsky Lab's [November 27, 2026 HF blog](https://huggingface.co/blog/kandinskylab/kvae-3), [code](https://github.com/kandinskylab/kvae), and [weights](https://huggingface.co/collections/kandinskylab/kvae-30). Here “tokenizer” means a **continuous image/video/audio VAE**, not BPE or a discrete text vocabulary.
+
+**First read:** focus on what alignment trains, the latent-count example, and metrics that disagree. Skip modality-specific implementation details.
+
+## Train a probe, retain the encoder
+
+For images, an **eight-block SiT-shaped probe** predicts frozen **DINOv2 patch features from noisy latents**. Gradients shape the VAE encoder; the probe is discarded after training. The blog contrasts this with a prior REPA-E full velocity-loss setup. Do not infer that every auxiliary-training detail is identical to other representation-alignment recipes.
+
+The image encoder has **34.8M** parameters and decoder **50.8M**, totaling **85.6M**, versus **218.4M** for KVAE-2.1. Spatial reduction is **8×8**, with **32 latent channels**.
+
+## Compression depends on positions and channels
+
+Video uses **V-JEPA feature alignment** and changes compression from **4×16×16, 64 channels** to **4×32×32, 128 channels**.
+
+For the same video, ignoring boundary padding, latent positions fall to one quarter while channel width doubles:
+
+$$
+\frac{\text{new scalar count}}{\text{old scalar count}}
+=\frac{4\cdot16\cdot16}{4\cdot32\cdot32}\frac{128}{64}
+=\frac12.
+$$
+
+Thus doubling channels still halves the number of latent scalar values. In the downstream video comparison, patch sizes also differ (**1×1 versus 2×2**); do not attribute all results to alignment alone.
+
+The stereo audio VAE accepts **48 kHz** audio and uses strides **2, 3, 4, 5, 8**. Their product is 960, yielding **50 latent frames per second**. Stereo channels are modeled jointly, not by concatenating two independently encoded mono streams.
+
+## Reconstruction and generation are different tests
+
+All numbers are **lab-reported**:
+
+| COCO val2017 reconstruction | KVAE-3 | FLUX.2 | Preferred direction |
+|---|---|---|---|
+| PSNR | 32.18 | 31.37 | Higher |
+| SSIM | 0.9070 | 0.8924 | Higher |
+| LPIPS | 0.0258 | 0.0167 | Lower |
+
+KVAE-3 does not win every reconstruction metric: **FLUX.2 has better LPIPS**.
+
+With matched **2B Kandinsky 5 DiTs trained for 200K steps**, **FD-CLIP** is **12.72** for KVAE-3, **13.05** for FLUX.2 and **13.30** for KVAE-2.1. This is **not standard FID**. Tie-adjusted human preference is **52.5% on prompt following**, with visual and semantic preferences close to 50%; the evidence supports a modest, setting-specific advantage, not a sweeping quality lead.
+
+## Connections
+
+- [BPE](/learning-stack/pretraining/data/bpe/) is the contrasting discrete text-tokenization problem.
+- [Chinchilla](/learning-stack/pretraining/scaling/chinchilla/) motivates separating representation cost from downstream training budget.
+- [GigaChat multimodal inputs](/learning-stack/pretraining/reports/gigachat-4/) shows a different use of visual/audio compression: conditioning a text-output assistant rather than decoding generated media.

@@ -1,0 +1,101 @@
+---
+title: 'ModernELECTRA: closing the embedding gap in RTD encoders'
+description: Adding a zero-inference-cost boundary-window reconstruction loss to replaced-token detection lets compact DeBERTa encoders (EdgeCoder-31M and 61M) excel at both GLUE classification and MTEB retrieval.
+sidebar:
+  label: ModernELECTRA (EdgeCoder)
+  order: 58
+paper:
+  kind: paper
+  authors: Mykhailo Shtopko, Ihor Stepanov, Dmytro Vodianytskyi, Oleksandr Lukashov (Knowledgator Engineering)
+  year: 2026
+  venue: arXiv (Nov 2026)
+  arxiv: '2611.31495'
+  links:
+    paper: https://arxiv.org/abs/2611.31495
+    code: https://github.com/Knowledgator/FlashDeBERTa
+    site: https://huggingface.co/knowledgator/EdgeCoder-31M
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/recipes, ir/embeddings/e5]
+  tags: [encoders, electra, deberta, embeddings, pretraining, compact-models, multilingual]
+  minutes: 25
+  rubric: { F: 2, S: 2, L: 2, T: 1, Q: 2, R: 1 }
+questions:
+  - type: mechanism
+    q: 'Why do ELECTRA-style replaced-token detection (RTD) encoders like DeBERTaV3 beat MLM encoders on GLUE classification yet collapse as embedding backbones on MTEB retrieval—and why not simply add an MLM loss directly to the discriminator?'
+    covers:
+      - 'RTD only asks the discriminator for one binary bit per position ("original vs. replaced?"), so the final layer has no incentive to retain token identities or neighborhood semantics needed by mean-pooled sentence embeddings.'
+      - 'Adding MLM directly on the same forward pass creates a position-level conflict: RTD wants a replaced token''s state to flag implausibility, while MLM wants that same state to reconstruct the original token—and MLM expects [MASK] inputs that the RTD sequence does not contain.'
+      - 'Boundary-window reconstruction avoids both conflicts by running on the exact same corrupted RTD sequence and reconstructing every token''s clean identity strictly from two *other* final-layer states (the left and right window boundaries), never from the target token''s own state.'
+  - type: derive
+    q: 'In boundary-window reconstruction, for target position i, a window [l, r] of width w ∈ [3, 12] is sampled with l ∈ {i − w + 2, …, i − 1}, r = l + w − 1, and interpolated state b_i = LN((1 − α_i) h_l + α_i h_r) where α_i = (i − l) / (w − 1). Compute (l, r) bounds and α_i for w = 6 when i sits (a) immediately right of l and (b) immediately left of r. Explain why no positional embedding is added to b_i and why fixed window width fails.'
+    covers:
+      - 'For w = 6, r − l = 5. (a) Immediately right of l means i − l = 1, giving α_i = 1/5 = 0.2, so b_i weights h_l by 0.8 and h_r by 0.2. (b) Immediately left of r means i − l = 4, giving α_i = 4/5 = 0.8, weighting h_r by 0.8.'
+      - 'Because no positional embedding is fed to the window head, relative distance enters solely through α_i, forcing each boundary state h_l and h_r itself to encode which tokens lie at every offset 1..(w_max − 2) = 1..10.'
+      - 'A single fixed width overfits to one exact distance and degrades sharply when queried at other offsets; sampling both width w ∈ [3, 12] and offset uniformly forces smooth neighborhood encoding across distances 1–10.'
+  - type: ablation
+    q: 'The authors candidly report in Section 8 that they ran no controlled ablation training a discriminator on the same 1T-token dataset without the boundary-window loss. Explain what confounding variables prevent attributing EdgeCoder-31M''s 51.1 MTEB English v2 score solely to boundary-window reconstruction, and specify the minimal controlled experiment that would isolate its effect.'
+    covers:
+      - 'Confounders: frozen separately pre-trained generator (removing ELECTRA''s generator/discriminator co-training tug-of-war), falling hard-negative temperature curriculum, 1T-token modern data mix, factorized embeddings initialized from the generator, and 512 → 8192 length curriculum—all differ from legacy DeBERTaV3.'
+      - 'Without an RTD-only discriminator trained on the exact same data/schedule, the evidence against the RTD embedding gap is indirect (comparing EdgeCoder against historical RTD failures reported in ModernBERT/Ettin literature).'
+      - 'Minimal controlled ablation: train matched small runs (e.g., 50B–100B tokens) sweeping λ ∈ {0, 0.001, 0.003, 0.01}, window width ranges, and interpolation vs. concatenation of (h_l, h_r), measuring both GLUE and single-pass MS MARCO MTEB across multiple seeds.'
+  - type: critique
+    q: 'Examine EdgeCoder''s evaluation protocol on GLUE, MTEB, and XTREME. Identify at least three protocol nuances that readers must account for before declaring EdgeCoder-31M or EdgeCoder-Multilingual-61M strictly superior to Ettin-Enc-32m, MiniLM-L12, or mmBERT-small.'
+    covers:
+      - 'GLUE uses best-of-sweep dev scores on a single seed (42)—the authors note ~1-pt GLUE differences lie within single-seed noise—and initializes MRPC, STS-B, and RTE from an MNLI-adapted WiSE-FT checkpoint (0.9 body/embedding blend); baseline rows are copied from Ettin and mmBERT with slightly different LR grids.'
+      - 'MTEB follows the single-pass MS MARCO backbone protocol (evaluating the pre-trained backbone, not a full multi-stage embedding recipe), where 0.2–0.3 pt gaps across copied baseline rows (51.1 vs. 50.9 Ettin-Enc-32m vs. 51.3 MiniLM-L12) are small enough that protocol differences matter.'
+      - 'EdgeCoder-Multilingual-61M pre-trains on 46 languages, of which only 26 appear in XTREME (scoring 67.8 vs. 67.3 Multilingual MiniLM, 57.7 mDistilBERT, and behind 2.3× larger mmBERT-small at 70.0), while unsupported scripts (e.g., Thai, Tamil, Telugu, Malayalam, Burmese, Georgian) fail on all-language XTREME.'
+  - type: design
+    q: 'You need a single ≤ 65M-parameter long-context (4k–8k token) encoder backbone to power both span extraction (GLiNER-style) and dense retrieval across English plus European/CJK/Indic documents. Decide between EdgeCoder (ModernELECTRA + FlashDeBERTa) and an MLM backbone (Ettin / mmBERT-small), specifying which concrete benchmark or deployment check would flip your choice.'
+    covers:
+      - 'Language/script coverage check first: if Indic or Southeast Asian scripts outside EdgeCoder-Multilingual-61M''s 46 pretraining languages (e.g., Tamil, Telugu, Malayalam, Thai) are required, choose mmBERT-small immediately.'
+      - 'Attention kernel & serving stack check: DeBERTa''s disentangled attention requires FlashDeBERTa kernels for long sequences (10.2× faster and 93% less memory on a forward pass at 4,096 tokens, where reference DeBERTa OOMs on forward+backward); if your inference runtime (e.g., ONNX/TensorRT) lacks FlashDeBERTa support, RoPE + standard FlashAttention (Ettin/mmBERT) wins.'
+      - 'Task-mix decision: if span/token classification dominates at ≤ 35M English params and FlashDeBERTa is deployable, EdgeCoder-31M offers stronger GLUE (86.0 vs. 83.5 Ettin-Enc-32m) with comparable backbone MTEB (51.1 vs. 50.9); validate on your own multi-stage retrieval fine-tune before committing, since MTEB was only tested after one MS MARCO pass.'
+---
+
+**Intuition.** For six years, compact text encoders have been split into two camps. **ELECTRA / DeBERTaV3** (trained with replaced-token detection, RTD) dominate classification and extraction at tiny parameter counts, but collapse when fine-tuned as dense retrieval embedders—because asking only one binary bit per token ("original or replaced?") lets the final layer throw away token identity and local semantics. **MLM** encoders (BERT, ModernBERT, Ettin) embed well, but learn only from the 15–30% masked positions. **ModernELECTRA** keeps RTD as the main objective and adds a tiny training-only auxiliary task—**boundary-window reconstruction**—that forces every final-layer state to remember its surrounding neighborhood, then throws the head away at inference.
+
+**Source:** [arXiv](https://arxiv.org/abs/2611.31495), submitted **November 23, 2026** ([HTML full text](https://arxiv.org/html/2611.31495v1)), by Mykhailo Shtopko et al. (Knowledgator Engineering). Open weights: [EdgeCoder-31M](https://huggingface.co/knowledgator/EdgeCoder-31M), [EdgeCoder-Multilingual-61M](https://huggingface.co/knowledgator/EdgeCoder-Multilingual-61M); fused attention kernels: [FlashDeBERTa](https://github.com/Knowledgator/FlashDeBERTa).
+
+**First read:** focus on *why* RTD loses embedding information, how boundary-window reconstruction avoids conflicting with RTD, and the explicit limitations in Section 8. Skip the Phase-2 corpus-mix breakdown on a first pass.
+
+## The ModernELECTRA recipe
+
+**1. Frozen generator + temperature curriculum.** Instead of jointly training generator and discriminator (which causes representation tug-of-war), ModernELECTRA trains a smaller MLM generator $G$ first and **freezes** it. The discriminator $D_\theta$ copies $G$'s factorized 128-d embedding table at initialization (then unties it) and sees replacements sampled from $\operatorname{softmax}(G(\tilde{\mathbf{x}})_i / T(s))$, where a falling temperature curriculum $T(s)$ progressively sharpens negatives.
+
+**2. Boundary-window reconstruction.** Adding plain MLM to the discriminator creates a conflict at every corrupted position: RTD wants $\mathbf{h}_i$ to signal *implausibility*, while MLM wants $\mathbf{h}_i$ to reconstruct the *clean token*. ModernELECTRA sidesteps this on the exact same forward pass by never using $\mathbf{h}_i$ to reconstruct $x_i$:
+
+- For every non-special token $i$, sample a window width $w \in [3, 12]$ and left edge $l \in \{i - w + 2, \dots, i - 1\}$, $r = l + w - 1$ so $i$ lies strictly inside $[l, r]$.
+- Linearly interpolate only the two boundary final-layer states by relative offset $\alpha_i = \frac{i - l}{w - 1}$ (with *no* positional embedding):
+
+$$
+\mathbf{b}_i = \operatorname{LN}\!\big((1 - \alpha_i)\,\mathbf{h}_l + \alpha_i\,\mathbf{h}_r\big).
+$$
+
+- Pass $\mathbf{b}_i$ through a small trainable FFN $\phi$ (1.18M params) and the frozen generator's LM transform $\tau_G$ against the discriminator's token table $E_D$ to predict the **clean** token $x_i$ (even when $x_i$ was replaced!).
+
+Total loss is $\mathcal{L} = \mathcal{L}_{\text{RTD}} + \lambda \mathcal{L}_{\text{win}}$ with a small weight **$\lambda = 0.003$** (higher $\lambda$ helps MTEB at the expense of GLUE). At inference, both the RTD head and window head are discarded—zero runtime overhead.
+
+**3. FlashDeBERTa + 8,192-token curriculum.** DeBERTa's disentangled relative attention (`c2p + p2c`, 512 log buckets) normally materializes $n \times n$ score matrices, making long context prohibitive. **FlashDeBERTa** fuses the kernel without materializing $n \times n$ matrices (**10.2× faster and 93% less memory on a forward pass at 4,096 tokens**, where the reference implementation OOMs on forward+backward; compatible with existing DeBERTa checkpoints), enabling a $512 \to 8{,}192$ length curriculum across ~1T training tokens.
+
+## Benchmark results (EdgeCoder-31M & 61M)
+
+All numbers are **author-reported** (GLUE: best of hyperparameter sweep, single seed 42, WiSE-FT MNLI init for MRPC/STS-B/RTE; MTEB English v2: single contrastive MS MARCO pass per ModernBERT/Ettin/mmBERT backbone protocol):
+
+| Model | Total params (non-emb) | GLUE Avg | MTEB Eng v2 Mean (Type) | MTEB Eng v2 Mean (Task) | MTEB Retrieval |
+|---|---|---|---|---|---|
+| BERT-small | 28.8M | 79.0 | 51.1 | 54.0 | 38.1 |
+| MiniLM-L12 | 33.4M | 84.6 | 51.3 | 53.9 | 38.4 |
+| Ettin-Enc-32m | 31.9M | 83.5 | 50.9 | 54.2 | 39.7 |
+| **EdgeCoder-31M** | **31.0M (14.2M)** | **86.0** | **51.1** | **54.2** | **38.6** |
+
+On multilingual benchmarks, **EdgeCoder-Multilingual-61M** (16 layers, 28.4M non-embedding params, 46 pretraining languages) reaches **85.1 GLUE**, outperforming the 2.3× larger mmBERT-small on GLUE. On the **26 pretraining languages that appear in XTREME**, it averages **67.8**—ahead of Multilingual MiniLM (**67.3**) and mDistilBERT (**57.7**), though 2.2 points behind mmBERT-small (**70.0**).
+
+## Critical caveats
+
+- **No controlled λ=0 ablation (author-noted, §8):** training a matched RTD-only discriminator on 1T tokens without $\mathcal{L}_{\text{win}}$ was outside compute budget, so MTEB parity is demonstrated for the **full ModernELECTRA recipe** (frozen generator, temperature curriculum, 1T corpus, and boundary-window loss combined), not isolated to $\mathcal{L}_{\text{win}}$ alone.
+- **Single-seed GLUE & backbone-only MTEB:** the authors note that ~1-point GLUE differences lie within single-seed noise; separately, MTEB scores reflect one MS MARCO contrastive pass (evaluating backbone quality, not a full multi-stage embedder), so 0.2–0.3 pt deltas across copied baseline tables should not be over-interpreted.
+- **46-language pretraining / 26-language XTREME overlap (author-noted):** EdgeCoder-Multilingual-61M omits scripts outside pretraining (e.g., Thai, Tamil, Telugu, Malayalam, Burmese, Georgian) and degrades on full-XTREME averages accordingly.
+
+**Connection to the rest of the track:** Complements [Embedding recipes compared](/learning-stack/ir/embeddings/recipes/) and [Static & ultra-compact embedders](/learning-stack/ir/embeddings/static-embeddings/) by reviving DeBERTa-class compact encoders as viable dual-purpose (NLU + retrieval) backbones at 31M–61M parameters.

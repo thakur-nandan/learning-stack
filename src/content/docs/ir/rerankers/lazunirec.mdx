@@ -1,0 +1,85 @@
+---
+title: 'LazUnirec: unifying retrieval and ranking in one Transformer'
+description: Alibaba International quantifies 45.85%–47.54% baseline retrieval-vs-ranking gradient conflict in unified recommenders and cuts it via structured masking, task-private QKV LoRA, task-adaptive MoE, and directional uncertainty weighting.
+sidebar:
+  label: LazUnirec (unified retrieval + ranking)
+  order: 68
+paper:
+  kind: paper
+  authors: Xiaodong Li, Junfeng Zhang, Shichao Nie, Ziyue Guo, Yiming Liu, Xinxin Xu, Xurong Li, Jinyuan Dang, Zhanming Ou, Jianan Yan, Tao Luo, Xiaoyi Zeng (Alibaba International Digital Commerce Group)
+  year: 2026
+  venue: arXiv (Nov 2026)
+  arxiv: '2611.32590'
+  links:
+    paper: https://arxiv.org/abs/2611.32590
+    site: https://arxiv.org/html/2611.32590v1
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/rerankers/reranker-map, ir/rerankers/beyond-ranking]
+  tags: [recommenders, unified-retrieval-ranking, moe, lora, gradient-conflict, e-commerce]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 2, R: 1 }
+questions:
+  - type: mechanism
+    q: 'Explain why packing user history H_i, trigger token g_i, learnable retrieval tokens R_i, and ranking candidates T_i into one Transformer sequence exhibits 45.85% (Attention) and 47.54% (FFN) baseline negative-cosine gradient conflict—and how LazUnirec''s attention mask, task-private QKV LoRA, and task-adaptive MoE reduce those rates (by 9.16% and 14.32% relative, respectively).'
+    covers:
+      - 'Retrieval learns coarse corpus-wide recall (in-batch/global negatives) while ranking learns fine-grained calibrated CTR/CVR separation over already-hard candidates, so shared layers receive opposing gradient directions (~39.75% Attention / 38.40% FFN strongly conflicting with cos < −0.05).'
+      - 'Structured attention mask: H_i uses causal attention; g_i attends to H_i; R_i attends to H_i and g_i while staying isolated from T_i; T_i attends to H_i and g_i while candidate tokens stay isolated from one another—preventing information leakage between retrieval queries and ranking items.'
+      - 'Task-private LoRA on Q, K, V projections decouples how retrieval vs. ranking tokens read the shared user representation without duplicating the base attention weights.'
+      - 'Task-adaptive sparse MoE replaces the shared FFN with one dedicated private expert per task plus top-2 routed shared experts whose gate sees the token state, user profile, scenario ID, and task ID—driving the larger relative FFN conflict drop (14.32% vs. 9.16% in Attention).'
+  - type: mechanism
+    q: 'How does LazUnirec''s uncertainty estimation (Eq. 12) weight multi-scenario retrieval and ranking losses differently from scalar loss-variance weighting, and what role does ranking-to-retrieval distillation play?'
+    covers:
+      - 'Instead of tracking only scalar loss magnitudes, Eq. 12 tracks the coordinatewise variance of normalized gradient probes, EMA(γ²) − EMA(γ)², assigning inverse-variance weights so scenarios/tasks with oscillating gradient directions do not destabilize shared parameters.'
+      - 'Ranking sees richer cross-feature candidate interactions and tighter positive/negative separation than dual-tower retrieval; distilling ranking CTR distributions into the retrieval logits transfers fine-grained preference ordering back into first-stage recall.'
+      - 'Together, uncertainty weighting stabilizes multi-scenario optimization while distillation aligns retrieval scores with downstream ranking objectives.'
+  - type: critique
+    q: 'Offline, LazUnirec beats the strongest *unified* baselines by +0.23–0.69% relative ranking AUC/GAUC and +2.47–8.19% retrieval HR@100, while its one-week 10% traffic online A/B test replaces the *decoupled* production stack (MIMA retrieval + LazFormer ranking) and lifts GMV by +3.06% to +4.01%. Explain why you cannot apportion the online GMV lift to retrieval vs. ranking from these results, and design the experiment needed to isolate them.'
+    covers:
+      - 'Mismatched baselines: offline gains are measured against unified models (e.g., OneTrans-V2), whereas the online treatment jointly replaced *both* decoupled production stages (MIMA retrieval and LazFormer ranking) with two separately served LazUnirec models sharing a user KV cache (§3.5).'
+      - 'Because no retrieval-only or ranking-only online arm is reported—and offline AUC/HR@100 are not conversion probabilities—the +3.06–4.01% GMV gain must be attributed to the joint treatment, not apportioned to one stage.'
+      - 'To apportion the gain, run a 2×2 factorial online A/B test: (MIMA + LazFormer) control, (LazUnirec-retrieval + LazFormer), (MIMA + LazUnirec-ranking), and (LazUnirec-retrieval + LazUnirec-ranking), alongside GPU cost and end-to-end latency budgets.'
+      - 'All three offline datasets and the online A/B test are proprietary to Alibaba International, and a one-week window does not test long-term novelty decay or seller ecosystem effects.'
+---
+
+**Intuition.** Industrial e-commerce stacks run separate retrieval and ranking models over the exact same user behavior history, paying twice for sequence encoding and suffering from objective drift (retrieval optimizes coarse recall; ranking optimizes fine CTR/CVR). Yet simply training one shared Transformer for both tasks backfires: the authors measure **45.85% (Attention) and 47.54% (FFN)** baseline retrieval-vs-ranking gradient pairs pointing in opposite directions ($\cos < 0$). **LazUnirec** trains a single unified sequence Transformer across multiple scenarios—while serving retrieval and ranking as two separate models sharing a user KV cache (§3.5)—and reduces gradient conflict via structured attention masking, task-private QKV LoRA, a private+shared sparse MoE, directional gradient-probe uncertainty estimation, and ranking-to-retrieval distillation.
+
+**Source:** [arXiv](https://arxiv.org/abs/2611.32590), submitted **November 24, 2026** ([HTML full text](https://arxiv.org/html/2611.32590v1)), by Xiaodong Li et al. (Alibaba International Digital Commerce Group).
+
+**First read:** focus on the unified sequence layout with isolation masking, the empirical gradient-conflict diagnosis (and how much LazUnirec reduces it), and the separation between unified training vs. KV-cache-shared two-stage serving. Skip the full multi-scenario loss derivation on a first pass.
+
+## Unified sequence layout and conflict mitigation
+
+For every request $i$, LazUnirec packs four segments into a single training sequence:
+
+$$
+\mathbf{X}_i = \big[\,\mathbf{H}_i \;\|\; \mathbf{g}_i \;\|\; \mathbf{R}_i \;\|\; \mathbf{T}_i\,\big],
+$$
+
+where $\mathbf{H}_i$ is the chronological user behavior history, $\mathbf{g}_i$ is a scenario/trigger token (supporting both trigger-free feeds and item-triggered recommendations), $\mathbf{R}_i$ are learnable multi-interest retrieval query tokens, and $\mathbf{T}_i$ are the ranking candidate items.
+
+Four mechanisms mitigate retrieval-vs-ranking interference (reducing negative-cosine conflict rates from **45.85% / 47.54%** by **9.16% relative in Attention** and **14.32% relative in FFN**, §4.4):
+
+1. **Structured isolation mask:** $\mathbf{H}_i$ uses causal self-attention; $\mathbf{g}_i$ attends to $\mathbf{H}_i$; retrieval tokens $\mathbf{R}_i$ attend to $[\mathbf{H}_i, \mathbf{g}_i]$ while staying isolated from $\mathbf{T}_i$; ranking candidates $\mathbf{T}_i$ attend to $[\mathbf{H}_i, \mathbf{g}_i]$ while staying isolated from each other and from $\mathbf{R}_i$.
+2. **Task-private QKV LoRA:** attention projections stay shared in the base weights, with small task-private LoRA adapters on $Q, K, V$ so retrieval and ranking extract different views of the same user history.
+3. **Task-adaptive sparse MoE:** replaces the shared FFN (where strong gradient conflict $\cos < -0.05$ hits 38.40% in the baseline) with **one dedicated private expert per task** plus **top-2 routed shared experts** gated on token state, user profile, scenario ID, and task ID.
+4. **Uncertainty estimation + ranking→retrieval distillation:** Eq. 12 computes coordinatewise variance of normalized gradient probes, $\text{EMA}(\gamma^2) - \text{EMA}(\gamma)^2$, to weight task/scenario losses by inverse gradient variance, while distilling ranking CTR distributions back into the retrieval head to align cascade objectives.
+
+## Offline, serving, and online results (author-reported)
+
+Evaluated offline across **three proprietary multi-scenario e-commerce datasets** against unified baselines (Transformer, UniPinRec, UniR², UniSGR, OneTrans-V2) and online in a **one-week 10% traffic A/B test** (October 2026) replacing the **decoupled production stack (MIMA retrieval + LazFormer ranking)** with two separately served LazUnirec models sharing a user KV cache:
+
+| Evaluation | Metric | LazUnirec result |
+|---|---|---|
+| **Offline ranking** (3 scenarios, vs. best unified baseline) | AUC / GAUC | **+0.23% to +0.69% relative** across all 3 scenarios |
+| **Offline retrieval** (3 scenarios, vs. best unified baseline) | **HR@100 / HR@500 / HR@1000** | HR@100 **+8.19%** (Scen. 1: 0.3620), **+6.28%** (Scen. 2: 0.5906), **+2.47%** (Scen. 3: 0.8181); HR@500 **+1.21–6.10%**; HR@1000 **+1.62–4.90%** |
+| **Serving throughput (§4.7)** | QPS optimizations | User KV cache **+20%**, kernel fusion **+44%**, FP8 **+5%**, cross-scenario batching **+59%** |
+| **Online A/B — trigger-free** (1 wk, 10% traffic, vs. MIMA + LazFormer) | GMV / Orders / IPV | **+4.01% GMV**, **+5.75% Orders**, **+5.25% IPV** |
+| **Online A/B — trigger-based** (1 wk, 10% traffic, vs. MIMA + LazFormer) | GMV / Orders / IPV | **+3.06% GMV**, **+4.64% Orders**, **+4.01% IPV** |
+
+## Caveats and boundaries
+
+- **Joint online treatment vs. decoupled baseline:** the online A/B replaces *both* MIMA retrieval and LazFormer ranking simultaneously (and serves them as two separate models sharing a user KV cache, not one single online forward pass); without a 2×2 factorial arm, the +3.06–4.01% GMV lift cannot be partitioned between retrieval and ranking.
+- **Closed industrial evaluation & missing end-to-end cost:** all three offline datasets and online A/B metrics are proprietary to Alibaba International with no public benchmark reproduction; §4.7 reports component QPS speedups, but total GPU cost and tail latency versus the decoupled production stack are not reported.
+- **Short horizon:** a one-week A/B window does not test long-term novelty decay or seller ecosystem effects.

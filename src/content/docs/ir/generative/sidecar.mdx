@@ -1,0 +1,97 @@
+---
+title: 'SIDECAR: exact top-K speculative decoding for semantic-ID recommenders'
+description: Scoring a candidate draft trie in one tree-attention pass yields exact sibling probabilities and prefix upper bounds, certifying the model''s exact top-K or finishing via branch-and-bound in at most L passes.
+sidebar:
+  label: SIDECAR (exact SID decoding)
+  order: 20
+paper:
+  kind: paper
+  authors: Harshal A. Chaudhari (Etsy)
+  year: 2026
+  venue: arXiv (Nov 2026)
+  arxiv: '2611.32855'
+  links:
+    paper: https://arxiv.org/abs/2611.32855
+    site: https://arxiv.org/html/2611.32855v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/generative/dsi, ir/generative/webgr]
+  tags: [generative-retrieval, semantic-ids, speculative-decoding, branch-and-bound, recommenders, exact-search]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'Let a Semantic-ID recommender have code length L = 4 over catalog ℰ. After pass 0 on a draft trie T_0 (scoring at least K items with no relevant ties at the cutoff), the K-th highest probability among all scored items and siblings E_0 is s_K(0) = 0.018. Every unexpanded prefix b in the frontier F_0 has exact prefix probability p(b | h) computed as its parent''s prefix probability times the conditional softmax probability of its next code, with U_0 = max_{b ∈ F_0} p(b | h). (a) Prove Theorem 1: why does s_K(0) ≥ U_0 guarantee Sidecar-K_0 = Model-K? (b) If instead U_0 = 0.030 (with 4 prefixes in F_0 having p(b | h) ∈ {0.030, 0.022, 0.015, 0.008}), which prefixes belong to the open set O_0, and what happens to the other two?'
+    covers:
+      - '(a) Any unscored catalog item e ∈ ℰ \ E_0 must descend from some unique unexpanded frontier prefix b ∈ F_0. Since conditional probabilities at deeper levels lie in [0, 1], p(e | h) ≤ p(b | h) ≤ max_{b'' ∈ F_0} p(b'' | h) = U_0. Assuming |E_0| ≥ K and no ties at the K-th cutoff, s_K(0) ≥ U_0 certifies that no unscored item can displace any top-K item in E_0, so Sidecar-K_0 = Model-K.'
+      - '(b) Only prefixes strictly exceeding s_K(0) = 0.018 can contain an item that enters the top-K, so O_0 = {b_1 (0.030), b_2 (0.022)}.'
+      - 'The prefixes with probabilities 0.015 and 0.008 are permanently pruned: no descendant can exceed 0.015 < 0.018, and s_K(r) is monotonically non-decreasing across rounds.'
+      - 'Even in the worst case (a completely irrelevant draft), every round advances open prefixes by at least one level, so unrestricted branch-and-bound terminates with the exact Model-K in at most L passes.'
+  - type: mechanism
+    q: 'Compare how standard LLM speculative decoding and SIDECAR use a draft, and explain why SIDECAR''s draft quality affects serving cost (number of passes) without ever changing output correctness.'
+    covers:
+      - 'Standard LLM speculative decoding verifies a linear token sequence (or small tree) for a *single* sampled continuation via rejection sampling. SIDECAR instead solves top-K list retrieval over a finite catalog trie of fixed depth L, verifying a *set* of candidate SIDs in one parallel tree-attention pass.'
+      - 'Each prefix node in the tree pass outputs a full conditional distribution over its next code level; multiplying by the node''s prefix probability scores both draft items *and* all their sibling codes at once, while yielding exact prefix probabilities for every unexpanded child on the frontier.'
+      - 'If the draft misses heavy clusters, U_0 > s_K(0) triggers branch-and-bound expansion of the open frontier O_r until U_r ≤ s_K(r) (bounded by L passes). Thus draft alignment changes pass count (measured offline via coverage ĉ_u(C) = Σ_{e∈C} p̂_u(e)), never the exactness of the returned top-K.'
+  - type: mechanism
+    q: 'Explain the two catalog-trie optimizations in SIDECAR—unary chain rules and trie skeletons S(b)—and articulate the pass-vs-token trade-off observed when resolving open clusters via whole skeletons.'
+    covers:
+      - 'Semantic-ID code spaces are vastly sparser than catalogs (here 256^3 = 16.7M cells for 12,101 items), so 78% of depth-2 prefixes and 98% of depth-3 prefixes hold a single item; two-thirds of draft candidate prefixes lie on unary chains.'
+      - 'Unary chain rules collapse single-item suffixes without spending tokens in the tree-attention pass (their probability is already fixed by their branching parent), cutting first-pass tokens to ~1/3 at every draft size with identical scores.'
+      - 'A trie skeleton S(b) strips unary chains inside an open cluster b (~10 internal nodes per level-1 cluster on Amazon Beauty, 2,533 of 21,091 total internal nodes). Expanding the full skeleton resolves an open cluster in one pass (cutting MF draft passes from 2.2 → 1.8 on trained, 2.9 → 2.0 on flattest), but feeds ~7× more fallback tokens than level-by-level expansion.'
+  - type: design
+    q: 'How does BUDGET-SIDECAR (Algorithm 2) operate under a hard memory budget M nodes/pass and pass cap Y, and what is the difference between the current-list bound max(1, U_r / s_K(r)) (Proposition 2) and the first-pass planned guarantee 1 + δ*(M, Y) (Eq. 6)?'
+    covers:
+      - 'Proposition 2 ("what can I serve right now?"): at any round r, every rank in the *current* list is within multiplicative factor max(1, U_r / s_K(r)) of Model-K; this depends only on the current frontier U_r and threshold s_K(r), not on remaining budget.'
+      - 'Eq. 6 / Algorithm 2 ("what can I guarantee after Y − 1 remaining passes of M nodes each?"): using catalog trie skeletons and a planned fallback schedule, BUDGET-SIDECAR computes the smallest δ*(M, Y) ≥ 0 such that all prefixes above s_K(0)/(1 + δ*) can be resolved within the remaining Y − 1 passes, announcing 1 + δ*(M, Y) right after pass 1.'
+      - 'Crucially, 1 + δ*(M, Y) can promise eventual exactness (δ* = 0) even while the pass-1 list is still uncertified, allowing a serving router to decide immediately whether to stop early, run the planned fallback, or escalate budget—whereas beam search gives zero certificate or error bound at any width W.'
+  - type: critique
+    q: 'SIDECAR''s empirical evaluation assigns SIDs with an RQ-VAE (3×256 codebooks + collision code) and trains a separate 4-layer, ~1M-parameter decoder-only Transformer (d = 128) on Amazon Reviews 2014 Beauty (12,101 items, 22,363 users), validating pass counts via score replay (verified within 1e-5 against the real model) plus per-prefix temperature flattening. Identify the deployment risks not measured by this setup.'
+    covers:
+      - 'Catalog scale & model size: production catalogs hold 10^6–10^8 items (far denser depth-2/3 tries with shorter unary chains than a 12k-item catalog) and far larger decoders than a 4-layer ~1M-parameter model.'
+      - 'GPU wall-clock latency: while replay logits and pass counts match the real model within 1e-5, GPU wall-clock runtime of sparse tree-attention kernels versus highly optimized batched beam-search KV-cache decoding is not measured.'
+      - 'Draft latency and source realism: the strongest ~2-pass flat-model result uses the model''s own stale top-N ranking ("user sequence") with unlimited memory per pass for K ∈ [1, 50]; sourcing well-aligned drafts in production adds upstream latency/engineering cost, whereas poorly aligned drafts (e.g., content kNN) trigger extra fallback rounds.'
+      - 'Synthetic flattening: per-prefix temperature scaling can alter the target item ranking itself and does not fully replicate large production generative recommenders.'
+---
+
+**Intuition.** Semantic-ID (SID) generative recommenders assign each catalog item a short $L$-token code via an RQ-VAE and retrieve top-$K$ items from a decoder-only Transformer using **constrained beam search**. Beam search has two painful flaws: it forces $L$ sequential forward passes per request, and it *never tells you* when the beam silently pruned a true top-$K$ item. **SIDECAR** starts from an existing cheap candidate draft (from a first-stage retriever or cached stale top-$N$ scores), scores the entire draft trie in **one parallel tree-attention pass**, and uses the exact probability mass of every unexpanded trie branch as a **branch-and-bound upper bound**—either certifying the exact top-$K$ immediately or opening only the branches that could still change the list.
+
+**Source:** [arXiv](https://arxiv.org/abs/2611.32855), submitted **November 24, 2026** ([HTML full text](https://arxiv.org/html/2611.32855v1)), by Harshal A. Chaudhari (Etsy).
+
+**First read:** focus on Theorem 1 (why one tree-attention pass yields both exact candidate scores *and* exact upper bounds on everything unscored in the catalog), the distinction between current-list bounds and `BUDGET-SIDECAR`'s planned guarantee $1 + \delta^*(M, Y)$, and the equal-resource comparison against beam search. Skip the formal proof appendix on a first pass.
+
+## How one tree-attention pass certifies exact top-K
+
+A generative SID recommender defines a distribution $p(e \mid h) = \prod_{\ell=1}^L p(c_\ell \mid h, c_{<\ell})$ over all valid catalog item codes $e = (c_1, \dots, c_L) \in \mathcal{E}$ in a prefix trie $\mathcal{T}$ of depth $L$.
+
+1. **Draft pass (pass 0):** Take $N$ draft items $C \subseteq \mathcal{E}$ from any existing source (stale batch top-$N$, two-tower ANN, MF) and build their merged prefix trie $T_0 \subseteq \mathcal{T}$. Feed $T_0$ through the decoder in **one tree-attention pass** (identical to speculative tree verification, reusing the user-history KV cache).
+2. **Exact scores + exact frontier upper bounds:** Each node in $T_0$ outputs the conditional softmax over its valid child codes. Multiplying each child's conditional probability by its parent's prefix probability gives:
+   - Exact probabilities for all items in $C$ *plus* every leaf sibling discovered along the way (evaluated set $E_0$).
+   - Exact prefix probabilities $p(b \mid h)$ for every unexpanded child prefix $b$ on the frontier $F_0$.
+3. **Theorem 1 (certification):** Assuming $|E_r| \ge K$ and no relevant ties at the $K$-th cutoff, let $s_K(r)$ be the $K$-th highest probability in $E_r$, and $U_r = \max_{b \in F_r} p(b \mid h)$. Because any unscored catalog item $e \in \mathcal{E} \setminus E_r$ descends from some $b \in F_r$, $p(e \mid h) \le p(b \mid h) \le U_r$. Therefore:
+   - If **$s_K(r) \ge U_r$**, the current top-$K$ list is **certified exact** ($\text{Sidecar-}K_r = \text{Model-}K$).
+   - Otherwise, expand only the **open prefixes** $O_r = \{b \in F_r : p(b \mid h) > s_K(r)\}$ in the next pass and repeat. Since every open prefix deepens by at least one level per pass, unrestricted SIDECAR returns the exact $\text{Model-}K$ in **$\le L$ passes for any draft**.
+
+**Crucial separation:** draft quality changes *how many passes* you pay (predictable offline via draft coverage $\hat{c}_u(C) = \sum_{e \in C} \hat{p}_u(e)$), never correctness.
+
+## Exploiting catalog-trie sparsity and budgeted serving
+
+- **Unary chain rules:** Because a 4-level SID space (3 codebooks of 256 plus a collision code) spans $256^3 = 16.7\text{M}$ cells for 12,101 items, **78% of depth-2 prefixes and 98% of depth-3 prefixes contain a single item**, and two-thirds of every draft's prefixes sit on unary chains. Collapsing single-item tails requires no decoder tokens (their score is already fixed at the branching ancestor), cutting first-pass tokens to **~1/3** with zero score change.
+- **Skeleton expansion trade-off:** The branching skeleton $S(b)$ of the entire catalog has only **2,533 of 21,091** internal nodes (~10 per level-1 cluster). Expanding an open cluster's full skeleton saves a fallback pass (MF draft: `2.2 → 1.8` passes on trained, `2.9 → 2.0` on flattest) at the cost of **~7× more fallback tokens**.
+- **`BUDGET-SIDECAR` (Algorithm 2) vs. current-list bound:** Proposition 2 bounds the *current* list at round $r$ within multiplicative factor **$\max(1, U_r / s_K(r))$** of $\text{Model-}K$. Under a hard cap of $M$ nodes/pass and $Y$ total passes ($M = W, Y = L$ vs. beam search), Algorithm 2 goes further: using catalog trie skeletons and a planned fallback schedule (Eq. 6), it computes right after pass 1 the smallest **$\delta^*(M, Y) \ge 0$** achievable within the remaining $Y - 1$ passes—announcing **$1 + \delta^*(M, Y)$** (which can promise eventual exactness $\delta^* = 0$ even when pass 1 is uncertified) so the serving stack can stop early or escalate.
+
+## Experimental findings (Amazon Beauty + temperature scaling)
+
+Evaluated on **Amazon Reviews 2014 Beauty** (22,363 users, 12,101 items) using an **RQ-VAE** (3×256 codebooks + collision code, $L=4$) paired with a separate **4-layer decoder-only Transformer** ($d=128$, ~1M parameters). Pass counts are run via score replay (verified against the live model within $10^{-5}$ logit agreement) plus per-prefix temperature scaling to simulate flatter distributions (all **author-reported**):
+
+- **Passes vs. beam search:** on the trained model at equal memory, SIDECAR matches exact top-$K$ in **under half the passes** of beam search and certifies nearly every request.
+- **Flat distributions:** beam search's required width grows sharply with $K$ and flatness (and cannot be known in advance), whereas in the Amazon Beauty replay ($K \in [1, 50]$, unlimited nodes/pass), SIDECAR with the model's stale top-$N$ "user sequence" draft stays around **two passes** on flat models and uses **over an order of magnitude less memory** for exactness than beam search.
+- **Certification ahead of worst-case bound:** even when total hidden mass exceeds $s_K(0)$ by up to **8×**, pass 0 is still certified exact on most requests because hidden mass spreads thinly across many prefixes.
+
+## Caveats and open questions
+
+- **Small catalog, tiny decoder, and unmeasured GPU wall-clock latency:** while pass counts are verified against the real model (within $10^{-5}$), the benchmark uses a 12k-item catalog (where 98% of depth-3 prefixes are unary) and a ~1M-parameter 4-layer Transformer, and does not measure GPU wall-clock time of sparse tree-attention against batched beam search.
+- **Draft pipeline & synthetic flattening:** best pass counts rely on drafts aligned with the SID model (e.g., stale batch top-$N$); poorly aligned drafts (content $k$NN) trigger extra fallback rounds, and per-prefix temperature scaling can change the underlying target item ranking itself.
+
+**Connection to the rest of the track:** Complements [DSI](/learning-stack/ir/generative/dsi/) and [Octen-WebGR](/learning-stack/ir/generative/webgr/) by solving the inference-time bottleneck of trie-constrained generative retrieval without changing model architecture or training.

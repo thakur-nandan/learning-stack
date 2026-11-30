@@ -33,7 +33,8 @@ test('read marker, open questions and notes persist across reloads and show on t
 
 	// Dashboard reflects the stored progress.
 	await page.goto('start/progress/');
-	await expect(page.locator('.dash-card').filter({ hasText: 'Reinforcement Learning' })).toContainText('1/1 read');
+	const rlCard = page.locator('.dash-card', { has: page.locator('.dc-name', { hasText: /^Reinforcement Learning$/ }) });
+	await expect(rlCard).toContainText(/\b1\/\d+ read\b/);
 	await expect(page.locator('.dash-table tbody tr').filter({ hasText: 'Proximal Policy' })).toContainText(/\b1\/\d/);
 
 	// Reset clears the self-check.
@@ -45,7 +46,7 @@ test('read marker, open questions and notes persist across reloads and show on t
 
 test('skip goes to the next page, marks an unread item skipped, and never downgrades read', async ({ page }) => {
 	await page.goto(PAGE);
-	const skip = page.locator('ls-skip a');
+	const skip = page.locator('ls-skip a:visible').first();
 	const nextHref = await skip.getAttribute('href');
 	await skip.click();
 	await expect(page).toHaveURL(new RegExp(`${nextHref}$`));
@@ -53,11 +54,12 @@ test('skip goes to the next page, marks an unread item skipped, and never downgr
 	await page.goto(PAGE);
 	await expect(page.locator('.paper-card button[data-value="skipped"]')).toHaveAttribute('aria-checked', 'true');
 	await page.goto('start/progress/');
-	await expect(page.locator('.dash-card').filter({ hasText: 'Reinforcement Learning' })).toContainText('1 skipped');
+	const rlCard = page.locator('.dash-card', { has: page.locator('.dc-name', { hasText: /^Reinforcement Learning$/ }) });
+	await expect(rlCard).toContainText('1 skipped');
 
 	await page.goto(PAGE);
 	await page.locator('.paper-card button[data-value="read"]').click();
-	await page.locator('ls-skip a').click();
+	await page.locator('ls-skip a:visible').first().click();
 	await page.goto(PAGE);
 	await expect(page.locator('.paper-card button[data-value="read"]')).toHaveAttribute('aria-checked', 'true');
 });

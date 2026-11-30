@@ -1,0 +1,99 @@
+---
+title: 'FRIDA-Decisions V2: shared-state scoring with numerical caveats'
+description: Open dense and MoE text/image decision checkpoints expose typed scores, a packed request budget, and a measured BF16 winner-change risk when reusing state.
+sidebar:
+  label: FRIDA-Decisions V2
+  order: 36
+paper:
+  kind: blog
+  authors: ai-forever / Sber
+  year: 2026
+  links:
+    blog: https://huggingface.co/ai-forever/FRIDA-Decisions-V2-28B-A2.5B
+    site: https://huggingface.co/ai-forever/FRIDA-Decisions-V2-1.8B
+    code: https://github.com/ai-forever/FRIDA
+  track: decisions
+  tier: extended
+  era: frontier
+  prereqs: [decisions/foundations/lm-as-classifier, decisions/foundations/calibration, decisions/models/perplexity-decider]
+  tags: [decision-models, open-weights, shared-state, bf16, ranking, multimodal]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'The 28B card reports 46 winner changes among 3,814 questions that reused state under BF16. Compute the disagreement rate and explain why it is neither an accuracy loss nor a global production failure probability.'
+    covers:
+      - '46 / 3,814 ≈ 0.01206, or 1.21%; 34 changes are text and 12 vision.'
+      - 'Disagreement does not reveal which path matches the label; compute paired accuracy changes separately.'
+      - 'The denominator is the subset that reused state in that evaluation revision, not all requests or all possible inputs.'
+      - 'Measure disagreement conditional on score margin, state length, modality and backend before extrapolating.'
+  - type: mechanism
+    q: 'Explain how sharing an input state across candidate answers can reduce duplicate computation while changing near-tied winners in BF16. Distinguish within-request state reuse from cross-request prefix caching and ordinal scores from raw rankings.'
+    covers:
+      - 'Shared-state processing avoids repeating the same state for each candidate; numerical operation order and rounding can change close scores without intended semantic interaction.'
+      - 'The Transformers path automatically reuses state at 1,536 positions; shorter inputs score candidates independently, and use_shared_state=False permits a controlled comparison.'
+      - 'The documented vLLM setup shares state within a request but disables cross-request prefix caching.'
+      - 'Ordinal score is the probability-weighted expected level on 0 through K−1; raw candidate ranking is exposed through vLLM, not the listed Transformers pipeline types.'
+  - type: design
+    q: 'You need screenshot-based support routing at p99 below 200 ms and a low false-escalation rate. Given vendor p50 text latencies of 41.5 ms for the 1.8B model and 126.6 ms for the 28B model at 4K state tokens, design model selection and threshold validation without treating these medians as a service guarantee.'
+    covers:
+      - 'Benchmark screenshots, image preprocessing, candidate sets and network/queueing at the intended arrival rate; the published values are warmed-H100 synthetic text medians.'
+      - 'Select on held-out task accuracy, calibration and review cost, not just public suite scores or total parameter count.'
+      - 'Keep backend, shared-state path, packing and model revision fixed during threshold selection; probe near-tie instability.'
+      - 'Use the small model locally only if the full p99 and quality targets hold, otherwise evaluate a larger-model escalation cascade with explicit timeout behavior.'
+---
+
+**Intuition.** A decision request often asks which candidate best fits one long state. Re-reading that state for every candidate wastes work. FRIDA-Decisions V2 exposes a shared-state path—and unusually documents that its numerical implementation can change the winner when two scores are close.
+
+**Sources:** official [28B-A2.5B card](https://huggingface.co/ai-forever/FRIDA-Decisions-V2-28B-A2.5B), [1.8B card](https://huggingface.co/ai-forever/FRIDA-Decisions-V2-1.8B), and [repository](https://github.com/ai-forever/FRIDA). HF repositories and upload histories are dated **November 27, 2026** ([28B history](https://huggingface.co/api/models/ai-forever/FRIDA-Decisions-V2-28B-A2.5B/commits/main)); the upload title mentions private verification, so this is an artifact date, not independently established first public availability.
+
+**First read:** focus on the request budget, score semantics and reuse caveat. Skip installation/version-specific serving instructions.
+
+## Models and decision types
+
+Both checkpoints score **Russian or English text/image input**, with a vision encoder and BF16 weights:
+
+| Model | Backbone described by the card | Intended trade-off |
+|---|---|---|
+| 1.8B | Pruned/fine-tuned Qwen3.5-2B, 16-layer dense model | Low-latency routing, triage and reranking |
+| 28B-A2.5B | Pruned/fine-tuned Qwen3.6-35B-A3B, 32-layer MoE, about 2.5B active | Larger candidate sets and long-document/screenshot decisions |
+
+The cards identify Apache-2.0 upstream attribution and accompanying license files. Active parameters are not the total checkpoint storage requirement.
+
+`choice` returns a selected option and probabilities; `noul` returns the probability of yes; ordinal `score` returns the **expected level** on zero through $K-1$. The documented Transformers pipeline supports those three types. **Raw candidate `ranking` is exposed through vLLM**.
+
+For a synthetic three-level distribution $(0.2,0.3,0.5)$, the ordinal expectation is $0(0.2)+1(0.3)+2(0.5)=1.3$—neither a categorical level nor a guaranteed calibrated estimate of severity.
+
+## Shared state is a backend-sensitive contract
+
+The Transformers path automatically reuses the state once it reaches **1,536 positions**, including image patches and delimiters; shorter states process each candidate independently. The documented vLLM plugin shares the state within a request while disabling **cross-request prefix caching**.
+
+The whole request must fit **32,768 packed positions**, including state, every question and option, image positions, separators and metadata. This is not a 32K state plus an unlimited candidate budget. The image list accepts up to 16 images.
+
+The 28B card reports **46 changed winners among 3,814 questions that reused state**, using a specified Transformers revision and BF16 on one H100: 34 text and 12 vision.
+
+$$
+\text{disagreement}=\frac{46}{3814}\approx1.21\%.
+$$
+
+This measures disagreement, **not accuracy loss**. The cards provide `use_shared_state=False` for independent candidate scoring. Near-tie changes should be probed and thresholds revalidated when changing backend or reuse path.
+
+## Vendor evaluations are not one common leaderboard
+
+| Evaluation | 1.8B | 28B-A2.5B |
+|---|---|---|
+| razvilka long, 4,699 examples | 57.0% | 70.2% |
+| razvilka vision, 4,030 examples | 75.2% | 81.0% |
+| Public English JevBench, 231 examples | 70.1% | 85.7% |
+| Vendor Decision Index 0.3, excluding HLE | 45.95 | 62.68 |
+
+The last row is the vendor's **36-benchmark `balanced_skill` evaluation**, omitting HLE and redistributing its weight within the domain. It is **not Artificial Analysis Decision Index v2.1**, so it cannot be ranked directly against Liquid's d1.3-ultra score.
+
+On a **warmed H100**, synthetic text with one choice question and eight options has **4K-state p50 HTTP latency of 41.5 ms / 126.6 ms** for small / large. These medians do not establish screenshot latency, arrival-rate-dependent p99 or a production SLA.
+
+## Connections
+
+- [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/) contrasts joint-question and isolated-question scoring.
+- [Calibration](/learning-stack/decisions/foundations/calibration/) explains why returned probabilities still need task-specific validation.
+- [Liquid d1](/learning-stack/decisions/models/liquid-d1/) provides the hosted typed-answer comparison, not a compatible implementation contract.
+- [The landscape](/learning-stack/decisions/models/landscape/) compares access and readouts without treating unlike suite scores as a ranking.
