@@ -1,0 +1,110 @@
+---
+title: 'Clipstral: shared embeddings for images, video and multilingual text'
+description: Mistral Multimodal Embed's two towers, patch-level video attention, best-over-resolution evaluation, and unresolved small-detail recognition.
+sidebar:
+  label: Clipstral (Mistral)
+  order: 85
+paper:
+  kind: paper
+  authors: Umberto Tomasini, Federico Baldassarre, Rupert Menneer et al.
+  year: 2026
+  arxiv: '2611.40240'
+  links:
+    paper: https://arxiv.org/abs/2611.40240
+    site: https://arxiv.org/html/2611.40240v1
+    blog: https://mistral.ai/news/mistral-multimodal-embed
+    code: https://github.com/mistralai/mistral-multimodal-embed
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/qwen3, ir/embeddings/embeddinggemma-2]
+  tags: [multimodal, video-retrieval, dual-encoder, multilingual, contrastive-learning]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'Clipstral uses 14-pixel patches followed by a 2-by-2 merger. For sixteen 448-by-448 frames, compute merged tokens per frame, tokens entering the joint video encoder, and the ratio of dense attention-score entries to one-token-per-frame attention. What cost does this omit?'
+    covers:
+      - 'Each frame has (448/14)^2 = 1,024 initial patches and 256 merged tokens.'
+      - 'Sixteen frames yield 4,096 joint tokens, versus 16 pooled frame tokens.'
+      - 'The score-entry ratio per attention head is 4,096^2/16^2 = 65,536.'
+      - 'This is not a measured runtime ratio; it omits per-frame ViT cost, projections, hidden widths, kernels and memory behavior.'
+  - type: mechanism
+    q: 'Why can joint attention over merged patches from all frames preserve video relations that averaging frame embeddings discards? Trace both visual paths and the shared text-space readout.'
+    covers:
+      - 'Images use a ViT, patch merging, elementwise max pooling and a projection; videos add a four-layer joint spatio-temporal encoder before max pooling.'
+      - 'Patch-level cross-frame attention can model spatial and temporal relations before one-vector compression.'
+      - 'Text uses a causal transformer and its end-of-sequence state, projected into the same 1,024-dimensional space.'
+      - 'All final embeddings are L2-normalized; one shared vector still compresses away information.'
+  - type: ablation
+    q: 'Design a FLOP-matched comparison of eight versus sixteen sampled video frames. Why could retrieval and action classification prefer different frame counts, and why must the paper’s no-ST-encoder ablation be distinguished from testing its final video model?'
+    covers:
+      - 'Appendix C.2 matches training FLOPs without the ST encoder; fewer frames allow more clips and contrastive negatives per batch.'
+      - 'Eight frames give the strongest retrieval but weakest video classification; 32 show the reverse, and 16 is the compromise.'
+      - 'Control resolution, sampling strategy, data mixture and evaluation preprocessing; report token and batch budgets as well as FLOPs.'
+      - 'Repeat the comparison with the ST encoder at matched cost before generalizing the frame-count result to the final architecture.'
+  - type: critique
+    q: 'The card reports image retrieval 80.2 and video retrieval 64.0. Explain why those are neither fixed-resolution deployment guarantees nor evidence that native-resolution fine-detail understanding is solved.'
+    covers:
+      - 'They are R@1 averaged over both directions and benchmark groups, with best tested resolution and transform selected per dataset/direction.'
+      - 'The protocol tests four resolutions and three transforms; production must choose a feasible preprocessing policy.'
+      - 'The comparison is against open-weight encoders up to 4B, with an 8B reference that scores higher on retrieval; hosted models are excluded.'
+      - 'On the separate V-star full-image detail benchmark, every evaluated model remains within ten points of chance.'
+  - type: design
+    q: 'You must index ten million product images and short videos for multilingual search. How would you choose between one Clipstral vector per item and a multi-vector retriever under storage and small-detail constraints?'
+    covers:
+      - 'A toy float16 1,024-dimensional index uses 2,048 bytes per vector, about 20.48 GB for ten million items before IDs and ANN overhead.'
+      - 'Single-vector indexing is simple and cacheable; localized attributes and long videos may require crops, temporal segments or a second stage.'
+      - 'Evaluate language strata, tiny attributes, video duration and fixed-preprocessing latency on held-out queries.'
+      - 'Compare matched candidate pools and end-to-end recall/cost rather than importing a best-over-resolution leaderboard rank.'
+---
+
+**Intuition.** Use one vector space to search a mixed image/video collection in multiple languages, but give video patches a chance to interact **before** compressing the clip to one vector.
+
+**Source and date:** [Mistral's November 30 release](https://mistral.ai/news/mistral-multimodal-embed), [arXiv v1](https://arxiv.org/html/2611.40240v1), and the [official model card](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B). Clipstral is the paper codename for **Mistral Multimodal Embed**.
+
+**First read:** architecture, retrieval metric and the fine-detail failure. Skip the full benchmark grid initially.
+
+## Two towers, three input modalities
+
+The model has **1.24B parameters**: a 409M image ViT, a 50M video-only spatio-temporal (ST) encoder and a 783M causal text tower. All paths produce **1,024-dimensional L2-normalized embeddings**.
+
+```text
+image -> ViT -> merged patch tokens -----------------> max pool -> projection
+video -> per-frame ViT -> merged patches -> 4-layer ST -> max pool -> projection
+text  -> causal multilingual transformer -> EOS state ----------> projection
+                            shared normalized embedding space
+```
+
+The image encoder uses 14-pixel patches, a 2-by-2 merger and 2D RoPE. The video encoder jointly attends to merged patches from **all sixteen sampled frames**, with 3D RoPE, rather than only averaging one vector per frame. The text tower reads its end-of-sequence state. “No fixed context limit” is an architectural description, **not unlimited memory, latency or demonstrated long-text accuracy**.
+
+For sixteen 448-by-448 frames, each frame produces 256 merged tokens, giving 4,096 ST tokens. Dense attention has 65,536 times as many score entries as attention over sixteen pooled frame tokens, per head. This is a token-count illustration, not a measured runtime ratio.
+
+## Train images first, then video
+
+Both stages use symmetric CLIP-style InfoNCE: matching text–visual pairs are pulled together against in-batch alternatives. Image training mixes resolutions; video training aligns the new ST encoder and then fine-tunes the whole model. The latter phase replays image–text data in **10% of batches** to preserve image behavior.
+
+The **Appendix C.2 frame-count ablation is FLOP-matched and omits the ST encoder**. Eight frames give the strongest retrieval but weakest video classification; 32 give the reverse, and sixteen is the chosen compromise. Fewer frames allow more distinct clips and contrastive negatives per batch. This supports a compute-dependent retrieval/classification trade-off, **not an isolated frame-count result for the final joint-ST architecture**.
+
+## Read the reported numbers as an evaluation envelope
+
+The **vendor-reported** comparison covers **37 benchmarks**: six image retrieval, eighteen image classification, five video retrieval and eight video classification. It tests four resolutions (224, 336, 672, 1036) and three transforms. Headline scores take the **best resolution/transform per dataset and retrieval direction**, not a single fixed production setting.
+
+| Official card aggregate | Clipstral | Qwen3-VL-Embedding-2B | Qwen3-VL-Embedding-8B reference |
+|---|---|---|---|
+| Image retrieval, mean bidirectional R@1 | 80.2 | 77.5 | 82.7 |
+| Video retrieval, mean bidirectional R@1 | 64.0 | 61.9 | 66.2 |
+
+The strongest-retriever claim is **among evaluated open-weight models up to 4B**. It is not a win over the 8B reference or hosted embedding APIs, which are excluded. Classification uses top-1 accuracy, not the retrieval R@1 measure.
+
+## Native resolution does not solve small details
+
+The new **V-star classification** benchmark tests small details in native high-resolution images. On full images, all evaluated models remain within ten points of chance. Handling variable resolutions without a large average-score collapse is different from preserving a tiny object attribute in one vector.
+
+For an illustrative ten-million-item index, 1,024 float16 values per item require **20.48 GB decimal** before identifiers and ANN overhead. Crop/segment vectors may improve detail recall but multiply storage and indexing work. Select those trade-offs using fixed-budget deployment experiments, not best-over-preprocessing scores.
+
+## Connections
+
+- [EmbeddingGemma 2](/learning-stack/ir/embeddings/embeddinggemma-2/) is a smaller multimodal comparison; API and open-weight comparisons must stay distinct.
+- [Qwen3 Embedding](/learning-stack/ir/embeddings/qwen3/) covers contrastive embedding recipes.
+- [ColPali](/learning-stack/ir/late-sparse/colpali/) and [OmniEVIE](/learning-stack/ir/late-sparse/omnievie-4b/) provide the multi-vector contrast: retain local evidence rather than compress every item into one vector.

@@ -1,0 +1,127 @@
+---
+title: 'One Offset, Many Models: audit what decision tuning changes'
+description: Mean-effect weight-update interventions, sufficient versus necessary improvements, and why a shared internal offset is not a label-prior correction.
+sidebar:
+  label: One Offset audit
+  order: 85
+paper:
+  kind: paper
+  authors: Quy-Anh Dang, Chris Ngo
+  year: 2026
+  arxiv: '2611.39674'
+  links:
+    paper: https://arxiv.org/abs/2611.39674
+    site: https://arxiv.org/html/2611.39674v1
+    code: https://github.com/knoveleng/one-offset
+  track: decisions
+  tier: core
+  era: frontier
+  prereqs: [decisions/foundations/lm-as-classifier, decisions/evaluation/decision-benchmarks]
+  tags: [model-diffing, activation-steering, decision-models, calibration, counterfactuals]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For a toy changed matrix with update ΔW = [[1, 2], [0, -1]], calibration mean x_bar = (2, 1), and input x = (3, 4), compute the constant offset and centered remainder. Explain exactly what this identity does not imply about benchmark accuracy.'
+    covers:
+      - 'The constant is ΔW x_bar = (4, −1); the full update is ΔW x = (11, −4).'
+      - 'The centered remainder is ΔW(x−x_bar) = (7, −3), summing with the constant to the full update at this same matrix input.'
+      - 'Changing earlier layers changes later inputs, and nonlinear downstream computation prevents an additive accuracy attribution.'
+      - 'The paper uses separate answer-position/rest means for Offset but one all-token mean for its Remainder intervention; the toy uses one shared mean solely to illustrate the algebra.'
+  - type: mechanism
+    q: 'An Offset model adds the same internal vectors to every prompt. Explain how it can still make different predictions on different records and why it need not be equivalent to adding a constant bias to label logits.'
+    covers:
+      - 'The base network still reads each prompt; only the substituted matrix-update contribution is prompt-independent, within its position class.'
+      - 'Internal constants pass through later nonlinearities and attention, changing how existing base computations are used.'
+      - 'A final-logit bias cannot in general reproduce those transformations; the paper compares both empirically.'
+      - 'Training-free extraction still requires released fine-tuned weights and calibration forward passes.'
+  - type: critique
+    q: 'A release gains 20 points over its base; its Offset gains 8 and its Remainder gains 19. What can you conclude about sufficiency and necessity, and why is calling the offset 40% of the learned skill misleading?'
+    covers:
+      - 'The offset counterfactual reaches 8 points, while removing the one-mean offset costs only 1 point in this toy comparison.'
+      - 'The two counterfactual gains need not sum to 20; they may support overlapping correct decisions.'
+      - 'The ratio 8/20 = 0.4 is an offset-share statistic, not a causal partition of knowledge.'
+      - 'The strongest releases can add input-dependent behavior, and the observed pattern also has exceptions.'
+  - type: design
+    q: 'You maintain three decision fine-tunes of one base and want to test a shared-offset baseline on support-ticket routing. Specify calibration, readout and evaluation controls that distinguish a useful transfer from benchmark-specific label bias.'
+    covers:
+      - 'Extract offsets on a fixed training-only calibration set, then average compatible per-matrix offsets within the same base.'
+      - 'Keep prompt format, option readout and held-out examples fixed; compare base, original releases, own/shared offsets and output-bias baselines.'
+      - 'Test option-order reversal, changed label names and a new domain; fit any thresholds or biases without test leakage.'
+      - 'Report calibration and production operating costs as well as macro accuracy; shared-coordinate assumptions do not extend automatically across bases.'
+  - type: research
+    q: 'How would you test whether the common offset reflects a decision-task adaptation rather than undisclosed shared training data or the common evaluation prompt? Propose a falsifiable small-scale model-diffing study.'
+    covers:
+      - 'Train controlled adapters on disjoint data and different decision formats while holding the base fixed.'
+      - 'Include non-decision fine-tunes and evaluate transfers on an untouched domain using both common and native readouts.'
+      - 'Separate offset-direction similarity from causal exchange performance; shared-base noise can inflate benchmark-profile correlations.'
+      - 'The task-adaptation hypothesis weakens if exchange gains disappear under new prompt formats or disjoint data despite similar offsets.'
+---
+
+**Intuition.** A fine-tuned matrix changes its output in a way that depends on its input. Replace that change with its average effect: how much of a decision model's improvement survives without the update reading the particular record?
+
+**Source and date:** [November 29, 2026, v1](https://arxiv.org/abs/2611.39674); HF discovery December 2. The paper audits **31 releases from 26 groups on three bases**, not every hosted or open decision model.
+
+**First read:** focus on the intervention and “sufficient, not necessary.” Skip the per-release appendix initially.
+
+## Split the matrix effect, not the benchmark score
+
+Let a base matrix be $W$, a fine-tuned matrix $W+\Delta W$, and its input $x$. With a fixed calibration mean $\bar x$,
+
+$$
+\Delta W x=\underbrace{\Delta W\bar x}_{b\text{, constant}}
++\underbrace{\Delta W(x-\bar x)}_{\text{input-dependent remainder}}.
+$$
+
+The constant $b$ minimizes mean squared error to the update's output on those calibration inputs. This is a local algebraic identity, **not an additive decomposition of whole-network accuracy**.
+
+**Toy calculation:** for update rows $(1,2)$ and $(0,-1)$, mean $(2,1)$, and input $(3,4)$, the full update is $(11,-4)$, constant $(4,-1)$ and centered remainder $(7,-3)$.
+
+```text
+released weights + calibration inputs -> mean output shifts per matrix
+                                     -> Offset-only intervention
+                                     -> Remainder intervention
+same-base offsets from other releases -> Shared Offset on untouched base
+```
+
+## The implemented interventions have an important asymmetry
+
+Means come from **300 public training prompts**, measured with the release active, never evaluation items.
+
+| Variant | Matrix contribution beyond the base |
+|---|---|
+| Release | Full input-dependent update |
+| Offset | Constant from the answer-position mean at the final position, and a separate rest-position mean elsewhere |
+| Remainder | Full update minus the constant computed from **one all-token mean** |
+| Shared Offset | Average same-base offsets, added to the untouched base |
+
+Consequently, do not add the two reported interventions together as if they were complementary halves of one identical-mean experiment. For dense fine-tunes, changed norm gains and embeddings remain at release values in the split variants; the paper separately ablates their effect. The Shared Offset is explicitly tested on the untouched base.
+
+An offset cannot inspect the current record, but **the base still can**. Internal shifts pass through nonlinear computation; they need not reduce to a bias on final label logits. Sharing is defined within a base's coordinate system, not across unrelated architectures.
+
+## What survives the intervention?
+
+All numbers are **author-reported**. The principal metric is macro accuracy on **36 public Decision Index 0.3 benchmarks**, with a fixed sample of up to 60 items per benchmark in the main audit. JevBench is additional evidence, not the same metric or AA Decision Index v2.1. Every model uses a common prompt and **first-answer-position letter-logit readout**, which may differ from its native deployment interface.
+
+| Finding | Correct interpretation |
+|---|---|
+| In 20 of 22 releases gaining 8–25 points, Offset gains 4.5–10.7 points | A constant often suffices for part of the observed gain; there are exceptions |
+| Remainder retains a median 94% of gain among the 22 releases gaining at least 8 points | The offset is not necessary for most of that gain |
+| Shared Offset adds 10.5 points on Qwen3.5-4B, 8.8 on Qwen3.5-2B and 8.8 on Gemma-4-E4B | A training-free extraction/averaging baseline, not skill obtained without previously trained releases |
+| Global fitted label-logit bias adds at most 1.2 points | Internal offsets beat this specific output-only baseline |
+
+The last comparison needs its qualifier: **per-benchmark** fitted biases reach as much as **5.0 points**, unlike one global bias per option count. Neither result makes calibration unnecessary.
+
+If a toy release gains 20 points, Offset 8 and Remainder 19, the offset share is 40%, but the removal cost is only 1 point. These are separate counterfactuals, not 8 plus 19 units of disjoint knowledge.
+
+## Caveats worth teaching
+
+The common readout improves experimental control while potentially disadvantaging native interfaces; seven additional releases were excluded from the main analysis for incompatibility or lack of a usable gain/text update. Eleven audited cards disclose no training information, so common data cannot be excluded. Public-suite gains do not establish sealed-domain performance or calibrated probabilities.
+
+Offset directions and benchmark profiles are correlational evidence. Exchanging other releases' offsets supplies the stronger causal intervention. The paper uses split-item profile estimates to reduce correlations inflated by shared-base evaluation noise. Its descriptive “exception” rule was chosen after seeing results.
+
+## Connections
+
+- [Decision landscape](/learning-stack/decisions/models/landscape/) compares interfaces; this audit compares counterfactual internal adaptations under one readout.
+- [Decision benchmarks](/learning-stack/decisions/evaluation/decision-benchmarks/) explains suite/version and contamination caveats.
+- [Hamel and Saha's evaluation procedure](/learning-stack/decisions/evaluation/hamel-decision-model-evals/) remains necessary for threshold choice and production base-rate validation.

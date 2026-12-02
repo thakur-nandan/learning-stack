@@ -1,8 +1,8 @@
 ---
-title: 'DR Tulu: Reinforcement Learning with Evolving Rubrics for Deep Research'
-description: An open 8B deep-research agent trained end to end with RLER. Rubrics are grounded in search, then rewritten every step from the policy's own rollouts, so the reward keeps up with what the policy learns and how it tries to cheat.
+title: 'DR Tulu: evolving rubrics and DR Tulu 2 simulated research'
+description: DR Tulu v1 teaches evolving rubric rewards; the December 2026 DR Tulu 2 update adds real-document local search environments and direct RL from Qwen3.5-4B.
 sidebar:
-  label: DR Tulu (RLER)
+  label: DR Tulu (v1 / v2)
   order: 40
 paper:
   kind: paper
@@ -14,13 +14,14 @@ paper:
     paper: https://arxiv.org/abs/2511.19399
     code: https://github.com/rlresearch/dr-tulu
     site: https://www.dr-tulu.org
+    blog: https://huggingface.co/blog/allenai/dr-tulu2
   track: agents
   main: 14
   tier: core
   era: frontier
   prereqs: [rl/reasoning/deepseekmath-grpo, evals/methods/rubric-evaluation]
   tags: [deep-research, rubric-rewards, grpo, long-form, citations, llm-as-judge]
-  minutes: 40
+  minutes: 50
   rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
 questions:
   - type: derive
@@ -64,17 +65,19 @@ questions:
       - 'Experiment: hold out a panel of judges from different families plus a human-annotated subset; train two policies with different in-loop judges; if each policy''s gains are largest under its own judge family, it is learning judge preference. Also run both systems on a fixed corpus (for example BrowseComp-Plus) with nugget-level human assessment.'
       - 'A second check: measure correlation between the in-loop reward and human preference on held-out prompts as training proceeds. A rising reward with flat human preference indicates reward hacking.'
   - type: research
-    q: 'You want to train an open deep-research agent whose answers are scored the way TREC RAG scores them: by nuggets. Propose an RLER-style training loop on a fixed corpus such as the BrowseComp-Plus document set, where the evolving "rubrics" are nuggets. Say how nuggets are created and updated, how rollouts are scored, and what new failure modes you would watch for.'
+    q: 'You have a fixed budget to train a domain research agent using DR Tulu 2’s local-document simulation. Design a test of whether realistic distractors improve live-web transfer rather than merely exposing answers, and explain what the reported simulation cost comparison excludes.'
     covers:
-      - 'Persistent nuggets: retrieve from the fixed corpus with the question (BM25 plus a dense retriever), then have an LLM extract vital and okay nuggets as in AutoNuggetizer. This plays the role of search-based initial rubrics.'
-      - 'Evolving nuggets: after each group of rollouts, pool the documents the rollouts retrieved (like TREC pooling over submitted runs) and extract new nuggets from documents that at least one rollout found; add negative nuggets for shared errors or copying.'
-      - 'Score each rollout by weighted nugget recall (vital weighted higher) judged with support from cited documents, normalise as in Eq. 1, and keep a citation-support term. Prune nuggets with zero variance across the group.'
-      - 'A fixed corpus removes live-search drift, and it makes results reproducible and comparable to the eval setting.'
-      - 'Watch for: nuggets that only come from what the policy already retrieves (the pool can be biased by its own retrieval, as TREC pools are biased toward participating systems), judge noise inflating variance-based selection, and length or coverage hacking. Hold out human-assessed nuggets to check.'
+      - 'Use identical training questions, seed documents and updates; compare supporting documents alone against the same supports plus realistically mined distractors.'
+      - 'Hold out evaluation questions and documents from environment construction, then test on both a frozen corpus and live search.'
+      - 'DR-Anything stores real pages and serves BM25 locally; it does not invent search responses with an LM during each rollout.'
+      - 'The reported 17.52 versus 4,548 dollar comparison is search API cost including simulation construction, not total GPU or model-judge training cost.'
+      - 'The 38.2 versus 35.4 live-test mean after 200 updates is evidence for the tested setup, not a universal absence of sim-to-real gaps; report seeds, domains and intervals.'
 ---
 
 import KeyPoints from '../../../../components/KeyPoints.astro';
 import Diagram from '../../../../components/Diagram.astro';
+
+**Version boundary.** The metadata's 2025 paper and the main RLER derivation below describe **DR Tulu v1 (8B)**. The [December 1, 2026 DR Tulu 2 update](#dr-tulu-2-december-1-2026) describes a distinct **4B model and local-search training recipe**. Do not mix their scores, teacher usage or training stages. **First read:** v1's worked example, then the v2 environment diagram; skip benchmark grids initially.
 
 **TL;DR.** DR Tulu-8B is an open deep-research agent: Qwen3-8B fine-tuned on about 16K GPT-5 search trajectories, then trained with GRPO using **Reinforcement Learning with Evolving Rubrics (RLER)**. Each training prompt gets rubrics grounded in web search before RL. At every step, a rubric LM reads all the policy's rollouts and writes *new* positive and negative rubrics. A small buffer keeps only the rubrics that still separate good rollouts from bad ones. The 8B model averages 65.6 on four long-form benchmarks (OpenAI Deep Research: 64.9). Per query, it costs about a thousandth of OpenAI Deep Research's API price.
 
@@ -250,6 +253,52 @@ How to read the table:
 - **Hidden cost.** The USD 0.002 per query is the inference cost. Training needed tens of thousands of GPU-hours, and every step called GPT-4.1 to write rubrics and GPT-4.1-mini to judge them. Rate limits, not GPUs, set the pace.
 - **Short reports.** DR Tulu's answers are much shorter than OpenAI Deep Research's. LLM-judged rubric scores partly reward coverage, so the effects of length and of coverage are hard to separate.
 - **Specialist domains.** On GeneticDiseasesQA (47 expert questions), DR Tulu trails GPT-5 and Gemini on final-answer correctness. It is competitive on evidence and citation quality.
+
+## DR Tulu 2 (December 1, 2026)
+
+**Intuition:** keep the experience of searching imperfect real documents, but move the search backend into a reproducible local environment. The contribution is **environment construction**, not a claim that an LM can hallucinate realistic search results without consequences.
+
+This update is grounded in the [official release](https://huggingface.co/blog/allenai/dr-tulu2), [model card](https://huggingface.co/allenai/DR-Tulu2-4B), [technical report](https://allenai.org/papers/dr-tulu2) and [released code](https://github.com/allenai/dr-tulu2). All numbers are **author-reported**.
+
+### DR-Anything: real evidence plus realistic distractors
+
+```text
+seed topic/document -> agent gathers facts -> question + answer/rubric
+                    -> plausible search queries -> real web pages
+                    -> local BM25 corpus, including distractors
+RL rollout -> search snippets / webterminal full pages -> graded answer
+```
+
+DR-Anything mines real pages before training, including top-ten results for generated queries. The agent then searches a local BM25 store and reads pages through `webterminal`, including `grep`/`head` exploration. This differs from a support-only corpus that makes every retrieved item suspiciously useful.
+
+Starting from **Qwen3.5-4B**, the policy receives RL sequentially on **General Web → Science → Finance**, without a preceding SFT or teacher-trajectory distillation stage. That does **not** mean no pretrained agent/LM is used to construct questions or rubrics. Training allows **128K context and up to 150 tool calls per rollout**; search returns ten snippets.
+
+### Transfer evidence and cost boundaries
+
+At 200 updates on the same questions, simulated versus live-web training yields:
+
+| Live-web test | Simulated training | Live-web training |
+|---|---|---|
+| BrowseComp accuracy | 37.3 | 34.4 |
+| FinSearchComp accuracy | 53.5 | 49.1 |
+| FrontierScience-Research rubric pass rate | 23.7 | 22.7 |
+| Unweighted mean across these three | 38.2 | 35.4 |
+
+This supports transfer **in the tested setup**, not a universal “no sim-to-real gap.” The launch reports **17.52 versus 4,548 US dollars in search API cost**, including simulation construction, and **0.8 versus 186 seconds of search waiting** under that comparison. These are **not total RL training cost or end-to-end rollout time**.
+
+For a concrete accounting check, $4548/17.52\approx259.6$: roughly 260-fold lower **search API spend**, not 260-fold cheaper training. Offline corpus construction, GPU training, reward judging and serving remain separate costs.
+
+### Keep benchmark denominators distinct
+
+The ten-benchmark stage mean goes **30.8 → 42.7 → 44.3 → 49.3**. It averages heterogeneous benchmark metrics; it is not one common accuracy measure.
+
+The search/no-search ablation instead averages **nine benchmarks**, excluding BrowseComp-Plus because it shares questions with BrowseComp. The trained model scores **48.8 with search versus 7.9 without**; the starting model scores **31.4 versus 6.9**. This supports improved information acquisition/use more strongly than a general closed-book-knowledge claim.
+
+The vendor's “best on nine of ten” claim is among its evaluated open DR agents. On BrowseComp-Plus, **Tongyi with a separate 30B summarizer scores 53.6 versus DR Tulu 2's 53.1**. Nine benchmarks use live web; one is fixed-corpus. Live evaluation excludes Hugging Face search/page results to reduce benchmark leakage, not to prove contamination impossible.
+
+### A falsifiable follow-up
+
+Keep questions, supports, updates and rollout budget fixed; add realistic distractors to only one environment. Evaluate on held-out live and frozen corpora. Better frozen performance alone could reflect corpus matching; a stable live gain would support the search-skill transfer hypothesis. Audit construction for question/evaluation overlap and measure extra GPU/judge costs rather than only saved API calls.
 
 ## Connections
 

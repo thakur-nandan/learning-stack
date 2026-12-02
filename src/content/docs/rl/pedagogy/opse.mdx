@@ -1,0 +1,121 @@
+---
+title: 'OPSE: writing hints for your own on-policy teacher'
+description: Zero-data problem synthesis, consensus-gated divergence rewards, and why selecting low-divergence prefixes can help self-distillation.
+sidebar:
+  label: OPSE (self-evolution)
+  order: 85
+paper:
+  kind: paper
+  authors: Jiashuo Sun, Xueqiang Xu, Hao Zhang et al.
+  year: 2026
+  arxiv: '2612.00577'
+  links:
+    paper: https://arxiv.org/abs/2612.00577
+    site: https://arxiv.org/html/2612.00577v1
+    code: https://github.com/GasolSun36/OPSE
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/pedagogy/opsd, rl/reasoning/deepseekmath-grpo]
+  tags: [self-distillation, synthetic-data, curriculum, forward-kl, reasoning]
+  minutes: 35
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In a toy OPSE reward calculation, all ten student and ten teacher responses finish. The same answer appears four times without a hint and eight times with it, and is the most frequent in both groups. If mean full-response divergence is 0.3 nats, compute the core reward. What changes if the teacher instead favors a different answer?'
+    covers:
+      - 'Vote shares are 0.4 and 0.8; at least two student answers agree, the vote share increases, and the teacher preserves a student-majority answer.'
+      - 'Both gates equal one, so R_core = 0.3; if the teacher favors an answer outside the student-majority tie set, the preserving gate is zero.'
+      - 'This computes only the core reward; validity, completion checks and diversity penalties belong to the full implementation.'
+      - 'The preserved answer can still be wrong: agreement is not a correctness verifier.'
+  - type: mechanism
+    q: 'Why can one frozen checkpoint supervise a trainable copy without being a stronger model? Trace the information asymmetry from problem synthesis through the teacher-forced student rollout, including what remains hidden from the student.'
+    covers:
+      - 'The synthesizer chooses a strategy before composing its problem, while the solver must infer that strategy from the problem alone.'
+      - 'The frozen teacher sees the generated hint and the student prefix; the student sees the problem and its own prefix, not the hint.'
+      - 'Forward-KL-style supervision transfers a distribution over next tokens rather than just a majority-answer label.'
+      - 'The teacher stays fixed within a round; the selected student checkpoint initializes the next round.'
+  - type: ablation
+    q: 'OPSE rewards high full-response divergence during synthesizer training but selects low-divergence problem-hint pairs for distillation. Explain why this is not a contradiction, and propose a matched experiment separating bank quality from selection quality.'
+    covers:
+      - 'The reward changes the generator and hence the bank; selection ranks individual pairs from that bank.'
+      - 'Answer gates are not reapplied when populating the bank; high divergence can reflect a misleading hint.'
+      - 'On the same bank, the paper reports 59.6 for full-response low-KL selection, 57.9 for high-KL and 56.7 for random; the cheaper 512-token low-KL rule gives 59.0.'
+      - 'Cross trained versus untrained synthesizers with each selector, fixing retained-pair count and accounting for scoring compute.'
+  - type: critique
+    q: 'The headline mean rises from 55.7 to 62.6 after three rounds. Explain why this is neither pass@16 nor a wholly held-out test score, and design a cleaner assessment of zero-data improvement.'
+    covers:
+      - 'Average@16 averages correctness over sixteen samples per problem; pass@16 asks whether any sample succeeds.'
+      - 'The four-benchmark mean includes AMC23, which selects checkpoints; only AIME24, AIME25 and HMMT25 are held-out test benchmarks.'
+      - 'Zero-data refers to post-training problem/reference supply, not pretraining, the auxiliary encoder, or absence of labeled checkpoint selection.'
+      - 'Use a separate validation set, untouched test tasks and matched total synthesis, scoring and training compute; audit leakage without treating a negative check as proof.'
+  - type: research
+    q: 'Design a small study testing whether consensus-gated hints consolidate correct reasoning or amplify confident errors. You can label only 200 generated problems and run one extra training round.'
+    covers:
+      - 'Stratify the audit by majority-answer correctness, vote-share change and early divergence, rather than labeling only easy accepted pairs.'
+      - 'Compare original gates with a correctness-verified subset at matched training size, difficulty and compute.'
+      - 'Measure held-out average accuracy, large-budget coverage and wrong-majority frequency separately.'
+      - 'The hypothesis is weakened if gains require external answer correction or disappear outside the original competition-math distribution.'
+---
+
+**Intuition.** Writing a puzzle around a substitution can be easier than discovering that substitution while solving it. OPSE uses this asymmetry: a model writes a problem plus a hint, then a frozen copy that sees the hint teaches a student that does not.
+
+**Source and date.** [The primary submission history](https://arxiv.org/abs/2612.00577) says **November 30, 2026, 23:58 UTC / December 1, 05:28 IST**, despite the December arXiv identifier. HF surfaced it on December 2. These notes use [v1](https://arxiv.org/html/2612.00577v1).
+
+**First read:** follow the two different uses of divergence and the evaluation caveat. Skip the appendix's full reward implementation initially.
+
+## One round: create, select, distill
+
+```text
+initial checkpoint -> GRPO-trained problem + hint synthesizer
+                   -> deduplicated problem-hint bank
+                   -> lowest early-divergence pairs
+                   -> student rollouts, hinted frozen-teacher targets
+                   -> selected student checkpoint -> next round
+```
+
+The synthesizer, frozen teacher and initial student start from the same checkpoint. Only the teacher gets the hint during distillation. An auxiliary frozen text encoder supports diversity and deduplication; **zero-data does not mean no pretrained auxiliary model or no labeled evaluation**.
+
+## Reward a useful change, not an arbitrary disagreement
+
+At each token of an unhinted response, compare the frozen model's hinted teacher distribution with its unhinted distribution. The reward/selection divergence is forward KL on the **renormalized union of their top-token supports**. Let $D(x,c)$ be its mean over full sampled responses for problem $x$ and hint $c$.
+
+The simplified synthesizer reward is
+
+$$
+R_{\mathrm{core}}(x,c)=g_{\mathrm{cons}}\,g_{\mathrm{same}}\,D(x,c).
+$$
+
+The first gate requires at least two matching student answers and a higher teacher vote share. The second requires the teacher's most frequent answer to belong to the student's most-frequent-answer set, allowing ties. A “majority” here need not exceed 50%. Vote shares use **completed responses**, not every attempted sample. The full reward additionally checks validity/completion and penalizes low diversity.
+
+**Toy calculation:** four of ten completed student responses and eight of ten completed teacher responses give the same leading answer. Both gates pass; with $D=0.3$, the core reward is 0.3. Changing to an answer outside the student's leading tie set makes it zero. Preserving a wrong consensus can still earn reward.
+
+## Why select low divergence after rewarding high divergence?
+
+The generator reward encourages a bank containing substantive teacher–student differences. It does not certify every generated hint. After synthesis, the authors **do not reapply the answer gates** to bank entries. They select pairs whose hinted teacher agrees with the student's *early reasoning*, reducing exposure to incompatible guidance.
+
+One round uses 30 synthesizer GRPO steps and 200 student OPSD steps. From about 8,000 generated pairs, the method keeps the lowest-divergence 20% (about 1,600), scoring the first **512 tokens**. During OPSD the student generates fresh rollouts; the frozen teacher scores those same prefixes with the hint. The distillation surrogate uses teacher top-$K$ plus residual probability mass and clipping, **not exactly the same support as the selection divergence**. Its clipped value can be negative even though exact KL cannot.
+
+## Results with the correct units
+
+These are **author-reported** competition-math results, not independent reproduction:
+
+| Starting model | Four-benchmark average before | After one round |
+|---|---|---|
+| Qwen3-4B-Instruct-2507 | 55.7 | 59.0 |
+| OLMo-3-7B-Instruct | 48.6 | 50.1 |
+| Ministral-3-8B-Instruct-2512 | 38.7 | 40.9 |
+
+The metric is **average@16**, averaged over three evaluation seeds: correctness averaged across sampled responses, not “at least one correct out of 16.” The overall mean includes **AMC23, used for checkpoint selection**, alongside held-out AIME24, AIME25 and HMMT25. Qwen's three-round mean is 62.6; the mean over only the three held-out benchmarks rises from 45.8 to 53.5.
+
+The selector ablation keeps the same fraction of pairs: low full-response KL gives 59.6, high full-response KL 57.9, random 56.7, and low prefix KL 59.0. That supports the specific conservative selection rule, not a universal rule that smaller teacher–student gaps are always better.
+
+## Limits
+
+Consensus can reinforce errors, and the paper's leakage checks cannot rule out every kind of pretraining contamination. Four mathematics benchmarks do not establish open-domain agent self-improvement. The headline includes validation-selected performance, and competing pipelines incur different synthesis/scoring costs. Compare total compute before calling zero-data training cheaper.
+
+## Connections
+
+- [OPSD](/learning-stack/rl/pedagogy/opsd/) supplies privileged-context self-teaching; [the OPD map](/learning-stack/rl/pedagogy/opd-map/) separates rollout source from divergence direction.
+- [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) trains the synthesizer; it is not the student's final-answer reward in the distillation phase.
+- [Endogenous forgetting](/learning-stack/rl/reasoning/endogenous-forgetting/) asks what an improving on-policy learner loses, rather than only what new problems it can generate.

@@ -1,0 +1,95 @@
+---
+title: 'Mega MoE: balance execution without changing the router'
+description: GPU-side hot-expert replication trades weight movement for straggler reduction; distinguish replayed layer benchmarks from end-to-end training speed.
+sidebar:
+  label: Mega MoE execution balancing
+  order: 85
+paper:
+  kind: blog
+  authors: Xuan-Phi Nguyen (Prime Intellect)
+  year: 2026
+  links:
+    blog: https://www.primeintellect.ai/blog/fused-load-balancing-mega-moe
+  track: pretraining
+  tier: extended
+  era: frontier
+  prereqs: [pretraining/architecture/deepseekmoe, pretraining/architecture/aux-loss-free-balancing]
+  tags: [moe, expert-parallelism, load-balancing, kernels, systems]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'In a toy eight-GPU MoE layer, the busiest GPU takes 16 ms and all remaining work could ideally fit into 10 ms after balancing. Planning costs 0.05 ms and unhidden weight copying costs 1 ms. Compute the layer speedup, then the end-to-end speedup if this layer type accounts for 60% of baseline step time.'
+    covers:
+      - 'Balanced layer time is 10 + 0.05 + 1 = 11.05 ms; speedup is 16/11.05 ≈ 1.448.'
+      - 'Amdahl gives 1/(0.4 + 0.6/1.448) ≈ 1.228 times end-to-end.'
+      - 'The toy assumes serial overhead and a fixed non-MoE fraction; overlapping copies or changed communication can alter it.'
+      - 'Layer-only speedups cannot be substituted directly for measured training-step throughput.'
+  - type: mechanism
+    q: 'How does borrowing a hot expert change GPU workload without changing the model’s token-to-expert choice, and what must backward propagation do to preserve the intended update?'
+    covers:
+      - 'A GPU-side plan assigns some token work for the same selected expert to helper ranks holding copied weights.'
+      - 'Helpers are intra-node, so weight transfers use NVLink; inter-node tokens use the separate GPU-initiated transport.'
+      - 'Helpers compute partial weight gradients; the home rank gathers and sums them in FP32 in a fixed order.'
+      - 'This is execution scheduling, not changing router probabilities or imposing an auxiliary training loss; numerical equivalence still needs configuration-specific testing.'
+  - type: critique
+    q: 'The post advertises up to sixfold speedups and much smaller communication buffers. Which controlled comparisons would you request before promising a similar gain for a real RL training cluster?'
+    covers:
+      - 'Separate synthetic extreme skew from replayed real routing: the H200 real-routing average is 1.20 times, not six times.'
+      - 'Measure end-to-end steps, variable sequence lengths, optimizer/attention work and actual asynchronous RL behavior.'
+      - 'Use matched token counts, precision, transport and chunking; the 64K memory example changes chunking and is not the same comparison as the stated 3–3.4-fold buffer reduction.'
+      - 'Test outputs and all gradients across supported kernels rather than assuming exactness transfers to arbitrary hardware and arithmetic.'
+---
+
+**Intuition.** An MoE layer finishes when its busiest GPU finishes. Instead of forcing the router to choose less popular experts, lend some **execution** of a popular expert to an idle GPU.
+
+**Source and date:** Prime Intellect's [December 1, 2026 engineering post](https://www.primeintellect.ai/blog/fused-load-balancing-mega-moe). This is a **vendor-reported kernel study**, not an independently reproduced end-to-end training result. **First read:** the distinction from routing losses and the real-routing numbers; skip transport details initially.
+
+## Move the work, keep the chosen expert
+
+```text
+router selects expert E -> GPU-side load plan -> E at home or copied E on helper
+                                             -> partial outputs returned
+backward -> FP32 partial weight gradients -> fixed-order sum at E's home
+```
+
+The planner exchanges expert load counts and greedily assigns excess work to least-loaded helpers. It takes tens of microseconds (the schematic says about **50 microseconds**) without a CPU round trip. Static tensor shapes support CUDA graphs and `torch.compile`.
+
+Weight copies overlap native-expert computation. Helpers stay on the same node so copies use NVLink; tokens can arrive across nodes through GPU-initiated InfiniBand transport. The post credits the least-loaded idea to **LLEP**, rather than claiming the balancing principle is new.
+
+The router still chooses the **same expert function**. This differs from a router auxiliary loss or [aux-loss-free balancing](/learning-stack/pretraining/architecture/aux-loss-free-balancing/), which changes training-time routing incentives. The post reports bitwise-identical outputs and input gradients to Mega MoE; weight-gradient partials are accumulated in FP32 in fixed order. Validate exactness for the actual implementation/configuration rather than generalizing it to all floating-point schedules.
+
+## What the measurements actually cover
+
+| Author-reported condition | Result |
+|---|---|
+| Real DeepSeek-V4-Flash routing replay, 8 H200s, BF16, 32,768 tokens/GPU | Mean layer speedup 1.20×; most skewed layers 1.64× |
+| B300/MXFP8 replay, 64K tokens/GPU | Mean 1.22× |
+| Replay at skew measured in a 112-B300 production RL run | MoE layers 1.32× faster; not an end-to-end 112-GPU training speedup |
+| H200/BF16 real-routing layer replay, EP16 / EP32 | 1.41× / 1.48× |
+
+The **up-to-sixfold headline concerns heavy synthetic skew**, not typical average real routing. The H200 replay uses expert loads recorded from twelve microsteps across 43 layers; replaying those loads isolates kernel behavior but not the complete training system.
+
+**Memory caveat:** the post reports **3–3.4× smaller communication buffers** in its matched comparisons. Its separate long-context example runs 64K tokens/GPU in **four chunks using 14.4 GiB**, while the introduction contrasts approximately 170 GiB for unbalanced Mega MoE. Do not divide 170 by 14.4 and present that as the same matched buffer-reduction ratio: chunking and the comparison boundary matter.
+
+## Worked deployment calculation
+
+In an illustrative layer taking 16 ms, suppose ideal balancing reduces compute to 10 ms, with 0.05 ms planning and 1 ms unhidden transfer:
+
+$$
+s_{\rm layer}=\frac{16}{10+0.05+1}\approx1.448.
+$$
+
+If MoE layers occupy 60% of a step, the idealized overall gain is
+
+$$
+s_{\rm step}=\frac{1}{0.4+0.6/s_{\rm layer}}\approx1.228.
+$$
+
+This toy is not a measured Prime Intellect result. Actual gains depend on skew, expert sizes, overlap, interconnects and the fraction of time outside the accelerated kernels.
+
+## Connections
+
+- [DeepSeekMoE](/learning-stack/pretraining/architecture/deepseekmoe/) supplies the expert-selection model.
+- [Aux-loss-free balancing](/learning-stack/pretraining/architecture/aux-loss-free-balancing/) is a complementary routing-level intervention, not an equivalent scheduler.
+- [Amazon Ergo](/learning-stack/pretraining/reports/amazon-ergo/) illustrates why sparse activation does not eliminate resident-weight and communication obligations.

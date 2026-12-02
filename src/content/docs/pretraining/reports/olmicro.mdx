@@ -1,0 +1,111 @@
+---
+title: 'Olmicro: a small-model laboratory for hybrid pretraining and RL'
+description: Five open base-model scales and intermediate checkpoints make recurrence, scaling and reasoning RL experimentally accessible—with compute-matching caveats.
+sidebar:
+  label: Olmicro
+  order: 86
+paper:
+  kind: blog
+  authors: Allen Institute for AI (Ai2) and Hugging Face
+  year: 2026
+  links:
+    blog: https://huggingface.co/blog/allenai/olmicro
+    paper: https://allenai.org/papers/olmicro
+    code: https://github.com/allenai/olmicro
+    site: https://huggingface.co/collections/allenai/olmicro
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/gated-deltanet, pretraining/reports/olmo, rl/reasoning/deepseekmath-grpo]
+  tags: [small-models, hybrid-architecture, open-science, checkpoints, reasoning-rl]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'The Olmicro launch estimates 1.55 GiB of context memory for the 2.7B hybrid at length 65,536, versus 7.50 GiB for its hypothetical all-attention counterpart. Compute the reduction and explain why it is neither total-device-memory savings nor constant-memory attention.'
+    covers:
+      - 'The reduction is (7.50−1.55)/7.50 ≈ 79.33%, or about 4.84 times smaller context state.'
+      - 'It compares context state estimates, not weights, activations, optimizer state or total device memory.'
+      - 'The recurrent layers have fixed-size state, but the 20% full-attention layers retain a length-growing KV cache.'
+      - 'Training activations and serving context state have different memory accounting.'
+  - type: mechanism
+    q: 'Trace information flow through Olmicro’s 4-to-1 recurrent/attention layout. Why can a model without explicit positional embeddings still depend on token order, and what exact-attention capability remains?'
+    covers:
+      - 'Four Gated DeltaNet blocks alternate with one full-attention block, giving 80% recurrence and 20% attention.'
+      - 'A recurrent state updates sequentially, so reversing token order changes the state even without an explicit position embedding.'
+      - 'The full-attention blocks can access cached token states directly, mitigating fixed-state compression limits.'
+      - 'The release motivates a trade-off, not a proof that recurrence preserves all long-range information.'
+  - type: ablation
+    q: 'How would you test whether intermediate Olmicro checkpoints predict final RL learning better than base benchmark accuracy does, without confusing model size, token budget and hyperparameter search?'
+    covers:
+      - 'Choose checkpoints before inspecting downstream RL outcomes and use held-out tasks for final evaluation.'
+      - 'Record size, pretraining tokens and compute; use fixed-compute slices rather than attributing all cross-scale trends to parameter count.'
+      - 'Match RL rollout tokens and tuning budget, and report variation over seeds.'
+      - 'Compare predictive models using base accuracy alone versus checkpoint/loss features, evaluated out of sample.'
+  - type: critique
+    q: 'The launch reports a large MATH-500 gain after 400 RL steps. Which evaluation and selection details prevent interpreting it as an unbiased single-run estimate or as evidence that SFT never helps?'
+    covers:
+      - 'The highlighted result selects the best final run among tested settings.'
+      - 'Four responses per prompt are averaged under the stated evaluation protocol; this is not pass@4.'
+      - 'The RL-from-base condition has no preceding SFT; a separate SFT condition is not the same training trajectory.'
+      - 'Equal update counts do not guarantee equal rollout tokens, verifier cost or hyperparameter-search compute.'
+  - type: research
+    q: 'Design a small-scale comparison of RL-induced forgetting in recurrent versus all-attention models using released pretraining checkpoints. What measurements would distinguish lost access from never-acquired competence?'
+    covers:
+      - 'Use matched-size and matched-compute baselines, and track the same prompts across checkpoints and RL updates.'
+      - 'Estimate per-prompt success with repeated fresh samples, keeping evaluation budgets fixed.'
+      - 'Separate attained gains from unrecovered loss and retain uncertainty around empirical maxima.'
+      - 'Ablate trajectory replay while accounting for its extra tokens; architecture and training data must not change together.'
+---
+
+**Intuition.** Frontier-model recipes are difficult to study when one run consumes a large cluster. Olmicro supplies a **family of small base models and many intermediate checkpoints**, so hypotheses about pretraining, architecture and RL can be tested rather than inferred from one final model.
+
+**Source and date:** Ai2/Hugging Face's [November 30, 2026 release](https://huggingface.co/blog/allenai/olmicro), [technical report](https://allenai.org/papers/olmicro), [code](https://github.com/allenai/olmicro) and [model collection](https://huggingface.co/collections/allenai/olmicro). Numbers below are **author-reported launch results**, not independent reproductions.
+
+**First read:** what is released, context-state accounting and the RL evaluation caveats. Skip the complete training grid initially.
+
+## A model family, not a chat-model leaderboard entry
+
+The release contains five base-model sizes: **275M, 450M, 810M, 1.4B and 2.7B**, with **1,707 intermediate checkpoints**. They are research starting points, not universally instruction-following assistants.
+
+The architecture uses **80% Gated DeltaNet and 20% full attention**, arranged four recurrent blocks to one attention block. There are no explicit positional embeddings: the recurrence itself is order-dependent. This does not mean every attention operation independently knows absolute position.
+
+```text
+tokens -> recurrent block x4 -> full-attention block -> repeat
+         compressed state     direct cached-token access
+```
+
+Training budgets differ by size: pretraining ranges from **423B to 5.07T tokens**, followed by **100B midtraining and 100B long-context tokens**, reaching **64K context**. Cross-size outcomes therefore do not isolate parameter count.
+
+## Context-state savings are real but narrowly defined
+
+At 65,536 tokens, the launch estimates context state for the 2.7B hybrid at **1.55 GiB**, compared with **7.50 GiB** for a hypothetical all-attention counterpart.
+
+$$
+\text{estimated reduction}=\frac{7.50-1.55}{7.50}\approx79.33\%.
+$$
+
+That is not a 79% reduction in total GPU memory. Weights and runtime buffers remain, and the attention layers' KV caches still grow with sequence length. Fixed recurrent state also compresses history; it does not guarantee exact recall of every token.
+
+## Scaling and RL: useful measurements, not matched-compute proofs
+
+The launch's five-cluster **OlmoBaseEval** mean is **56.5** for Olmicro-2.7B versus **56.7** for SmolLM3, using **5.27T versus 11.2T total training tokens**. Data, architecture and training recipes differ; fewer tokens do not alone establish a corresponding FLOP or quality advantage.
+
+A log-linear fit on the four smaller Olmicro models predicts the largest model's aggregate within **0.3 points**. Because training tokens grow with model size, this describes the **released scaling recipe**, not a parameter-only scaling law.
+
+For reasoning RL, the highlighted 2.7B result goes from **37.4 to 77.3 on MATH-500 after 400 RL steps**, without an intervening SFT stage. The release evaluates four sampled responses per prompt with a 32K generation cap and reports average response accuracy, **not pass@4**; it highlights the best final run among tested configurations.
+
+The same RL condition raises AIME 2026 pass@1 from **1.5 to 14.5**. A separately reported **35.0 SFT result** must not be presented as the outcome of that same RL pipeline. SFT and RL conditions answer different questions.
+
+## What becomes experimentally accessible?
+
+The checkpoint suite supports studying when capabilities appear, whether base loss predicts RL learning, and whether recurrence changes forgetting. But “small” is relative: the 275M pretraining run still uses **8B300 hardware for roughly a day** in the launch's estimate. The reported sub-seven-hour RL runs for models up to 1.4B use a full node, not a laptop.
+
+A useful experiment selects checkpoints before looking at RL outcomes, matches rollout-token and tuning budgets, and tests out of sample. Repeated evaluation is essential: a noisy maximum over many runs can exaggerate apparent scaling regularity or forgetting.
+
+## Connections
+
+- [OLMo](/learning-stack/pretraining/reports/olmo/) supplies the open-training lineage; the launch explicitly adopts Pythia's checkpoint-suite research philosophy.
+- [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/) explains the recurrent component.
+- [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) supplies the RL background.
+- [Endogenous forgetting](/learning-stack/rl/reasoning/endogenous-forgetting/) suggests a concrete architecture-by-replay experiment, while warning that observed peak success is a noisy target.
