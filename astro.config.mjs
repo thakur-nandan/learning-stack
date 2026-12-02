@@ -19,6 +19,10 @@ export default defineConfig({
 	site: 'https://thakur-nandan.github.io',
 	base: BASE,
 	trailingSlash: 'always',
+	redirects: {
+		'/weekly/': `${BASE}/daily/`,
+		'/weekly/archive/': `${BASE}/daily/archive/`,
+	},
 	markdown: {
 		processor: unified({
 			remarkPlugins: [[remarkBaseLinks, { base: BASE }], remarkMath],
@@ -47,11 +51,11 @@ export default defineConfig({
 					items: [{ label: 'Welcome', link: '/' }, { autogenerate: { directory: 'start' } }],
 				},
 				{
-					label: 'This week',
+					label: 'Daily additions',
 					collapsed: false,
 					items: [
-						{ label: 'Past 7 days (all sections)', link: '/weekly/' },
-						{ label: 'Weekly archive', link: '/weekly/archive/' },
+						{ label: 'Latest daily log', link: '/daily/' },
+						{ label: 'Daily archive', link: '/daily/archive/' },
 					],
 				},
 				{
