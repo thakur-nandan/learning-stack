@@ -1,0 +1,119 @@
+---
+title: 'OpenEmbed: an inspectable multimodal embedding recipe'
+description: Contrastive adaptation, decoupled distillation and dataset provenance, with explicit development-set and overlap caveats.
+sidebar:
+  label: OpenEmbed
+  order: 90
+paper:
+  kind: paper
+  authors: Yanqing Liu, Letian Zhang, Huaxiu Yao, Zeyu Zheng, Yuyin Zhou, Cihang Xie
+  year: 2026
+  arxiv: '2612.02432'
+  links:
+    paper: https://arxiv.org/abs/2612.02432
+    code: https://github.com/UCSC-VLAA/OpenEmbed
+    site: https://ucsc-vlaa.github.io/OpenEmbed/
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/qwen3, ir/embeddings/matryoshka]
+  tags: [multimodal, embeddings, distillation, open-data, evaluation]
+  minutes: 35
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A teacher assigns probabilities [0.98, 0.015, 0.005] to one positive and two negatives. Compute its normalized negative distribution and the factor multiplying negative-only KL in the standard KL decomposition. What does decoupling change?'
+    covers:
+      - 'Negative mass is 0.02 and the conditional negative distribution is [0.75, 0.25].'
+      - 'Standard forward KL decomposes into binary positive/rest KL plus 0.02 times conditional-negative KL.'
+      - 'The paper removes that confidence-dependent suppression and symmetrizes the decoupled divergence.'
+  - type: mechanism
+    q: 'Why can two embedding teachers train one OpenEmbed student without aligning their coordinate systems? Trace cached embeddings, candidate scores and the distributions actually distilled.'
+    covers:
+      - 'Each distilled dataset uses one teacher; teacher cosine scores over eligible in-batch targets define a distribution.'
+      - 'The student matches positive/rest mass and relative negative probabilities, not teacher vector coordinates.'
+      - 'Explicit negatives without cached embeddings enter the contrastive loss but not the distillation candidate set.'
+  - type: ablation
+    q: 'Design a matched-budget experiment to separate broader data coverage from vision adaptation and distillation in OpenEmbed. Which evaluation split cannot serve as a clean untouched test of recipe development?'
+    covers:
+      - 'Hold presented pairs, batch construction and backbone fixed while varying one recipe component.'
+      - 'Compare freezing, low-scale vision LoRA and full vision tuning, then standard versus decoupled KL.'
+      - 'MMEB-V2 was used for development; retain a separate benchmark such as the paper’s held-out ViDoRe V3.'
+  - type: critique
+    q: 'Why do OpenEmbed’s OOD labels and commercial API comparisons require more qualification than the headline aggregate suggests?'
+    covers:
+      - 'Thirteen nominally OOD image tasks have same-source training splits in this recipe.'
+      - 'Filtering curated tasks can retain a shared image under another question, so exact-item removal is not image-disjoint evaluation.'
+      - 'Commercial comparisons mix public reported or precomputed outputs and measured results, with language/protocol differences.'
+  - type: design
+    q: 'You need a reproducible page-image retriever on a limited training budget. Which OpenEmbed artifacts would you audit before copying its data mixture, and how would you select embedding width?'
+    covers:
+      - 'Inspect per-record provenance, licenses, overlap exclusions, sampling weights and teacher caches.'
+      - 'Distinguish 109 curated datasets from the additional 13-dataset web pool used only by 9B stage 1.'
+      - 'Evaluate renormalized Matryoshka prefixes on held-out deployment queries with storage and ANN overhead included.'
+---
+
+**Intuition.** An open checkpoint lets you run an embedder; open training records and teacher caches let you ask *why* it works. OpenEmbed's main learning value is the inspectable recipe, not just another leaderboard position.
+
+**Primary date:** [arXiv v1](https://arxiv.org/abs/2612.02432), December 1, 2026, 18:58 UTC (**December 2 IST**). Curated December 3. Details below follow [Sections 2–4 and the appendices](https://arxiv.org/html/2612.02432v1).
+
+**First read:** data accounting, decoupled distillation and evaluation caveats. Skip the full dataset inventory initially.
+
+## One encoder, heterogeneous retrieval pairs
+
+The **0.8B–9B Qwen3.5-based family** encodes text, images and composed inputs. The normalized final hidden state at a dedicated embedding token is the vector. Matryoshka prefixes are **renormalized after truncation**.
+
+```text
+public annotations -> query / positive / optional negatives + provenance
+                                  |
+                      contrastive adaptation
+                                  |
+             cached teacher scores -> decoupled distillation
+                                  |
+                    one normalized student vector
+```
+
+The full source distinguishes counts compressed together in the abstract:
+
+| Resource | What it means |
+|---|---|
+| 109 curated datasets, 51M records | Main curated pool, not the number of examples every model sees |
+| 13 additional web datasets, 1.47B records | Separate pool; only 9B stage 1 samples it |
+| 2B stage 1: 26.1M presented pairs | Sampling weights and repetition caps determine exposure |
+| 2B stage 2: 9.7M presented pairs | Additional presentations from the curated mixture |
+
+Stage 1 combines contrastive learning, Matryoshka widths and lightweight vision-tower LoRA. Stage 2 widens language adapters and adds distillation on **75 of 109 curated datasets**; the other **34 remain contrastive-only**. Each distilled dataset uses one teacher. Teacher embeddings are cached for queries and positives; explicit negatives without caches remain contrastive-only.
+
+## Why decouple positive certainty from negative ordering?
+
+A confident teacher can correctly identify the positive while still conveying valuable distinctions among negatives. Standard forward KL has the decomposition
+
+$$
+\operatorname{KL}(p_t\|p_s)
+=\operatorname{KL}(b_t\|b_s)
++(1-p_t^+)\operatorname{KL}(\hat p_t\|\hat p_s),
+$$
+
+where $b$ is the binary positive/rest distribution and $\hat p$ renormalizes the negatives. **Toy example:** teacher probabilities `[0.98, 0.015, 0.005]` give conditional negatives `[0.75, 0.25]`, but scale their KL term by just **0.02**.
+
+OpenEmbed instead adds the binary KL and conditional-negative KL **without that factor**, then symmetrizes teacher-to-student and student-to-teacher terms. Stage 2 combines this with contrastive loss. Two teachers can supervise different datasets because matching their **score distributions** does not require matching their embedding coordinates.
+
+## Results with the right units
+
+The **author-reported** 9B result is **81.1 on 36 MMEB-V2 image tasks** (hit@1) and **82.4 on 24 visual-document tasks** (nDCG@5). The 2B model scores **79.1 and 80.5**, respectively. These image and document numbers are not the same metric.
+
+The recipe was **developed on MMEB-V2**, which lacks a validation split. ViDoRe V3 and MIEB were held out for out-of-benchmark assessment. Thirteen tasks called OOD by the original image benchmark have same-source training data here; they are not strictly zero-shot evaluations for OpenEmbed.
+
+Overlap filtering also varies by source: curated task records can retain an image or text shared with a test item under a different question/task, whereas selected broader pools use stricter exclusions. Read Appendix K before interpreting generalization.
+
+Commercial API comparisons mix author measurements, reported scores and public precomputed outputs; query languages and availability differ. They do not establish a uniform rerun against every current endpoint.
+
+## Limitations and a concrete next experiment
+
+Released provenance does not collapse upstream licenses into one universal license. Teacher quality and development-benchmark choices still shape the student. A strong follow-up freezes the recipe and evaluates **image-disjoint, source-disjoint and new-query** splits separately at matched inference budgets.
+
+## Connections
+
+- [Qwen3 Embedding](/learning-stack/ir/embeddings/qwen3/) explains the contrastive recipe lineage.
+- [Matryoshka](/learning-stack/ir/embeddings/matryoshka/) explains compact prefix representations.
+- [Granite Vision R2](/learning-stack/ir/late-sparse/granite-vision-r2/) provides a single/multi-vector document-search contrast.

@@ -1,0 +1,86 @@
+---
+title: 'Keyrings and TextOrca: watermark detection without prompt access'
+description: Sampling-time keyed randomness and response-only hypothesis tests, with marginal-guarantee and false-positive caveats.
+sidebar:
+  label: Keyrings / TextOrca
+  order: 90
+paper:
+  kind: blog
+  authors: Mistral AI team
+  year: 2026
+  links:
+    blog: https://mistral.ai/news/keyrings-textorca-watermark/
+  track: llm
+  tier: extended
+  era: frontier
+  prereqs: [llm/efficiency/speculative-decoding]
+  tags: [watermarking, sampling, provenance, hypothesis-testing]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 2 }
+questions:
+  - type: mechanism
+    q: 'How can a watermark preserve the marginal sampling distribution while making text statistically recognizable to a secret-key holder? Explain why repeated fixed-key contexts need special treatment.'
+    covers:
+      - 'Gumbel-max samples logits plus keyed pseudorandom noise; the ideal guarantee averages over appropriate fresh randomness.'
+      - 'Keyrings distribute repeated generations across hidden key sets, while context dedup avoids reusing the same keyed context.'
+      - 'A fixed key and repeated prompt can reduce diversity; marginal preservation is not every fixed-key conditional distribution being unchanged.'
+  - type: derive
+    q: 'A response is tested against sixteen candidate keyrings and the smallest valid null p-value is 0.00002. Compute the Bonferroni-adjusted bound. Why is it not the probability that the response was human-written?'
+    covers:
+      - 'The adjusted bound is min(1, 16 × 0.00002) = 0.00032.'
+      - 'Bonferroni controls family-wise false positives under valid individual null tests, even without independent tests.'
+      - 'A p-value is a null-tail probability, not a posterior; it does not detect arbitrary text from other models or keys.'
+  - type: critique
+    q: 'Which claims remain unproven by a formal idealized sampler proof and a high detection rate on 256-token samples? Design a deployment audit that targets those gaps.'
+    covers:
+      - 'Formal proofs rely on explicit randomness and context assumptions, not proof that a production PRF is ideal.'
+      - 'Audit text editing, short responses, domain shift, key compromise and repeated-prompt diversity.'
+      - 'Measure false positives on key-independent text and state that detection establishes a specific watermark, not universal AI authorship.'
+---
+
+**Intuition.** A watermark can choose among plausible next tokens using secret randomness. To someone without the key, the text should look normally sampled; to a key holder, many tiny correlations accumulate into evidence.
+
+**Primary date:** Mistral's [technical explanation](https://mistral.ai/news/keyrings-textorca-watermark/), **December 2, 2026**. Curated December 3.
+
+**First read:** marginal preservation and the null hypothesis. Skip the Gaussian-copula construction and formal proofs initially.
+
+## Put the mark in sampling, not an extra text field
+
+Gumbel-max sampling adds independent standard Gumbel noise to token log-probabilities and takes the maximum. With the ideal randomness assumptions, this samples the original categorical distribution.
+
+Keyed pseudorandom values make those choices reproducible for a detector. **Keyrings** combine a hidden request-level choice among keyrings with context-routed keys. The first three tokens bootstrap context without watermarking; context dedup avoids repeatedly using the same keyed context.
+
+```text
+model probabilities + secret keyed randomness -> sampled response
+                                                   |
+                               response + candidate keys -> TextOrca test
+```
+
+The “distortion-free” claim is **marginal over the specified randomness**, not a guarantee that every fixed secret key leaves every repeated prompt's conditional distribution unchanged. Reuse can reduce diversity. Optional Gaussian-copula mixing preserves relevant noise marginals while trading detectability against repeated-generation diversity.
+
+## Detect a specific watermark, not all AI text
+
+TextOrca needs the response, not the original prompt or generator logits. Under its key-independent-text null, the **ideal continuous** token statistic $-\log(1-U)$ has an exponential distribution with mean one when $U$ is uniform. The implemented **24-bit** score uses that continuous distribution as a conservative reference, not an exact discrete-score law.
+
+Sampler and detector deduplication differ: the sampler deduplicates **context windows**; the detector retains the first occurrence of each **(context window, observed token) pair**. The same window followed by a different token is a distinct PRF query. Probability-proxy bins and fixed weighting are also part of the test construction; arbitrary token dependence cannot be ignored.
+
+Searching multiple candidate keyrings requires multiple-testing correction. **Toy example:** with sixteen tests and minimum p-value 0.00002, Bonferroni gives
+
+$$
+p_{\mathrm{adjusted}}=\min(1,16\times0.00002)=0.00032.
+$$
+
+That is a false-positive-control statement under the null assumptions, **not a posterior probability of human authorship**. An unmarked model or unknown key need not be detected.
+
+## Reported result and limits
+
+Mistral reports roughly **91–95% detection on 256-token ML4 samples at 0.1% false-positive rate**, under its matched diversity-cost comparisons. It is not a universal paraphrase-robustness result or a guarantee for short snippets.
+
+The article includes **Lean 4 proofs under formal assumptions**. They do not prove a production PRF is ideal, that every semantic property is preserved for every key, or that editing cannot defeat detection.
+
+An operational audit should measure short-text power, repeated-prompt diversity, edits/translations, domain shift, key compromise and empirical false positives. Attribution must remain scoped to **evidence for the tested watermark**.
+
+## Connections
+
+- [Speculative decoding](/learning-stack/llm/efficiency/speculative-decoding/) is a useful comparison: both require precise statements about preserved sampling distributions.
+- [LLM judges](/learning-stack/evals/methods/llm-as-judge/) illustrates another setting where a score's statistical meaning must not be overstated.

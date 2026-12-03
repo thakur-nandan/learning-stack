@@ -1,0 +1,109 @@
+---
+title: 'T-Decision-1: classification as a specialized model interface'
+description: Constrained label probabilities, calibrated decision thresholds and multilingual evaluation without open-ended answer generation.
+sidebar:
+  label: T-Decision-1
+  order: 90
+paper:
+  kind: blog
+  authors: Anatoly Potapov and Ramil Latypov
+  year: 2026
+  links:
+    blog: https://huggingface.co/blog/t-tech/t-decision-1
+    site: https://huggingface.co/t-tech/T-Decision-1-27B
+  track: decisions
+  tier: core
+  era: frontier
+  prereqs: [decisions/foundations/lm-as-classifier, decisions/foundations/calibration]
+  tags: [decision-models, calibration, classification, open-weights]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For two allowed labels with logits ln(2) and 0, compute normalized probabilities. For an ordinal Score task with probabilities [0.1, 0.3, 0.6] on values [0, 1, 2], compute the expectation. Why are those outputs not interchangeable?'
+    covers:
+      - 'The two-label probabilities are 2/3 and 1/3.'
+      - 'The ordinal expectation is 0 × 0.1 + 1 × 0.3 + 2 × 0.6 = 1.5.'
+      - 'Class probability refers to a specified event; an expected ordinal value depends on the chosen numeric scale.'
+  - type: mechanism
+    q: 'How does the T-Decision adapter turn one question into Choice, Noul or Score without generating an explanation? Explain why multiple questions sharing a supplied state are not one shared-prefill model call.'
+    covers:
+      - 'Each question is rendered as its own prompt and labels are scored at the first answer position.'
+      - 'Choice uses an argmax, Noul the yes-label probability and Score an expected value.'
+      - 'The published interface does not natively fuse multiple questions into one prefilling operation.'
+  - type: ablation
+    q: 'How would you test whether decision fine-tuning improves calibration rather than merely the chosen index score?'
+    covers:
+      - 'Compare base and tuned checkpoints on identical held-out inputs, prompts and class mappings.'
+      - 'Report proper scoring rules, reliability curves, ECE and decision costs with uncertainty.'
+      - 'Separate language/task mixtures; the published RU/EN ECE difference alone does not identify a causal language effect.'
+  - type: critique
+    q: 'Why should a production acceptance threshold use audited selected-label probabilities rather than assuming the adapter’s confidence field is calibrated?'
+    covers:
+      - 'The source distinguishes adapter confidence from the selected-label probability used in calibration analysis.'
+      - 'Normalization among allowed labels does not ensure calibration under shift or missing classes.'
+      - 'Fit thresholds on deployment data and audit abstention, class imbalance and out-of-distribution inputs.'
+  - type: design
+    q: 'Design a self-hosted classifier comparison between 9B and 27B for routing enterprise requests. How would you prevent a throughput headline from deciding the model choice?'
+    covers:
+      - 'Use target label costs, held-out accuracy/calibration and abstention requirements first.'
+      - 'Measure p50/p95 latency, concurrency, input-length distribution and memory under the same backend.'
+      - 'Published H100 throughput uses tuned concurrency and is not single-request latency or a cross-backend model-only comparison.'
+---
+
+**Intuition.** Many applications need “which route?” or “is this relevant?”, not a paragraph. A specialized decision model spends its interface on constrained outputs and probabilities rather than explanation generation.
+
+**Primary date:** T-Tech's [official announcement](https://huggingface.co/blog/t-tech/t-decision-1), **December 1, 2026**. Curated December 3. [27B model card](https://huggingface.co/t-tech/T-Decision-1-27B).
+
+**First read:** probability readout and calibration distinctions. Skip backend-specific throughput details until deploying.
+
+## An answer-position interface
+
+The Apache-2.0 family has **0.8B, 2B, 4B, 9B and 27B** variants. The announcement identifies Qwen3.5 bases for smaller models and Qwen3.8 for 27B. Decision fine-tuning is **text-only**, but the retained vision encoder supports **image requests**. The vendor reports **74.48 for 27B across eleven Jev Visual Decision Index datasets**. That is measured visual transfer after text-only decision tuning, not evidence of multimodal decision fine-tuning or an independent replication.
+
+Each question becomes **its own prompt** with a shared state supplied as context. Allowed label logits at the **first answer position** are normalized:
+
+$$
+p_i=\frac{\exp(z_i)}{\sum_j\exp(z_j)}.
+$$
+
+| Interface | Readout | Interpretation |
+|---|---|---|
+| Choice | Highest-probability label | One of the supplied options |
+| Noul | Yes-label probability | Binary judgment |
+| Score | Probability-weighted ordinal value | Expectation on the chosen score scale |
+
+**Toy calculation:** logits `ln(2), 0` yield probabilities `2/3, 1/3`. Probabilities `[0.1, 0.3, 0.6]` on score values `[0, 1, 2]` give expectation **1.5**, not a 50% event probability.
+
+Choice and Score support **2–256 options**. The vLLM route fetches labels 129–256 in a second batch at the **same answer position**, not by decoding a second answer token. Multiple questions are not a native single-prefill fused call.
+
+## Evaluate the advertised endpoint
+
+The **vendor-reported** index combines **52 Russian and 54 English datasets** across eight equally weighted task groups, using task-specific metrics and class handling. It is not an interchangeable score with another provider's decision index.
+
+| 27B checkpoint | Russian index | English index |
+|---|---|---|
+| Base | 64.30 | 69.64 |
+| Decision-tuned | 74.30 | 80.06 |
+
+Near-ties at the top of an index do not establish universal superiority. For the 27B model, selected-label **ECE10** is **6.20 percentage points in Russian and 1.60 in English**, averaging **3.90**.
+
+Calibration uses a separate cohort of **21 Russian and 16 English datasets**. Within each language, **each dataset receives equal total weight**, selected-answer probabilities are pooled into **ten equal-width bins**, and weighted bin gaps produce the language-level ECE. The two language ECEs are then averaged. This is **not an average of per-dataset ECEs**; different task mixtures also prevent interpreting the gap as a pure language effect.
+
+## Confidence is not automatically probability
+
+The source explicitly distinguishes adapter **confidence** from the **selected-label probability** used in calibration analysis. Choose thresholds using the latter only after local calibration checks. A softmax distribution over supplied labels can still be overconfident when the correct class is missing.
+
+For a routing system, report expected decision cost, reliability curves and abstention coverage on held-out deployment data. Recalibrate when classes or input distribution change.
+
+## Deployment caveats
+
+The announcement's H100 throughput figures use BF16/SGLang, tuned concurrency and 10K requests with inputs up to 16,384 tokens: **18.92 requests/s for 9B versus 5.94 for 27B**. These are not fixed single-request latencies.
+
+The llama.cpp path has special full-attention requirements: the complete question must fit in one microbatch, with prompt reuse/context shifts disabled as documented. A generic decoder-serving configuration can therefore change intended behavior.
+
+## Connections
+
+- [Decision landscape](/learning-stack/decisions/models/landscape/) compares interfaces and evaluation protocols.
+- [Calibration](/learning-stack/decisions/foundations/calibration/) explains threshold validity under distribution shift.
+- [LMs as classifiers](/learning-stack/decisions/foundations/lm-as-classifier/) compares label readouts.

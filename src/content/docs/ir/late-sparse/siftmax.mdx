@@ -1,0 +1,125 @@
+---
+title: 'SiftMax: spend MaxSim computation where it changes the ranking'
+description: Progressive quantization bounds accelerate candidate reranking without implying exact corpus-wide retrieval.
+sidebar:
+  label: SiftMax
+  order: 90
+paper:
+  kind: paper
+  authors: Ximu Zeng, Yutong Gou, Boyuan Wu et al.
+  year: 2026
+  arxiv: '2612.00706'
+  links:
+    paper: https://arxiv.org/abs/2612.00706
+    code: https://github.com/SimoneZeng/siftmax_repo
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colbertv2, ir/late-sparse/plaid]
+  tags: [maxsim, quantization, reranking, efficiency]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For two query tokens, candidate A has MaxSim contribution intervals [0.4, 0.6] and [0.2, 0.3]. Candidate B has [0.7, 0.8] and [0.5, 0.6]. Compute document intervals and decide whether A can be pruned for top-1, conditional on all bounds holding.'
+    covers:
+      - 'Summing contribution bounds gives A = [0.6, 0.9] and B = [1.2, 1.4].'
+      - 'A’s upper bound 0.9 is below B’s lower bound 1.2, so A cannot win.'
+      - 'The guarantee is conditional on valid bounds; probabilistic vector-pair bounds are not automatically a deterministic corpus-wide certificate.'
+  - type: mechanism
+    q: 'How does SiftMax translate vector-pair uncertainty into avoided computation at token and document levels? Explain the role of 1-bit codes and selective refinement.'
+    covers:
+      - 'Maxima over pairwise bounds bound each query token’s best match; sums bound document MaxSim.'
+      - 'Cheap base codes filter candidates; additional bits refine only competitive pairs and documents.'
+      - 'Final scores remain quantized estimates and original document vectors are not retained.'
+  - type: ablation
+    q: 'How would you isolate SiftMax reranking efficiency from its first-stage dense retriever and from centroid optimization?'
+    covers:
+      - 'Use identical dense candidate pools, query representations, hardware and output depth.'
+      - 'Toggle centroid optimization, propagation and skipping separately at matched ranking recall.'
+      - 'Report candidate-set recall separately from reranking fidelity and corpus-level relevance.'
+  - type: critique
+    q: 'Why does 0.90 MaxSim-ranking recall not mean 90% relevance recall or exact search? Explain what a missed first-stage document and an invalid quantization bound each do.'
+    covers:
+      - 'Ranking recall measures agreement with the exact MaxSim reference under the experiment’s protocol.'
+      - 'A first-stage omission cannot be recovered by any reranker.'
+      - 'Probabilistic bounds can fail; relaxed propagation with alpha below 1 can also prune incorrectly even when input bounds hold.'
+  - type: design
+    q: 'A document service has a fixed p95 latency budget and expensive multi-vector scoring. Design a deployment comparison of SiftMax and exhaustive candidate MaxSim that would reveal harmful approximation.'
+    covers:
+      - 'Fix candidates and compare ranking fidelity, nDCG and downstream answer quality.'
+      - 'Sweep bits and pruning controls; stratify long documents and correlated query tokens.'
+      - 'Include dense retrieval, code access, index memory and concurrency in end-to-end costs.'
+---
+
+**Intuition.** Do not calculate every token interaction at full precision when a cheap upper bound already says the document cannot win. SiftMax makes that idea work for MaxSim's nested **maximum then sum**.
+
+**Primary date:** [arXiv v1](https://arxiv.org/abs/2612.00706), December 1, 2026. Curated December 3. [Full source](https://arxiv.org/html/2612.00706v1).
+
+**First read:** bound composition and the distinction between candidate reranking and corpus retrieval. Skip RaBitQ's estimator derivation initially.
+
+## Compose the bounds in the same order as the score
+
+For query-token vectors $q_i$ and document-token vectors $v_j$,
+
+$$
+S(Q,D)=\sum_i\max_j\langle q_i,v_j\rangle.
+$$
+
+If each pairwise inner product lies between $\ell_{ij}$ and $u_{ij}$, then the document score lies between
+
+$$
+\sum_i\max_j\ell_{ij}
+\quad\text{and}\quad
+\sum_i\max_j u_{ij}.
+$$
+
+These are valid **conditional on the underlying pairwise bounds holding**. RaBitQ bounds are probabilistic; composition is not a blanket deterministic exact-search theorem.
+
+**Toy example:** two query-token intervals sum to `[0.6, 0.9]` for A and `[1.2, 1.4]` for B. For top-1, A can be pruned because its best possible score is below B's worst possible score.
+
+## A progressive reranking pipeline
+
+```text
+dense retriever -> fixed candidate set
+                         |
+                 scan 1-bit base codes
+                         |
+                prune by document bounds
+                         |
+             selectively access additional bits
+                         |
+               rank quantized score estimates
+```
+
+Document vectors are clustered and residual-quantized. Centroid optimization targets the expected squared inner-product error bound, accounting for the query-side factor rather than only document reconstruction error.
+
+Query bound propagation uses similarities between query vectors to bound interactions not yet evaluated. The **unrelaxed rule, with $\alpha=1$, is safe when its input bounds hold**. Section 4.3 also introduces **relaxed propagation with $0\leq\alpha<1$**, which can underestimate the true maximum even with valid inputs. The experiments sweep $\alpha$ from 0.1 to 1.0: this intentional speed–fidelity trade-off is separate from probabilistic quantization error.
+
+Pair skipping avoids interactions that cannot attain a token's maximum; document termination avoids work on candidates below the current threshold. Under relaxed propagation, that termination is heuristic rather than conditionally certified.
+
+The final ranking uses higher-precision **quantized estimates**, without storing original document vectors. “Uses bounds” must not be rewritten as “returns the exact MaxSim ranking.”
+
+## What the speedup measures
+
+The **author-reported** Science result gives **9.1× and 10.1× QPS versus PLAID and LEMUR** at **0.90 MaxSim-ranking recall** for a dense-retrieval-plus-SiftMax pipeline.
+
+Three different quantities must remain separate:
+
+| Quantity | Question |
+|---|---|
+| Candidate recall | Did the first stage include the document? |
+| MaxSim-ranking recall | How closely does approximate ranking recover the MaxSim reference? |
+| Relevance effectiveness | Are the returned documents useful according to qrels or downstream outcomes? |
+
+The headline is not 90% relevance recall, a universal tenfold speedup or an exact corpus-wide guarantee. Shared-dense-retriever experiments help isolate reranking costs, whereas comparisons with complete retrieval systems reflect the whole pipeline.
+
+## Limitations and replication
+
+Loose bounds can erase pruning gains. Failed probabilistic bounds, deliberate bound relaxation and quantized final estimates are distinct sources of ranking error; no refinement recovers a document absent from the candidate pool. Report p95 latency, index footprint and relevance alongside QPS and ranking fidelity. Keep hardware, candidate depth and first-stage recall matched when attributing gains to the reranker.
+
+## Connections
+
+- [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/) supplies the representations.
+- [PLAID](/learning-stack/ir/late-sparse/plaid/) accelerates corpus-wide candidate discovery and scoring.
+- [Granite Vision R2](/learning-stack/ir/late-sparse/granite-vision-r2/) illustrates the same first-stage/late-interaction split for page images.

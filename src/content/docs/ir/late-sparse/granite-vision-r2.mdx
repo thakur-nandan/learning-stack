@@ -1,0 +1,114 @@
+---
+title: 'Granite Vision R2: one encoding, two retrieval resolutions'
+description: Single-vector candidates and compact page-token MaxSim, with hardware-specific encoding and storage accounting.
+sidebar:
+  label: Granite Vision R2
+  order: 91
+paper:
+  kind: paper
+  authors: Parul Awasthy, Yahan Yang, Aashka Trivedi et al.
+  year: 2026
+  arxiv: '2611.35217'
+  links:
+    paper: https://arxiv.org/abs/2611.35217
+    blog: https://huggingface.co/blog/ibm-granite/granite-embedding-748m-vision-r2
+    site: https://huggingface.co/ibm-granite/granite-embedding-748m-vision-r2
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colpali, ir/late-sparse/colbert]
+  tags: [visual-retrieval, maxsim, embeddings, efficiency]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Using 600 page vectors of 128 float16 values, compute raw bytes and KiB per page. Compare one 768-dimensional float16 vector, and estimate encoding hours for one million pages at 35.3 pages/s.'
+    covers:
+      - 'Multi-vector payload = 600 × 128 × 2 = 153,600 bytes = 150 KiB; the official blog’s about-147-KiB average reflects a variable token count.'
+      - 'Single-vector payload = 768 × 2 = 1,536 bytes = 1.5 KiB.'
+      - 'One million / 35.3 / 3,600 ≈ 7.87 hours on the measured H200 setup, excluding rendering and indexing.'
+  - type: mechanism
+    q: 'Why does emitting both retrieval heads in one forward pass enable a cheap candidate stage without giving up token-level matching? Explain the remaining recall bottleneck.'
+    covers:
+      - 'The single vector searches cheaply; stored page-token vectors rerank the shortlist with MaxSim.'
+      - 'Both derive from one page encoding, avoiding a second offline model pass.'
+      - 'A page omitted by the single-vector candidate stage remains unrecoverable at reranking.'
+  - type: ablation
+    q: 'How would you distinguish the effects of token pooling and int8 quantization from first-stage candidate loss?'
+    covers:
+      - 'Fix candidate sets and compare each compression separately, then jointly.'
+      - 'Compare with exhaustive multi-vector search and measure candidate recall independently.'
+      - 'The published compression retention figures are benchmark-specific, not guarantees on tiny table cells.'
+  - type: critique
+    q: 'Why are 0.721 average nDCG and 35.3 pages/s insufficient to predict production cost or search latency?'
+    covers:
+      - 'The aggregate mixes nDCG@10 for ViDoRe v3 with nDCG@5 for seven other benchmarks.'
+      - 'Encoding throughput uses H200 BF16, batch 32 and FlashAttention-2; it is not query-serving QPS.'
+      - 'Storage excludes index structures, metadata and images; encoding excludes PDF rendering and ingestion.'
+  - type: design
+    q: 'You have a mixed scanned-PDF and text collection and a strict storage budget. Design a choice among stored multi-vectors, pooled vectors and query-time page re-encoding.'
+    covers:
+      - 'Measure shortlist recall and local-detail quality before choosing compression.'
+      - 'Query-time re-encoding saves vector storage but adds per-candidate GPU work and tail latency.'
+      - 'Account for retained images, ANN overhead and compatibility with the existing text embedding space.'
+---
+
+**Intuition.** A compact vector is good at finding likely pages; many small vectors are good at checking which words match which page regions. Granite Vision R2 produces **both in one forward pass**.
+
+**Dates:** [paper v1](https://arxiv.org/abs/2611.35217) **November 25, 2026, 20:51 UTC (November 26 IST)**; [official release explainer](https://huggingface.co/blog/ibm-granite/granite-embedding-748m-vision-r2) **November 30**. Curated December 3 as a delayed discovery, not a new December paper.
+
+**First read:** retrieval choices, raw storage arithmetic and benchmark scope. Skip the example notebook initially.
+
+## Search the page image, not its OCR transcript
+
+The **748M-parameter, Apache-2.0** model uses a NaFlex vision tower, a window Q-Former that reduces visual tokens by **4×**, and a **110M ModernBERT trunk**. The resulting page representation supplies a 768-dimensional single vector and roughly 600 128-dimensional token vectors.
+
+```text
+page image -> vision tower -> token reduction -> text trunk
+                                                    |-> single vector -> candidates
+                                                    |-> page vectors -> MaxSim reranking
+```
+
+This supports exhaustive multi-vector search, single-vector search, or a cascade. The cascade's first-stage recall still limits the result: a reranker cannot rescue an omitted page.
+
+The paper also reports compatibility with text indexes built using `granite-embedding-311m-multilingual-r2`. That is a specific embedding-space compatibility claim, not compatibility with arbitrary vector databases' existing embeddings.
+
+## Storage before index overhead
+
+**Illustrative fixed-token calculation:**
+
+$$
+600\times128\times2=153{,}600\ \text{bytes}=150\ \text{KiB}.
+$$
+
+The official **approximately 147 KiB/page** is an average with variable page-token counts, not a contradiction. One 768-dimensional float16 vector uses **1.5 KiB**.
+
+These payloads exclude graph/posting structures, identifiers, metadata and retained images. Pooling reduces token count; int8 reduces bytes per coordinate. Compression quality must be measured on the queries and fine details that matter locally.
+
+An alternative stores only the single-vector index and **re-encodes shortlisted pages at query time**. It saves offline vector storage but trades it for repeated GPU work and worse tail latency.
+
+## Scope the reported speed–quality frontier
+
+IBM reports **35.3 pages/s on one H200**, BF16, batch size 32 with FlashAttention-2, including model image preprocessing. At that rate, one million pages take
+
+$$
+10^6/(35.3\times3600)\approx7.87\ \text{hours}.
+$$
+
+This is an **H200 encoding projection**, not a measured H100 run or end-to-end indexing time. The blog contains an inconsistent H100 phrase; its measurement protocol and projection caption specify H200.
+
+The reported **0.721 mean nDCG** averages eight benchmarks, with **nDCG@10 for ViDoRe v3 and nDCG@5 for the other seven**. It is not uniformly nDCG@10. “Fastest” refers to the **twenty evaluated comparison retrievers**, not all models.
+
+For stored-vector reranking, the blog's near-exhaustive-quality and latency claims are tied to the specified **ViDoRe v1/v2, H100, one-query-at-a-time** setup. Encoding throughput and query-serving latency must not be interchanged.
+
+## Limitations
+
+Token reduction and pooling can remove tiny details; MaxSim heatmaps are contextual similarities, not exact answer locations or causal explanations. Multilingual and noisy-scan demonstrations are examples, not exhaustive robustness guarantees.
+
+Evaluate first-stage recall, final relevance, p95 latency and total storage together. Small-document benchmarks can understate both page-complexity costs and ANN overhead.
+
+## Connections
+
+- [ColPali](/learning-stack/ir/late-sparse/colpali/) introduces visual page retrieval with late interaction.
+- [SiftMax](/learning-stack/ir/late-sparse/siftmax/) targets expensive candidate MaxSim computation.
+- [OpenEmbed](/learning-stack/ir/embeddings/openembed/) offers a single-vector multimodal training recipe to compare at matched budgets.
