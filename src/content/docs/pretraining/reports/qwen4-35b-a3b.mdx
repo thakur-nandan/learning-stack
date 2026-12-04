@@ -1,0 +1,110 @@
+---
+title: 'Qwen4-35B-A3B: sparse compute is not small resident memory'
+description: A hybrid recurrent/sparse-attention MoE adds large n-gram lookup embeddings, residual branches and an optional speculative drafter.
+sidebar:
+  label: Qwen4-35B-A3B
+  order: 94
+paper:
+  kind: blog
+  authors: Qwen Team and Hugging Face
+  year: 2026
+  links:
+    blog: https://huggingface.co/blog/qwen4
+    site: https://huggingface.co/Qwen/Qwen4-35B-A3B
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/gated-deltanet, pretraining/architecture/moe-handbook, pretraining/architecture/multi-token-prediction]
+  tags: [qwen, moe, recurrent-hybrid, sparse-attention, lookup-embeddings, serving]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'Using rounded card counts of 35B main parameters, 20B lookup embeddings and 2B MTP parameters, estimate BF16 weight bytes with all components loaded. Why is multiplying the advertised 3B active count by two not a valid device-memory estimate?'
+    covers:
+      - 'The rounded accounting gives (35+20+2) billion ×2 bytes ≈114 GB in decimal units.'
+      - 'The 3B figure describes active language-model parameters per token, not all stored weights.'
+      - 'Offload, omitted MTP and quantization change residency; runtime state, caches and metadata add memory.'
+      - 'Detailed integration counts differ slightly, so this is a teaching estimate rather than an exact allocation prediction.'
+  - type: mechanism
+    q: 'Trace how Qwen4 combines fixed-size recurrent state, sparse explicit token access and n-gram lookup embeddings. Which bottleneck does each address, and which information or bandwidth costs remain?'
+    covers:
+      - 'Ten groups each contain three Gated DeltaNet layers and one Qwen Sparse Attention layer.'
+      - 'Recurrence compresses history; sparse attention accesses selected cached tokens rather than all context positions.'
+      - 'Layer-2 lookup embeddings supply large conditional parameter capacity through bigram/trigram lookups.'
+      - 'Compression and sparse selection can miss information, while lookup tables still require storage and memory traffic.'
+  - type: ablation
+    q: 'Design an experiment separating the value of large lookup embeddings from additional active compute and longer training in Qwen4-like models.'
+    covers:
+      - 'Compare with and without lookup capacity using matched data and training budgets, reporting both stored and active parameters.'
+      - 'Add a compute-matched non-lookup alternative rather than only a smaller baseline.'
+      - 'Test memorization, compositional generalization, rare entities and context retrieval separately.'
+      - 'Measure host/device traffic and tail latency under realistic lookup-table residency.'
+  - type: critique
+    q: 'Why do a one-million-token context limit and an exact-looking 2,048-token attention budget not establish exhaustive million-token retrieval or constant-memory serving?'
+    covers:
+      - 'The card specifies native context 1,048,576, but sparse attention selects 512 blocks of four tokens, plus an unfinished block.'
+      - 'An indexer chooses candidates; selection can miss task-relevant history.'
+      - 'Recurrent state is fixed-size, while explicit attention caches, index metadata and serving buffers have separate scaling.'
+      - 'Evaluate retrieval quality and memory as context grows rather than equating maximum accepted length with reliable access.'
+  - type: design
+    q: 'How would you evaluate a Qwen4 agent deployment when changing reasoning effort, tokenizer/template implementation, lookup offload and MTP drafting at the same time is tempting?'
+    covers:
+      - 'Pin model, runtime, tokenizer and template revisions before attributing behavioral changes.'
+      - 'Check special-token IDs as well as visually identical rendered prompt text.'
+      - 'Vary one serving factor at a time and measure success, retries, total tokens and wall time.'
+      - 'Speculative acceptance and offload bandwidth are workload-dependent; low reasoning effort need not minimize total task cost.'
+---
+
+**Intuition.** Qwen4 combines several kinds of sparsity. Only some experts run for each token; many history tokens are compressed or not attended to; large n-gram tables are accessed by lookup. These reduce different costs. None implies that all the model's stored weights fit in the advertised active-parameter footprint.
+
+**Sources and date:** Hugging Face's [December 4, 2026 day-zero integration](https://huggingface.co/blog/qwen4) and the [official Qwen model card](https://huggingface.co/Qwen/Qwen4-35B-A3B), checked for architecture and deployment details. This is a release/card reading, **not an independent benchmark reproduction or a complete training report**.
+
+**First read:** parameter accounting, the hybrid block and runtime protocol. Skip backend-specific performance tuning.
+
+## Three parameter counts, three different meanings
+
+The official card describes a **35B language model with roughly 3B active parameters**, plus about **20B n-gram embeddings** and **2B multi-token-prediction parameters**. The integration blog instead reports approximately **3.8B active**, **20.5B lookup parameters** and **roughly 56B total**, without explicitly reconciling its total with the card's separate MTP count.
+
+Do not silently mix these conventions. “35B” is not the complete resident-weight count, and “A3B” is not a memory guarantee.
+
+**Rounded memory example:** loading $35+20+2=57$ billion parameters at two bytes each requires approximately **114 GB of weight payload alone**. Quantization, offloading the lookup tables or omitting the optional drafter changes this; KV/state buffers, quantization metadata and runtime overhead are additional.
+
+## Recurrence, sparse attention and residual mixing
+
+The main network has **40 layers**, arranged as ten repetitions of:
+
+```text
+Gated DeltaNet -> Gated DeltaNet -> Gated DeltaNet -> Qwen Sparse Attention
+```
+
+Recurrent layers carry compressed state. Sparse attention preserves a route to explicit cached tokens. Its indexer averages keys in groups of four, selecting **512 blocks / 2,048 tokens**, plus up to three tokens in an unfinished block. The native context limit is **1,048,576 tokens**, but sparse selection is not exhaustive attention over that history.
+
+Four residual branches, each of width **2,048**, retain separate streams. Learned gates mix branch information into attention/MoE inputs and distribute outputs back to the streams. The MoE uses **eight of 256 routed experts plus one shared expert**.
+
+This architecture mixes compression, selective retrieval and conditional computation. To assess long-context usefulness, test whether the indexer actually retrieves relevant evidence, not just whether the runtime accepts a long prompt.
+
+## Large lookup capacity moves the bottleneck
+
+The n-gram lookup embeddings enter at **layer 2**, using **sixteen lookups per token: eight bigram and eight trigram tables**, with gating/convolutional processing. They add substantial conditional capacity without activating every stored parameter for every token.
+
+Offload can save device memory, but it does not make the tables free: host memory, transfer bandwidth, lookup locality and batching become systems variables. Compare quality at matched training compute and serving cost, not just active-parameter labels.
+
+## The runtime is part of the behavioral protocol
+
+The release accepts text, images and video and generates text, under Apache 2.0 as stated in the integration blog. Reasoning effort offers **xhigh, high (default), low and off**; thinking preservation is configurable.
+
+The reference formatting distinguishes special tokens by **token ID**. A Jinja-compatible path can produce visually matching text yet different token IDs. Pin tokenizer/template/runtime revisions when comparing behavior.
+
+MTP is an **optional speculative drafter**, not an unconditional speed multiplier. Acceptance rate, batch size and hardware decide whether drafting saves time. Likewise, low reasoning effort can reduce one response's tokens while increasing retries and total task time.
+
+## What this release does not establish
+
+Architecture disclosures do not isolate the causal contribution of each component. Lookup tables, residual branches, training data and post-training change together. Release benchmark comparisons also depend on harnesses and effort settings. Use a matched ablation before claiming that lookup capacity alone causes a capability gain.
+
+## Connections
+
+- [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/) explains recurrent compression.
+- [MoE handbook](/learning-stack/pretraining/architecture/moe-handbook/) separates total capacity from active computation.
+- [Multi-token prediction](/learning-stack/pretraining/architecture/multi-token-prediction/) explains drafting versus ordinary decoding.
+- [Flint 1.1](/learning-stack/pretraining/reports/flint-1-1/) is another instructive active-count and serving-protocol audit.

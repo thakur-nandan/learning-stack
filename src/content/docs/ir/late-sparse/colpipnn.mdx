@@ -1,0 +1,125 @@
+---
+title: 'ColPiPNN: building document graphs from token partitions'
+description: Lift overlapping token partitions into document neighbors, then navigate and rerank with different representations for scalable multi-vector search.
+sidebar:
+  label: ColPiPNN
+  order: 90
+paper:
+  kind: paper
+  authors: Kishen N Gowda, Laxman Dhulipala, Lars Gottesbüren, Rajesh Jayaram, Tobias Rubel and Richard Wen
+  arxiv: '2612.02602'
+  year: 2026
+  links:
+    paper: https://arxiv.org/abs/2612.02602
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colbert, ir/late-sparse/plaid]
+  tags: [multi-vector, graph-index, maxsim, cpu, quantization]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A two-token query has token similarities [[0.9, 0.2], [0.1, 0.8]] to document A and [[0.7, 0.6], [0.6, 0.7]] to B. Compute MaxSim scores and explain why swapping query and document roles generally changes the objective.'
+    covers:
+      - 'Take one maximum per query token: A scores 0.9+0.8=1.7; B scores 0.7+0.7=1.4.'
+      - 'The sum ranges over query tokens, while each maximum ranges over document tokens.'
+      - 'Transposing an arbitrary rectangular matrix changes the number and grouping of terms; this is not a symmetric metric.'
+      - 'The toy happens to have equal forward and reverse scores for each document; that coincidence does not establish symmetry.'
+  - type: mechanism
+    q: 'How does ColPiPNN lift overlapping token partitions into document graph candidates, and why is final document-level scoring still necessary after token co-occurrence suggests a neighbor?'
+    covers:
+      - 'Partition token embeddings into overlapping leaves and collect document candidates from local token matches.'
+      - 'The union of token lists is a candidate pool, not the shortlist; rank it using observed scores, missing-match list-floor imputation and a coverage penalty.'
+      - 'Keep only the top C estimated document neighbors before full-token scoring, avoiding full scoring of the entire pool.'
+      - 'Score and prune candidates using the complete multi-vector objective.'
+      - 'One excellent token match need not imply good coverage of all query tokens.'
+  - type: ablation
+    q: 'ColPiPNN Figure 8b reports NQ throughput at 95% recall rising from 470 to 5,200 QPS with search changes on the same MV-Vamana+ graph, then to 17,400 with the ColPiPNN graph. What does each contrast isolate, and how would you test the effect of removing pooled navigation separately?'
+    covers:
+      - 'Section 5.3 Figure 8b attributes about 11.1× to the search change on one graph and another 3.35× to changing graphs under full search.'
+      - 'The approximately 37× combined gain must not all be attributed to graph construction or pooled navigation alone.'
+      - 'Cross graph choice with navigation settings, holding reranking precision, k and exact-score recall fixed; removing pooling should increase navigation work, but quality may change.'
+      - 'Measure build time, all representation memory and query cost across text and long document images.'
+  - type: critique
+    q: 'Why do 90% exact-score recall and a 7,500-QPS CPU result not establish either 90% relevance recall or the throughput expected from a normal workstation?'
+    covers:
+      - 'Recall compares retrieved top ten with brute-force original-Chamfer top ten, not with human relevance labels.'
+      - 'The large experiment uses an 88-physical-core, 1.4-TB-RAM machine with AMX/AVX512.'
+      - 'Throughput uses cores concurrently; latency is a separate single-thread measurement.'
+      - 'Query preparation is included in query timing, but that does not establish inclusion of neural query encoding.'
+  - type: research
+    q: 'How would you test whether the heuristic coarse-document filter disproportionately loses rare query facets, rather than merely lowering average exact-score recall uniformly?'
+    covers:
+      - 'Stratify queries by facet rarity, token count and required evidence dispersion.'
+      - 'Compare with filtering disabled at matched downstream search budgets and report both exact-score and relevance metrics.'
+      - 'Inspect documents rejected before full-token scoring, not only mistakes among reranked survivors.'
+      - 'A pooled-score margin is not a certified MaxSim upper bound; design a conservative alternative or quantify its miss rate.'
+---
+
+**Intuition.** A multi-vector document is a set of token vectors, not one point. Building a graph by repeatedly comparing entire documents is expensive. ColPiPNN first finds promising **token neighborhoods**, lifts them into document candidates, and spends expensive document-level scoring only on those candidates.
+
+**Source and date:** [paper](https://arxiv.org/abs/2612.02602), submitted **December 1, 2026 UTC / December 2 IST**; mechanisms and measurements checked against the [full text](https://arxiv.org/html/2612.02602v1). Results are **author-reported**.
+
+**First read:** lifting, the three query representations and what recall measures. Skip partitioning implementation details initially.
+
+## The score explains the construction problem
+
+The Chamfer/MaxSim score asks each query token to find its best matching document token:
+
+$$
+C(Q,D)=\sum_{q\in Q}\max_{d\in D}\langle q,d\rangle.
+$$
+
+For similarities $\left[\begin{smallmatrix}.9&.2\\.1&.8\end{smallmatrix}\right]$, row maxima sum to **1.7**. A competing document with rows $(.7,.6)$ and $(.6,.7)$ scores **1.4**. One strong match is insufficient: every query token contributes.
+
+The objective is generally **asymmetric**, not a metric. Even a modest 32-token query and 64-token document require **2,048 token-pair similarities** for a straightforward full score.
+
+## Partition tokens, lift candidates, score documents
+
+```text
+document token embeddings -> overlapping token partitions
+                         -> local token matches
+                         -> union of token-list document candidates
+                         -> imputation + coverage ranking -> top-C shortlist
+                         -> full-token Chamfer scoring / graph pruning
+```
+
+Overlap helps discover neighbors near partition boundaries. Each source token keeps a short list of matching documents. Their union is a **candidate pool**, not yet the shortlist. Section 3.2 estimates document scores by summing observed token matches, imputing each missing match with that token list's minimum score, and subtracting a coverage penalty for every missing match. Only the **top C estimates** advance to full-token scoring.
+
+This makes breadth of token coverage matter: a document with one excellent local match can lose to one matching many source tokens. At the default penalty, rankings are close to token vote counts; this is a cheap heuristic, not a certified bound. **Full-document scoring and pruning then decide which shortlisted edges survive.** The design avoids both incremental graph navigation for every insertion and full Chamfer scoring of the entire candidate pool.
+
+At query time, the paper separates representations:
+
+| Stage | Job | Approximation boundary |
+|---|---|---|
+| Optional coarse document-summary filter | Avoid unlikely expensive comparisons | Heuristic score margin, not a certified MaxSim bound |
+| Pooled, quantized navigation | Traverse the document graph cheaply | Text commonly uses 1-bit navigation; long document images use RSQ8 |
+| Full-token quantized reranking | Improve candidate ordering | Usually RSQ8; the largest v2 experiment uses TQ4 |
+
+“Full-token” does not mean full-precision or exhaustive search over the corpus. Reranking cannot recover a document omitted by graph navigation.
+
+## Read the scale claim with its machine attached
+
+Across twelve datasets, the paper reports **2.2-fold faster construction**, **4.5-fold higher 88-core query throughput** and **4.3-fold lower single-thread latency at 90% recall** relative to its strengthened baselines (geometric-mean speedup factors). These are aggregate comparisons, not guaranteed factors for every corpus.
+
+For **138M documents / 7.95B token vectors**, it reports **18.6 minutes to build from precomputed TQ4 token codes** and **7,500 QPS at 90% recall**. Appendix B excludes a separate **approximately one-hour disk-bound conversion of 4.07 TB of FP32 embeddings to shared TQ4 codes** from that build timer. Several graph/reduction baselines share these codes; 2-bit PLAID quantizes raw embeddings during its timed build. The 18.6-minute figure is therefore not an embeddings-to-index end-to-end time.
+
+The platform is a dual Xeon Platinum 8481C system with **88 physical cores and 1.4 TB RAM**, using AMX/AVX512. This is a large-memory CPU result, not a GPU or laptop result.
+
+Recall here is **10@10 overlap with brute-force original-Chamfer top ten**. It is not relevance recall. Throughput exploits cores concurrently; latency is measured with a single pinned thread. Query timing includes preparation of the query representations, which should not be silently expanded to include the neural encoder. Reported index memory includes graph, navigation and reranking structures; build-time accounting includes search-data construction subject to the shared prequantization exception above.
+
+## What the published ablation already isolates
+
+Section 5.3, Figure 8b crosses graph choice with search optimizations. On **NQ at 95% recall**, the optimized search raises throughput on the MV-Vamana+ graph from **470 to 5,200 QPS**; switching to ColPiPNN's graph then raises it to **17,400 QPS**. These are roughly **11.1×** and **3.35×**, multiplying to **37×**. The first is a search-stack gain, not a graph-construction gain. To isolate pooling alone, keep graph, quantization and reranking settings fixed rather than attributing the entire search-stack improvement to one ingredient.
+
+## What remains uncertain
+
+The method trades candidate completeness and representation fidelity for speed. Test rare facets, long documents, updates and memory locality before transferring headline results to a deployment. An optional pooled filter can save computation yet miss precisely the unusual document whose strength lies in one unpooled token.
+
+## Connections
+
+- [ColBERT](/learning-stack/ir/late-sparse/colbert/) defines the late-interaction objective.
+- [PLAID](/learning-stack/ir/late-sparse/plaid/) uses a different indexing route to cheap candidate generation.
+- [SiftMax](/learning-stack/ir/late-sparse/siftmax/) accelerates candidate reranking; ColPiPNN also addresses graph construction and corpus navigation.
+- [FlashRetrieve](/learning-stack/ir/late-sparse/flashretrieve/) supplies the contrast between certified sparse pruning and approximate multi-vector graph search.

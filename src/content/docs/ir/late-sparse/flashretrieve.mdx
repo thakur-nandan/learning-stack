@@ -1,0 +1,108 @@
+---
+title: 'FlashRetrieve: exact sparse search with GPU block pruning'
+description: GPU block-max bounds and cooperative top-k thresholds accelerate sparse retrieval without changing the stored scoring function.
+sidebar:
+  label: FlashRetrieve
+  order: 89
+paper:
+  kind: paper
+  authors: Sean MacAvaney, Maik Fröbe, Ferdinand Schlatt, Antonio Mallia, Benno Stein and Nicola Tonellotto
+  arxiv: '2612.04332'
+  year: 2026
+  links:
+    paper: https://arxiv.org/abs/2612.04332
+    code: https://github.com/seanmacavaney/flash-retr
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/splade-v3, ir/late-sparse/abc-index]
+  tags: [sparse-retrieval, gpu, exact-search, block-max, top-k]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 1, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For nonnegative query weights (2, 1) and block term maxima (3, 4), derive a safe score bound. With current kth score 11, explain the pruning decision and what changes when the threshold equals 10.'
+    covers:
+      - 'Every document score is at most 2×3 + 1×4 = 10, even if different documents attain the two maxima.'
+      - 'A block with bound 10 cannot beat threshold 11 and can be skipped.'
+      - 'Equality can affect which tied documents are returned; strict-below pruning avoids discarding a candidate needed by a specified tie rule.'
+      - 'Nonnegative weights and valid maxima are assumptions; signed scores require different bounds.'
+  - type: mechanism
+    q: 'Trace how block ordering, local score accumulation and a shared kth-score threshold cooperate in FlashRetrieve. Why can a stale low threshold waste work without necessarily losing the correct top k?'
+    covers:
+      - 'The bm path computes block bounds and visits high-bound blocks early, raising the threshold quickly.'
+      - 'Workers accumulate scores in shared memory and coordinate a global top-k threshold.'
+      - 'A stale lower threshold prunes fewer blocks, whereas an invalidly high threshold could discard true winners.'
+      - 'Correct synchronization and conservative bounds remain implementation requirements.'
+  - type: ablation
+    q: 'How would removing high-bound-first scheduling affect work and latency? Design an ablation that holds GPU parallelism, bounds, scoring kernel and stopping rule fixed, and explain why bm versus scan alone is not that ablation.'
+    covers:
+      - 'Precompute identical bounds and vary only traversal order, retaining the same certified stopping rule based on all remaining bounds.'
+      - 'High-bound-first may raise the threshold sooner and reduce blocks scored, but sorting/scheduling overhead can offset that gain.'
+      - 'The README’s bm and scan differ in bound computation, global termination and shared-memory needs as well as traversal order.'
+      - 'Sweep k, query length and weight distributions with equal batching and warm-up.'
+      - 'Check rankings against exhaustive scores, accounting explicitly for cutoff ties.'
+  - type: critique
+    q: 'What evidence is required before translating the abstract’s microsecond search latencies into an end-to-end search-service latency or declaring exact agreement with a float32 reference?'
+    covers:
+      - 'Separate encoding, transfers, retrieval kernels, top-k output and service overhead.'
+      - 'Report hardware, batching, corpus, k and tail latency rather than mixing throughput with single-query timing.'
+      - 'Stored impacts are float16; exact stored-score retrieval does not guarantee original float32 ordering.'
+      - 'Inspect near-ties and numerical accumulation as well as ordinary ranking agreement.'
+  - type: design
+    q: 'How would you decide between host-offloaded postings and multi-GPU sharding for a sparse index larger than device memory, while preserving exact retrieval over its stored representation?'
+    covers:
+      - 'Host offload keeps metadata and bounds on device while excess postings cross the host-device interconnect.'
+      - 'Measure pruning selectivity and transferred bytes; a good bound can avoid expensive posting reads.'
+      - 'Shards each return local top k, whose union contains a global top k under compatible scoring and tie handling.'
+      - 'Include interconnect, merging and replicated query costs rather than only local kernel time.'
+---
+
+**Intuition.** An exact search engine need not score every document. If an entire block cannot beat the worst result already in the top k, skip it. FlashRetrieve reorganizes this old IR principle for GPU execution rather than replacing sparse scores with an approximate embedding search.
+
+**Sources and date:** [arXiv abstract](https://arxiv.org/abs/2612.04332), submitted **December 2, 2026 UTC / December 3 IST**, and the [official implementation README](https://github.com/seanmacavaney/flash-retr). The mechanism discussion follows the README; performance figures below are **abstract-reported**, not independently reproduced or verified against a full experimental table.
+
+**First read:** bounds, threshold sharing and the exactness boundary. Skip backend-specific installation details.
+
+## A bound is a certificate, not a prediction
+
+For nonnegative sparse query weights, sum each query weight times the maximum stored impact for that term in a block:
+
+$$
+s(q,d)=\sum_t q_t d_t,\qquad
+U(q,B)=\sum_t q_t\max_{d\in B}d_t.
+$$
+
+Every document in the block has score at most $U$. The term maxima need not belong to one document: that makes the bound loose, not unsafe.
+
+**Worked example.** For query weights $(2,1)$ and block maxima $(3,4)$, the bound is $2(3)+1(4)=10$. If the current kth score is 11, skip the block. A bound of 12 would only mean “must inspect,” not “contains a winner.” At equality, respect the chosen cutoff-tie policy.
+
+```text
+sparse query -> block upper bounds -> promising blocks
+             -> shared-memory score accumulation
+             -> update global kth threshold -> prune remaining blocks
+```
+
+The implementation offers **bm**, which prioritizes high-bound blocks and can stop once remaining bounds cannot enter the top k, and **scan**, which walks blocks in index order and skips those below threshold. Raising a shared threshold early helps parallel workers avoid useless work. A conservative stale threshold loses efficiency; an overestimated threshold can lose correctness.
+
+A **bm-versus-scan comparison measures a backend choice, not scheduling alone**: bm precomputes all bounds and supports global termination, while the kernels also differ in shared-memory requirements. To isolate ordering, precompute identical bounds, keep the same scoring kernel and safe remaining-bound stopping rule, and change only traversal order. Measure both work avoided and sorting/scheduling overhead.
+
+## Exact relative to what?
+
+The engine supports BM25 and learned sparse representations such as SPLADE. Its exact-search claim concerns the **stored scoring representation**, subject to cutoff ties and numerical details. The README stores term impacts in **float16**: quantization can change near-tie order relative to original float32 impacts. Exact pruning does not undo that change.
+
+This is different from approximate nearest-neighbor recall and from relevance quality. An exact engine faithfully returns the scoring function's winners, including any relevance errors that scoring function makes.
+
+## Performance and memory boundaries
+
+The authors' abstract reports **39 microseconds/query for BM25 on MS MARCO**, a **14-fold** advantage over its strongest exact baseline, nearly **150,000 queries/second** with batching, and **78 microseconds/query for SPLADE-v3**. Treat these as source-reported retrieval figures: the abstract alone does not establish a comparable end-to-end service boundary, encoding cost or deployment tail latency.
+
+The repository supports CUDA and additional backends with differing maturity. CUDA host offload keeps index metadata/bounds on GPU while excess postings reside in pinned host memory. That changes **where bytes travel**, not the intended stored-score objective; PCIe traffic can dominate poorly pruned queries. Multi-GPU sharding instead searches partitions and merges their local top-k lists on the host.
+
+For a deployment decision, measure corpus size, index bytes, k, batch size, encoding, transfers, merge cost and p95/p99 latency. Do not equate batched QPS with the reciprocal of single-query latency.
+
+## Connections
+
+- [The abc index](/learning-stack/ir/late-sparse/abc-index/) is another exact learned-sparse systems design.
+- [SPLADE-v3](/learning-stack/ir/late-sparse/splade-v3/) supplies the learned sparse representation; the engine is a separate layer.
+- [ColPiPNN](/learning-stack/ir/late-sparse/colpipnn/) instead trades search recall for speed in document-level multi-vector graph navigation.

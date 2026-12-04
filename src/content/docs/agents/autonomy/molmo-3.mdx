@@ -1,0 +1,119 @@
+---
+title: 'Molmo 3: grounding language in depth, geometry and masks'
+description: Open spatial VLMs combine attention-based pointing, geometric supervision and segmentation, without becoming complete robot controllers.
+sidebar:
+  label: Molmo 3
+  order: 93
+paper:
+  kind: blog
+  authors: Allen Institute for AI (Ai2)
+  year: 2026
+  links:
+    blog: https://huggingface.co/blog/allenai/molmo3
+    paper: https://allenai.org/papers/molmo3
+    code: https://github.com/allenai/molmo3
+    site: https://huggingface.co/collections/allenai/molmo3
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/autonomy/molmoweb-2]
+  tags: [vision-language, spatial-reasoning, grounding, segmentation, robotics]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For a teaching loss L = L2D + m×L3D, take L2D=0.3 and L3D=0.8. Compute the loss for a missing 3D label and an observed one, and explain what masking does to gradients.'
+    covers:
+      - 'With missing-label mask m=0, loss is 0.3; with m=1, it is 1.1.'
+      - 'The missing 3D target contributes no direct gradient through that loss term.'
+      - 'Shared features can still change through other supervised losses.'
+      - 'This is an illustrative loss, not the complete published multi-task objective.'
+  - type: mechanism
+    q: 'How do attention-based pointing and native segmentation differ from asking a language model to print coordinate strings, and which spatial capabilities still require suitable training data?'
+    covers:
+      - 'Special location tokens invoke the MolmoPoint attention head rather than generating all coordinates as ordinary text.'
+      - 'Mask prediction reuses pointing components with multiscale/refinement machinery.'
+      - 'Depth, normals and cross-view correspondence need geometric supervision and can use optional depth input.'
+      - 'An output interface alone does not provide calibrated geometry or robust robot control.'
+  - type: ablation
+    q: 'What would a clean test of 2D-to-3D augmentation measure, and why must the reported 67.7-to-48.0 F1 ablation not be presented as the final model’s universal gain?'
+    covers:
+      - 'Hold task data, training compute and initialization fixed while toggling augmentation.'
+      - 'Placeholder 3D labels for 2D-only examples are masked, not treated as observed ground truth.'
+      - 'The reported result is a controlled single-task referring-3D-detection experiment.'
+      - 'Check transfer and negative interference in the full multi-task model separately.'
+  - type: critique
+    q: 'Why are DepthEval 83.0, DistanceEval 76.0 and an answerable-only normal-accuracy percentage not interchangeable measures of spatial competence?'
+    covers:
+      - 'DepthEval averages point-depth correctness within a factor of 1.25 over seventeen datasets.'
+      - 'DistanceEval measures between-point 3D distance, not absolute point depth.'
+      - 'Normal evaluation uses an angular threshold and distinguishes answerable-only from full-set scoring.'
+      - 'Different task denominators, abstention policies and scale conventions prevent one universal spatial-accuracy interpretation.'
+  - type: design
+    q: 'Design a robot-perception integration that uses Molmo 3’s spatial outputs without treating simulated backbone-swap results as evidence of safe real-world autonomy.'
+    covers:
+      - 'Separate perception, coordinate transforms, planning and low-level control.'
+      - 'Calibrate confidence and refusal thresholds on the deployment camera and geometry.'
+      - 'Test occlusion, unseen objects and depth-estimation failures with a safe fallback.'
+      - 'Compare matched policy training and latency before attributing downstream gains to the VLM alone.'
+---
+
+**Intuition.** “The cup is left of the plate” is useful language but incomplete geometry. Molmo 3 gives a VLM interfaces for **pointing, depth, surface normals, cross-view correspondence and masks**, so a downstream system can ask where something is rather than only what it is.
+
+**Source and date:** Ai2's [December 3, 2026 release](https://huggingface.co/blog/allenai/molmo3), linking its [report](https://allenai.org/papers/molmo3), [code](https://github.com/allenai/molmo3) and [models/data](https://huggingface.co/collections/allenai/molmo3). The measurements and ablations here follow the **official release blog** and are **author-reported**.
+
+**First read:** output heads, missing-label masking and metric denominators. Skip the complete benchmark matrix.
+
+## A spatial interface, not a complete controller
+
+The release provides **4B and 8B vision-language models**. MolmoPoint uses special location tokens with an attention-based pointing head instead of relying solely on text-generated coordinate strings. Native segmentation adds mask prediction sharing components with pointing, plus multiscale/refinement processing. Depth input is optional.
+
+```text
+image / video / multiple views [+ optional depth]
+    -> visual-language representation
+    -> text + location / depth / normal / correspondence / mask outputs
+    -> downstream planner or policy, if supplied separately
+```
+
+A VLM with these outputs is **not itself a full robot controller**. Camera calibration, coordinate transforms, planning, control and safety constraints remain separate.
+
+## Data quality and incomplete labels
+
+Training starts with an image foundation stage, then adds video and multi-image data, mixing existing Molmo 2 SFT data with new spatial supervision. Stage two contains **22.32M unique examples**; the release introduces eleven datasets and eleven benchmarks.
+
+Geometric supervision draws on more than thirty sources, with source-appropriate verification such as local depth, calibrated multi-view geometry and agreement among estimators. Reported geometric **label-quality** statistics are not model-prediction accuracies.
+
+Two-dimensional examples can help train shared spatial machinery without pretending they have real 3D targets. Their placeholder 3D labels are **masked from the loss**.
+
+**Illustrative worked example, not the full training objective:**
+
+$$
+L=L_{\mathrm{2D}}+mL_{\mathrm{3D}},\qquad m\in\{0,1\}.
+$$
+
+If the losses are 0.3 and 0.8, a missing 3D target ($m=0$) gives **0.3**; an observed target ($m=1$) gives **1.1**. There is no direct gradient from the missing-label term, though shared parameters still receive other supervision.
+
+In a **single-task referring-3D-detection ablation**, removing 2D-to-3D augmentation reduces F1 from **67.7 to 48.0**. That is evidence for this training ingredient in that experiment, not a universal 19.7-point gain for the final model.
+
+## Keep spatial metrics separate
+
+| Reported result | What it measures | What not to infer |
+|---|---|---|
+| 8B DepthEval **83.0** | Average point-depth correctness within factor 1.25 across 17 datasets | Not between-point distance accuracy |
+| 8B DistanceEval **76.0%** | Distance between 3D points | Not the same denominator as DepthEval; 4B is 77.3% here |
+| 4B RefDepth **79.9 F1** | Jointly correct object pointing and depth within factor 1.25 | Not unconditioned depth estimation |
+| NormalEval answerable-only **74.7%** | Normal direction within 11.25 degrees on answerable cases | Do not mix with full-set results that include abstentions |
+
+The model does not win every comparison. The blog reports the specialist **SAM 3** ahead on SACo/Gold segmentation (**92.2 versus 84.0 mIoU**), and notes a small long-video regression after changes to long-context fine-tuning and frame attention.
+
+## Downstream robotics is a transfer test
+
+In a controlled simulated policy-backbone comparison, Molmo 3-4B reaches **28.7 on RoboTwin 2.0 Hard versus 16.3 for Qwen3.5-4B**. Strong LIBERO results do not turn this into a real-world safety result. Keep the policy training, action interface, perception latency and simulator distribution attached to any comparison.
+
+The practical research question is whether spatial supervision improves **grounded decisions under distribution shift**, not whether every spatial leaderboard number can be averaged into one score.
+
+## Connections
+
+- [MolmoWeb 2](/learning-stack/agents/autonomy/molmoweb-2/) studies visual web interaction and RL; Molmo 3 primarily expands spatial perception.
+- [Solve Vision with Code](/learning-stack/agents/autonomy/solve-vision-with-code/) is an alternative tool-mediated route to visual reasoning.
+- [Trajectory and cost evaluation](/learning-stack/evals/methods/trajectory-cost-eval/) helps separate perception improvements from full-agent outcomes.
