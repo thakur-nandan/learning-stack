@@ -1,0 +1,110 @@
+---
+title: 'Nemotron 3.5: preserve the index, compress the encoder, rerank the evidence'
+description: Frozen text-space multimodal extension, retrieval-aware pruning and the distinction between agent token savings and total retrieval cost.
+sidebar:
+  label: Nemotron 3.5 Embed & Rerank
+  order: 96
+paper:
+  kind: paper
+  authors: Yauhen Babakhin, Jiarui Cai, Ronay Ak, Gabriel Moreira, Vinay Raman, Oliver Holworthy, Radek Osmulski, Bo Liu, Even Oldridge
+  year: 2026
+  arxiv: '2612.02850'
+  links:
+    paper: https://arxiv.org/abs/2612.02850
+    site: https://arxiv.org/html/2612.02850v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/nv-retriever, ir/embeddings/matryoshka]
+  tags: [multimodal-retrieval, distillation, pruning, reranking, agentic-retrieval]
+  minutes: 40
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For one million 4096-dimensional vectors, compute FP32, int8 and binary payloads. Compare full-dimensional binary with 512-dimensional int8, and explain why their equal storage does not imply equal candidates for reranking.'
+    covers:
+      - 'FP32 uses 16.384 GB, int8 4.096 GB and binary 0.512 GB, excluding index overhead.'
+      - '4096-bit binary and 512-dimensional int8 both use 512 bytes per document.'
+      - 'Their similarity operators and retained information differ; each supplies its own top-50 candidates, and a reranker cannot recover excluded pages.'
+  - type: mechanism
+    q: 'Explain why freezing the language backbone can permit reuse of a text index when adding visual documents, and identify the conditions under which unchanged weights would still fail to preserve identical text embeddings.'
+    covers:
+      - 'Train the visual encoder and projector into the existing text embedding space while keeping the text encoder fixed.'
+      - 'Preserve tokenizer, query/passage templates, pooling, dimension and normalization; changed preprocessing or precision can break equality.'
+      - 'Compatibility is between corresponding same-size Nemotron 3 and 3.5 encoders, not between the 1B and 8B spaces.'
+  - type: connect
+    q: 'Retrieval-aware pruning scores architectures by Spearman correlation of pairwise similarities, but distillation uses a learned projection and cosine plus MSE losses. Explain how these objectives differ and why only one requires coordinate alignment.'
+    covers:
+      - 'Rank correlation compares pairwise geometry and can compare encoders with different dimensions without projecting coordinates.'
+      - 'Projected representation distillation aligns directions and coordinates to the 8B teacher.'
+      - 'Neither objective guarantees preservation of relevance labels on a new domain; geometry matching is a proxy.'
+  - type: critique
+    q: 'The report finds about 14% lower agent token cost after adding an 8B reranker. Explain why this is not a 14% reduction in total system cost, and specify a reproducible break-even experiment.'
+    covers:
+      - 'The cost model uses fixed prompt/completion rates and excludes indexing, embedding inference, reranking and caching discounts.'
+      - 'Fix the host agent and harness; compare total measured accelerator time, latency and quality with and without reranking.'
+      - 'Top-50 reranking returns top-10 evidence, matching the number delivered by embedding-only retrieval.'
+  - type: design
+    q: 'You must migrate a text-only enterprise index to scanned-page retrieval with a 512-byte vector budget and strict latency. Choose which compatibility and compression claims to validate before replacing the existing system.'
+    covers:
+      - 'Check same-size text embedding equivalence, document parsing and visual preprocessing on held-out pages.'
+      - 'Compare full binary and truncated int8, with relevance recall at the reranker candidate cutoff.'
+      - 'Measure reranker cost and missing-evidence failures; the best reranked nDCG point may violate latency or residency limits.'
+---
+
+**Intuition.** Adding vision need not invalidate every existing text vector. Train the visual pathway to enter a frozen text space, then separately decide how much encoder and vector compression a retrieval pipeline can tolerate. Reranking improves survivors, not documents that never entered the candidate set.
+
+**Source and date.** [Technical report v1](https://arxiv.org/html/2612.02850v1), submitted **December 1, 2026, 22:23 UTC / December 2, 03:53 IST**; discovered in the December 2–5 lookback. Its title-page month says October, but the arXiv submission history establishes public preprint timing. Leaderboard claims are vendor-reported snapshots **as of November 30**, not today's ranking. [Official model collection](https://huggingface.co/collections/nvidia/nemotron-35-retriever).
+
+**First read:** frozen-space extension, pruning criterion and total-cost caveat. Skip spherical model-merging details initially.
+
+## Three components, two different attention patterns
+
+The Ministral-derived language backbones replace causal attention with **bidirectional attention**. Bi-encoders mean-pool and L2-normalize independently encoded queries/documents. Cross-encoder rerankers jointly encode each query-document pair, mean-pool, then apply a learned scalar head.
+
+| Component | Actual rounded parameters | Default output |
+|---|---|---|
+| Nemotron 3 Embed 1B / 8B | 1.14B / 7.95B | 2048 / 4096 dimensions |
+| Nemotron 3.5 Embed 1B / 8B | 1.55B / 8.38B, including vision | Same vector dimensions |
+| Nemotron 3.5 Rerank 1B / 8B | 1.55B / 8.38B | One relevance logit |
+
+All support up to 32,768 total input tokens, including visual tokens. A relevance logit is **not a calibrated probability**. Pointwise inference can be trained with listwise cross-entropy over each query's candidate scores.
+
+## Compress geometry, then extend modality
+
+The compact text encoder starts from a 3B backbone, not by directly deleting most of the 8B teacher. Two pruning/distillation rounds produce a 2B intermediate and then the 1.14B model; the frozen 8B retriever supervises both.
+
+Architecture search collects activations under bidirectional attention and ranks candidates by **Spearman correlation of parent versus candidate pairwise cosine similarities**. For $n$ calibration texts there are $n(n-1)/2$ unique pairs. Unlike coordinate matching, this proxy compares different output widths without a projection.
+
+Distillation does use a learned projection from student to teacher space:
+
+$$
+L_{\mathrm{distill}}=L_{\mathrm{cosine}}+L_{\mathrm{MSE}}.
+$$
+
+Cosine aligns directions; MSE penalizes coordinate and magnitude differences after projection. Good pairwise rank preservation need not imply good labels on a shifted corpus.
+
+For multimodal extension, **freeze the corresponding text backbone** and train the visual encoder/projector. The report preserves the same-size text embeddings, enabling index reuse. This requires identical text templates, tokenization, pooling and normalization; it does not make 1B and 8B vectors interchangeable.
+
+## Candidate quality and cost boundaries
+
+The report's positive-aware mining filters a potential negative when its cosine is too close to the labelled positive: eligibility requires a score below **0.95 times the positive score**. This reduces suspected false negatives; it is not independent verification of irrelevance.
+
+The agent experiment fixes Nemotron 3 Ultra in a ReAct harness with the explicit think tool disabled. Embedding-only retrieval returns top 10; reranking scores top 50 and also returns top 10. Across ViDoRe v3.1, BRIGHT and BrowseComp-Plus, adding the 8B reranker improves mean nDCG@10 by roughly **2.1 points** and reduces estimated agent token cost by approximately **14% / 13%** with the 8B / 1B retrievers.
+
+That cost uses reference rates of **5 USD/M prompt tokens and 30 USD/M completion tokens**, without caching discounts. It excludes indexing, embedding and reranking compute. It is neither measured Ultra serving cost nor total system savings.
+
+## Worked vector budget
+
+One million 4096D vectors occupy **16.384 GB FP32**, **4.096 GB int8**, or **0.512 GB binary**, before index overhead. Full binary and 512D int8 both use 512 bytes per document.
+
+The report's exhaustive-search ablation quantizes **both queries and documents**; int8 uses signed-code dot products, binary uses Hamming distance. This differs from document-only scalar quantization in [bit-aware scaling](/learning-stack/ir/embeddings/bit-aware-scaling/).
+
+At that equal 512-byte budget, the vendor reports reranked nDCG@10 **67.97** for full-dimensional binary versus **66.74** for 512D int8. More aggressive compression still loses relevant top-50 candidates. Reranking can narrow a gap, not guarantee its disappearance.
+
+## Connections
+
+- [NV-Retriever](/learning-stack/ir/embeddings/nv-retriever/): positive-aware hard-negative mining.
+- [Matryoshka](/learning-stack/ir/embeddings/matryoshka/): truncate and renormalize before testing a precision choice.
+- [ColPali](/learning-stack/ir/late-sparse/colpali/): single-vector deployment versus richer late-interaction matching.
+- [Retrieval versus reasoning](/learning-stack/evals/methods/retrieval-vs-reasoning/): evaluate the fixed agent, candidate quality and downstream compute separately.

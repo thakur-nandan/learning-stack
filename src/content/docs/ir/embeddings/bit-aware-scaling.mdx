@@ -1,0 +1,113 @@
+---
+title: 'Bit-aware scaling: dimensions versus precision under a memory budget'
+description: A fitted dense-retrieval capacity law, the distortion floor that prevents choosing arbitrarily few bits, and honest vector-memory accounting.
+sidebar:
+  label: Bit-aware scaling
+  order: 95
+paper:
+  kind: paper
+  authors: Shu Zhou, Yufei Song, Jinman Leng, Xin Wang, Tao Fan, Hao Wang
+  year: 2026
+  arxiv: '2612.05551'
+  links:
+    paper: https://arxiv.org/abs/2612.05551
+    site: https://arxiv.org/html/2612.05551v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/matryoshka, ir/embeddings/data-constrained-dense-scaling]
+  tags: [quantization, scaling-laws, dense-retrieval, memory]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For one million documents, compare the raw payload of 768 dimensions at 16 bits, 1536 at 8 bits and 6144 at 2 bits. If index metadata adds 256 bytes per document, compute total storage and explain why calling the vector payload the entire index is misleading.'
+    covers:
+      - 'Each vector uses D times b divided by 8 = 1536 bytes; one million use 1.536 GB in decimal units.'
+      - 'Adding 256 bytes per document gives 1.792 GB for each configuration, before scales, codebooks and working memory.'
+      - 'Equal vector bytes do not imply equal quality or equal query-time compute; graph topology and quantizer metadata can also differ.'
+  - type: mechanism
+    q: 'The fitted effective dimension is D times (1 minus exp of negative kappa times b). Under a fixed product D times b, explain why this capacity term alone favors very low precision and which additional loss term can create an interior optimum.'
+    covers:
+      - 'Substitute D = S/b, obtaining effective dimension S times g(b)/b; for positive kappa this decreases as b increases.'
+      - 'The quantization-distortion floor epsilon(b) can rise at small b and offset the apparent capacity gain.'
+      - 'This is a fitted symmetric scalar-quantization model, not an information-theoretic guarantee for every quantizer.'
+  - type: critique
+    q: 'An engineer transfers the fitted scalar-quantization law to product quantization and claims the optimal bit allocation is universal. Identify what must be re-estimated and design an evaluation that would reveal a failed transfer.'
+    covers:
+      - 'Re-estimate the bit-response function, distortion floor and corpus correction under the new quantizer.'
+      - 'Hold training data, encoder, corpus and total index bytes fixed; evaluate held-out dimensions and bits plus an out-of-domain collection.'
+      - 'Measure ranking quality separately from the fixed-negative contrastive-entropy proxy used for fitting.'
+  - type: design
+    q: 'You can store 1.8 GB for one million documents and expect the corpus to double. Explain how you would choose dimensions, document precision and index structure without assuming the current best entropy fit remains best at deployment.'
+    covers:
+      - 'Subtract non-vector memory first, then compare feasible dimension-bit allocations at both corpus sizes.'
+      - 'Validate relevance metrics, approximate-search recall and query latency; account for fp16 query vectors separately.'
+      - 'Corpus growth changes distractor density, so evaluate the corpus-size correction rather than merely doubling the storage estimate.'
+  - type: connect
+    q: 'Relate Matryoshka truncation and bit-aware dimension expansion to the limitation of a single retrieval vector. Explain why projecting beyond an encoder''s native hidden width does not establish new semantic information.'
+    covers:
+      - 'Matryoshka trains useful prefixes; bit allocation changes the precision available to an output code.'
+      - 'An overcomplete projection may encode existing information more robustly after quantization without adding information to the original representation.'
+      - 'Neither intervention removes the representational constraints that motivate late interaction or multiple vectors.'
+---
+
+**Intuition.** A fixed-size vector index can spend its bytes on more coordinates or on finer coordinates. Doubling dimensions while halving bits leaves the payload unchanged, but it does not leave retrieval quality unchanged. This paper fits that trade-off rather than assuming dimensions alone determine capacity.
+
+**Source and date.** [v1](https://arxiv.org/html/2612.05551v1), submitted **December 3, 2026, 12:04 UTC / 17:34 IST**. The arXiv comment says “AAAI 2027 Received”; this is a preprint, not verified conference acceptance.
+
+**First read:** follow memory accounting and the distortion floor. Skip the detailed fitting procedure initially.
+
+## Separate bytes, capacity and distortion
+
+For $M$ documents, dimension $D$ and $b$ bits per coordinate, raw document-vector storage is
+
+$$
+B_{\mathrm{vectors}}=\frac{MDb}{8}.
+$$
+
+This excludes graph/list metadata, quantization scales, codebooks, model weights and working memory. The experiments quantize **document vectors**, retaining fp16 queries.
+
+The fitted capacity proxy is
+
+$$
+D_{\mathrm{eff}}=Dg(b),\qquad g(b)=1-e^{-\kappa b}.
+$$
+
+Here $\kappa$ controls the saturation of usable capacity with precision. A simplified loss model combines
+
+$$
+L=\frac{A}{D_{\mathrm{eff}}^\alpha}
+  +\frac{C}{N^\gamma}+\epsilon(b)+\delta,
+$$
+
+where $N$ is training-data size, $A,C,\alpha,\gamma$ are fitted constants, $\epsilon(b)$ is the quantization-distortion floor and $\delta$ is residual loss. The corpus-aware extension adds a term proportional to $E\log M/D_{\mathrm{eff}}^\rho$, with fitted $E,\rho$.
+
+**Why the floor matters.** Fix $S=Db$. Then effective capacity is $Sg(b)/b$. For positive $\kappa$, this expression alone favors lower bits. It is the rising low-bit distortion term—not the saturating capacity formula alone—that can justify spending more bytes per coordinate.
+
+## Worked memory comparison
+
+| Dimensions | Document bits | Bytes per document |
+|---|---|---|
+| 768 | 16 | 1536 |
+| 1536 | 8 | 1536 |
+| 3072 | 4 | 1536 |
+| 6144 | 2 | 1536 |
+| 12288 | 1 | 1536 |
+
+All use **1.536 decimal GB per million documents**. In a toy index with another 256 bytes per document, each uses at least 1.792 GB. Those extra bytes are illustrative, not measured by the paper.
+
+A learned projection beyond the encoder's native width is an **overcomplete output code**, not evidence that the encoder has acquired additional semantic information.
+
+## What the evidence supports
+
+The main smooth fitting target is contrastive entropy with **255 fixed negatives**; relevance ranking metrics are evaluated separately. Held-out grid cells and leave-corner-out tests assess interpolation and limited extrapolation, not a universal scaling theorem. The fitted bit response concerns **symmetric scalar quantization**, not PQ, OPQ or learned product quantizers.
+
+The authors find int8 attractive at moderate budgets and larger low-bit degradation under distribution shift. Actual index overhead, corpus growth and latency can change the deployment optimum. Fit the proxy to guide a search; select the operating point using relevance metrics and total bytes.
+
+## Connections
+
+- [Matryoshka representations](/learning-stack/ir/embeddings/matryoshka/): train useful dimension prefixes before allocating precision.
+- [Data-constrained dense scaling](/learning-stack/ir/embeddings/data-constrained-dense-scaling/): distinguish encoder/data scaling from output storage.
+- [Nemotron 3.5](/learning-stack/ir/embeddings/nemotron-3-5/): a concrete dimension–precision–reranking ablation with its own quantization protocol.
+- [Embedding limits](/learning-stack/ir/reasoning/embedding-limits/): storage improvements do not remove single-vector expressivity limits.

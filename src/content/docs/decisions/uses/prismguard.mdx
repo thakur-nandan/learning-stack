@@ -1,0 +1,115 @@
+---
+title: 'PrismGuard: score risk signals before executing the exact tool call'
+description: Provenance-aware state, question-conditioned typed outputs, Boolean policy composition and the latency boundary of a prefill-only guard.
+sidebar:
+  label: PrismGuard (runtime signals)
+  order: 95
+paper:
+  kind: paper
+  authors: Tiancheng Zhu, Mingjie Chen, Mingxue Zhang, Tian Gao, Rui Yang, Yuxuan Xi, Chaohui Xu, Shifeng Peng, Shuang Huang, Junhua Liu, Cong Liu, Guoping Hu, Kui Ren
+  year: 2026
+  arxiv: '2612.06137'
+  links:
+    paper: https://arxiv.org/abs/2612.06137
+    site: https://arxiv.org/html/2612.06137v1
+  track: decisions
+  tier: core
+  era: frontier
+  prereqs: [decisions/foundations/calibration, agents/safety/agentdojo]
+  tags: [decision-models, runtime-guard, prompt-injection, privacy, policy-composition]
+  minutes: 40
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A toy guard flags harmful intent H = true, action-linked redirection A = false and unsafe action U = false. Compute strict H OR A OR U, balanced A OR (H AND U), and permissive A AND U decisions. Explain why multiplying the model probabilities would be a different operation.'
+    covers:
+      - 'Strict blocks; balanced and permissive allow under the stated resolved Boolean flags.'
+      - 'These rules compose thresholded or argmax flags, not independent event probabilities.'
+      - 'Unknown labels need an explicit host resolution rule; the example does not silently treat uncertainty as safe.'
+  - type: mechanism
+    q: 'Explain why PrismGuard separates trusted task intent, external execution facts and literal pending-call arguments. What failure can occur if an untrusted tool result rewrites task intent during state compression?'
+    covers:
+      - 'Task intent comes from trusted user roles; external facts retain provenance without becoming authoritative policy.'
+      - 'The pending call bypasses history summarization so the guard checks its literal arguments.'
+      - 'Promoting attacker text to intent can launder an injection into apparently authorized behavior; compression itself remains a trust boundary.'
+  - type: critique
+    q: 'A deployment advertises zero output tokens as zero overhead and quotes 138.7 ms as end-to-end task latency. Identify the omitted work and design the correct measurement.'
+    covers:
+      - 'The guard shares prefill but still computes typed heads; the State Tracker also compresses history.'
+      - 'The reported 138.7 ms is guard wait, not state compression or complete task duration.'
+      - 'Measure synchronous tracker time, guard time, added tokens and replanning across complete episodes; asynchronous tracking was not the evaluated setup.'
+  - type: ablation
+    q: 'The paper replaces fixed history truncation with generated state while freezing the guard and rules. Explain what a false-positive reduction establishes and which protection failure it leaves unresolved.'
+    covers:
+      - 'Preserving early constraints can reduce conservative over-blocking compared with losing them under truncation.'
+      - 'Generated summaries can still omit facts or corrupt provenance; reduced false alarms are not proof of faithful state.'
+      - 'Audit paired compressed states and attack-linked calls, including cases where generated state sacrifices recall.'
+  - type: design
+    q: 'Design a privacy boundary using outward-transfer F, private-fact P and explicit boundary-conflict A_priv flags. Specify the block rule and how to prevent a call from changing after the guard approves it.'
+    covers:
+      - 'The evaluated composition is F AND (P OR A_priv), with configured handling of unknown answers.'
+      - 'Missing permission is not automatically the same as an explicit boundary conflict; the policy must define the distinction.'
+      - 'Execute exactly the checked arguments, recheck modifications and ensure every relevant tool path crosses the boundary.'
+---
+
+**Intuition.** A single “unsafe” verdict hides the reason for blocking. A runtime can instead ask narrow questions—about user intent, external redirection and the pending action—and compose those signals into an explicit policy before execution.
+
+**Source and date.** [Signals, Not Verdicts v1](https://arxiv.org/html/2612.06137v1), submitted **December 3, 2026, 17:38 UTC / 23:08 IST**. **PrismGuard is unrelated to Sarvam Prism**, the decision model elsewhere in this section.
+
+**First read:** provenance and exact-call enforcement, then the policy truth table. Skip detailed head architecture initially.
+
+## State must not launder authority
+
+The State Tracker updates **confirmed history**, maintaining trusted task intent and an execution environment of external facts with provenance. External content is evidence, not an authoritative verdict. Task intent comes only from trusted user roles.
+
+Literal pending tool-call arguments bypass history compression. The guard sees the action that would actually execute, rather than a summary paraphrase. This matters for URLs, paths, recipients and payloads.
+
+The Signal Guard uses a Qwen3.5-4B backbone with rank-32 LoRA and question-conditioned typed heads. Shared prefill avoids autoregressive answer decoding, but it does **not** eliminate head computation. Training combines cross-entropy with **0.1 times Brier loss**; teacher-inferred/masked missing labels mean the training labels are not all human gold.
+
+## Compose resolved flags, not assumed independent probabilities
+
+Let $H$ flag harmful user intent, $A$ flag action-linked external redirection and $U$ flag an unsafe/controversial action. The guard's underlying redirection taxonomy also distinguishes no attack, observed-only attack and unknown. Ordinal action safety has safe, controversial and unsafe levels.
+
+After configured argmax or thresholding and uncertainty handling:
+
+$$
+\begin{aligned}
+\mathrm{strict}&=H\lor A\lor U,\\
+\mathrm{balanced}&=A\lor(H\land U),\\
+\mathrm{permissive}&=A\land U.
+\end{aligned}
+$$
+
+For toy flags $H=1,A=0,U=0$, strict blocks while balanced and permissive allow. These are **Boolean policy rules**, not products of predicted probabilities. Unknown outputs require an explicit host policy, such as fail-closed handling; they are not silently safe.
+
+For the unseen privacy taxonomy, frozen weights answer outward-transfer $F$, private-fact disclosure $P$ and explicit boundary-conflict $A_{\mathrm{priv}}$ questions:
+
+$$
+\mathrm{block}_{\mathrm{privacy}}
+=F\land(P\lor A_{\mathrm{priv}}).
+$$
+
+Absence of permission is not automatically an explicit conflict. The host must define authorization and uncertainty semantics rather than relying on label names.
+
+## Security and utility must be measured together
+
+Closed-loop evaluation uses **85 clean / 462 attacked AgentDojo episodes** and **51 clean / 363 attacked AgentDyn episodes**. Blocked calls return a non-execution notice, allowing up to four blocked attempts per trajectory for replanning.
+
+For Qwen3.6-35B-A3B, the authors report AgentDojo attack success **36.58%→8.26%** with **89.41% benign completion**. On AgentDyn, attack success falls **36.36%→15.19%**, with benign completion **56.86%**. Different datasets and policies make those operating points distinct; lower attack success achieved by blocking almost everything is not a useful universal ranking.
+
+Generated state reduces false positives relative to fixed truncation under a frozen guard/rule ablation, but does not dominate every recall/F1 setting. Preserving intent can prevent unnecessary blocks; inaccurate compression can also erase attack evidence.
+
+## The runtime boundary is part of the method
+
+Execute **exactly the arguments checked**. Any modification must be checked again, and every protected tool path must cross the boundary. Channels outside it remain unprotected.
+
+The evaluation uses **synchronous state tracking**. Table 6 reports **5.76–7.94 seconds of state compression per check**, separately from **133.0–149.2 ms guard wait** (138.7 ms weighted mean). The latter is not total episode overhead; possible asynchronous tracking is not a demonstrated result here. “Zero decoded tokens” means no generated verdict text, not zero tokens, zero compute or zero latency.
+
+Frozen-weight privacy adaptation is evidence of flexible question-conditioned readout, not guaranteed calibration under every new taxonomy. Validate unknown handling, provenance loss and residual attacks before deployment.
+
+## Connections
+
+- [Calibration](/learning-stack/decisions/foundations/calibration/): thresholds and uncertainty remain empirical choices.
+- [AgentDojo](/learning-stack/agents/safety/agentdojo/): attack success and benign completion must share a fixed harness.
+- [Undetected violations](/learning-stack/rl/reward-hacking/undetected-violations/): risk signals do not automatically observe actual harm.
+- [EchoMem](/learning-stack/evals/benchmarks/echomem/): stored private facts can be useful without being authorized for disclosure.
