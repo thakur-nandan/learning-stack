@@ -1,0 +1,86 @@
+---
+title: 'Chronos-3: translate context, then forecast the right quantity'
+description: Text-steered probabilistic forecasting, separate text-encoder costs and why horizon quantiles cannot be obtained by adding per-step quantiles.
+sidebar:
+  label: Chronos-3 (forecast steering)
+  order: 96
+paper:
+  kind: blog
+  authors: Amazon Chronos team
+  year: 2026
+  links:
+    blog: https://www.amazon.science/blog/introducing-chronos-3-steering-forecasts-with-natural-language
+    site: https://huggingface.co/amazon/chronos-3-base
+    code: https://github.com/amazon-science/chronos-forecasting
+  track: decisions
+  tier: extended
+  era: frontier
+  prereqs: [decisions/foundations/calibration, ir/embeddings/qwen3]
+  tags: [probabilistic-forecasting, structured-context, aggregation, decision-support]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 1, T: 2, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'Suppose exactly one unit is sold each week, with its sale day uniformly distributed across seven days. Derive each day''s median and expectation, the median weekly total, and the sum of the daily medians. Explain which aggregation identity remains valid.'
+    covers:
+      - 'Daily probability of zero is 6/7, so every daily median is zero; daily expectation is 1/7.'
+      - 'Weekly total is always one, so its median and expectation are one.'
+      - 'Daily medians sum to zero, unlike the median weekly total; expectations still sum to one without requiring independence.'
+  - type: mechanism
+    q: 'Explain why Chronos-3 translates domain context into a restricted event vocabulary before forecasting. Identify what is trained synthetically, what the text encoder contributes and where unsupported real-world assumptions can enter.'
+    covers:
+      - 'Synthetic events and templates produce aligned text–series training pairs; event markers associate statements with steps.'
+      - 'A frozen Qwen3-Embedding-0.6B encoder and projection convert translated statements into prefix tokens.'
+      - 'An external LLM translator maps domain language into that vocabulary; translation and context truth are separate failure surfaces.'
+  - type: design
+    q: 'You must forecast CPU demand during a planned traffic migration under a ten-second latency target. Design a comparison of Chronos-3 with and without translated context and an LLM-revised forecast, including resource and leakage checks.'
+    covers:
+      - 'Use only information known at the forecast origin; separate real from simulated migration scenarios.'
+      - 'Evaluate quantile loss, calibration and the horizon aggregate relevant to capacity decisions.'
+      - 'Include translation, retries, the extra text encoder and end-to-end latency/cost.'
+      - 'Audit irrelevant or false notes and distinguish GIFT-Eval train-portion exposure from fully decontaminated benchmarks.'
+---
+
+**Intuition.** A historical demand curve cannot reveal a planned migration that has not happened yet. Chronos-3 translates an operational note into a structured event description, conditions a forecasting model on it, and predicts either per-step uncertainty or a quantity over the whole horizon.
+
+**Sources and date.** [Amazon Science release](https://www.amazon.science/blog/introducing-chronos-3-steering-forecasts-with-natural-language), displayed **December 4, 2026**, with primary `datePublished` metadata **December 4, 21:43 UTC / December 5, 03:13 IST**, and [official model card](https://huggingface.co/amazon/chronos-3-base), checked December 6. This is **forecasting for decision support**, not a typed-choice decision-model API or a causal policy optimizer. All reported results are vendor-reported.
+
+**First read:** text steering and the aggregation example. Optional notebooks are not required.
+
+## Translate first, forecast second
+
+Synthetic-data generators insert events such as level shifts or spikes and describe them with templates. At inference, an LLM translates domain-specific context into that restricted vocabulary. A frozen **Qwen3-Embedding-0.6B** encoder plus projection converts statements into prefix tokens; binary event markers identify their relevant time steps.
+
+This makes the learning problem tractable, but a synthetic description being true by construction does not guarantee that a production note is true or correctly translated. Test irrelevant notes, uncertain events and contradictory context.
+
+The time-series model is an **encoder-only transformer**, using patches, time attention and group attention across series/covariates. It predicts non-crossing quantiles directly, rather than autoregressively generating a numeric forecast. An aggregation head predicts sum, maximum and minimum over the horizon.
+
+## The right aggregate is not a sum of medians
+
+**Toy example adapted from the release's intuition:** exactly one sale occurs per week on a uniformly random day. Every daily variable is zero with probability $6/7$, so each daily median is zero. Their medians sum to zero, although the weekly total is always one and has median one.
+
+Expectations still add:
+
+$$
+\mathbb{E}\!\left[\sum_{d=1}^{7}Y_d\right]
+=\sum_{d=1}^{7}\mathbb{E}[Y_d]
+=7(1/7)=1.
+$$
+
+The failure concerns **quantiles/medians**, not linearity of expectation. A direct horizon head targets the requested aggregate; it still needs calibration and does not automatically supply a coherent joint trajectory distribution.
+
+## Read the claims with their boundaries
+
+The official card lists five forecasting-model sizes, **25M–1.5B**, **32,768 time steps** of maximum context and **103 quantile levels**. The 473M Base model's file is about 947 MB, but text steering additionally downloads the **0.6B text encoder, about 1.2 GB**. Small forecasting weights alone are not the full text-enabled resource budget.
+
+On the vendor-developed **fev-text** benchmark of real and simulated scenarios, context reduces forecast error by **about 30% on average**. Base with an Opus 5.5 translator scores **59.1 skill**, versus **62.1 for Opus revision** and **61.7 for direct Opus forecasting**. Separately, elapsed-time measurement on **515 forecasts sampled from 44 tasks** finds roughly **12× faster** end-to-end forecasting than those Opus baselines. That timing subset is not established as the skill-score sample. LLM baselines use low reasoning effort; latency includes calls and retries.
+
+The blog estimates **27 versus 1,120 USD per 1,000 forecasts** for translation versus revision at its December pricing. This is a scoped operating point, not a universal cost ratio or equal-quality comparison.
+
+The card reports a **January 15, 2025 training cutoff** and value-based decontamination of fev-bench/TIME series. Some GIFT-Eval **training portions** remain in pretraining, while test portions are excluded; the card therefore calls it “pretrained” in that benchmark's terminology. Do not describe all three benchmarks as equally zero-shot by the same definition. Fine-tuning is listed as **coming soon**, not an available Chronos-3 feature.
+
+## Connections
+
+- [Calibration](/learning-stack/decisions/foundations/calibration/): choose a decision-relevant forecast and test its uncertainty, not only average error.
+- [Qwen3 embeddings](/learning-stack/ir/embeddings/qwen3/): an embedding model can encode structured context for a non-retrieval task.
+- [Routing and agents](/learning-stack/decisions/uses/routing-and-agents/): translation plus a specialized readout differs from letting an LLM generate the final decision.

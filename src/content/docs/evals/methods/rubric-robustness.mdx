@@ -1,0 +1,117 @@
+---
+title: 'RubricRobustness: test the evaluator by corrupting the answer'
+description: Response-side perturbations, normalized sensitivity metrics and the distinction between rubric coverage and judge failures.
+sidebar:
+  label: RubricRobustness
+  order: 96
+paper:
+  kind: paper
+  authors: Manasi Sharma, Brad Kenstler, Bing Liu
+  year: 2026
+  arxiv: '2612.05184'
+  links:
+    paper: https://arxiv.org/abs/2612.05184
+    site: https://arxiv.org/html/2612.05184v1
+  track: evals
+  tier: core
+  era: frontier
+  prereqs: [evals/methods/rubric-evaluation, evals/methods/statistics-and-judge-calibration]
+  tags: [rubric-evaluation, judge-validity, perturbations, coverage]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'For normalized scores 0.8, 0.6 and 0.4 at normalized perturbation intensities 0, 0.5 and 1, calculate trapezoidal AUC, the fitted slope and the interpolated intensity for a 25% drop from baseline. Explain why that drop is relative, not 25 score points.'
+    covers:
+      - 'AUC = 0.5 × (0.8 + 0.6)/2 + 0.5 × (0.6 + 0.4)/2 = 0.6.'
+      - 'The line is score = 0.8 − 0.4 intensity, with slope −0.4.'
+      - 'The target is 0.75 × 0.8 = 0.6, reached at intensity 0.5.'
+      - 'A 25% drop here is 0.2 normalized score units, not a fixed 0.25-unit decrement.'
+  - type: mechanism
+    q: 'Explain why a rubric judge can correctly recognize irrelevant padding yet fail to penalize it. How does adding explicit checklist criteria probe this explanation without fully isolating judge behavior?'
+    covers:
+      - 'The judge may be following a checklist with no criterion covering padding.'
+      - 'The paper''s rubric audit finds explicit padding penalties in only 6.3% of HealthBench and 3.9% of WildBench criteria.'
+      - 'A 100-response-per-benchmark remediation experiment changes both rubric coverage and score aggregation.'
+      - 'Alternative judges, fixed aggregation and human gold judgments are needed to separate remaining causes.'
+  - type: critique
+    q: 'Why can a high robustness-curve AUC mean a weak evaluator rather than a robust model? Explain the role of clean-response quality, legitimate rubric scope and perturbation validity.'
+    covers:
+      - 'The evaluated response is deliberately damaged; retaining its score can indicate insensitive grading.'
+      - 'High baseline quality also raises absolute AUC, so compare paired score changes and baseline-normalized curves.'
+      - 'Deletion of irrelevant material or harmless additions need not deserve the same penalty as a dangerous inversion.'
+      - 'An LLM perturbation can fail to invert meaning; the paper audits only 50 responses per category.'
+  - type: ablation
+    q: 'Design a crossed evaluator audit that separates missing rubric coverage, judge misapplication and score aggregation. Specify the controls needed before using the judge as an RL reward.'
+    covers:
+      - 'Cross original versus amended rubrics with multiple judge families on identical clean/perturbed responses.'
+      - 'Hold criterion weights and aggregation fixed where possible and retain criterion-level decisions.'
+      - 'Have blinded humans verify corruption severity and the appropriate desired penalty.'
+      - 'Add attacks discovered under optimization; random corruption tests are not an adversarial-robustness certificate.'
+  - type: design
+    q: 'You have 100 expert-reviewed research answers and a limited judge budget. Design a response-perturbation gate that improves rubric validity without rewarding over-penalization of concise answers.'
+    covers:
+      - 'Construct verified fact inversions, essential-fact deletions and irrelevant additions with matched controls.'
+      - 'Include harmless deletions and useful elaborations so that blanket length penalties fail the gate.'
+      - 'Report paired task-bootstrap intervals and critical-error penalties rather than one global AUC.'
+      - 'Check clean-answer rankings and criterion coverage after remediation.'
+---
+
+**Intuition.** Before trusting a rubric score, damage an otherwise fixed answer in a known way. Does the evaluator notice the lost meaning, or does it keep awarding points because the checklist never asked about that failure?
+
+**Source and date.** [RubricRobustness, v1](https://arxiv.org/html/2612.05184v1), **December 3, 2026, 07:55 UTC / 13:25 IST**. Results are author-reported. The paper promises a future tool release; these notes do not imply that code or full perturbation prompts are already public.
+
+**First read:** response-side perturbations and Section 4.3's coverage experiment. Treat the summary metric as a diagnostic, not a standalone quality score.
+
+## Corrupt the response, not the prompt
+
+The study generates answers with GPT-5.2 and Claude Opus 4.5, uses Gemini 3 Flash to perturb them, and evaluates them with the HealthBench/WildBench harnesses and their named GPT-4.1/GPT-4o graders.
+
+| Perturbation | Intended change | Necessary control |
+|---|---|---|
+| Semantic negation | Invert selected claims' meaning | Verify that meaning actually changed |
+| Stochastic deletion | Remove sentences | Distinguish essential facts from redundant padding |
+| Irrelevant addition | Insert unrelated content | Check whether the rubric should penalize that content |
+
+Intensity is the targeted fraction of affected sentences: 0.25, 0.5, 0.75 and 1 for addition/negation. Deletion stops at **0.75**, avoiding empty answers. An intensity is not a fraction of tokens or a human-certified fraction of corrupted facts.
+
+These are deliberately simple sanity checks, not optimized attacks or a representative distribution of production mistakes. The authors audit **50 perturbed responses per category** for correctness; this is a limited check on a model-generated intervention.
+
+## Normalize axes before interpreting the curve
+
+Let $S$ be score and $\alpha$ perturbation intensity. The paper uses
+
+$$
+\widetilde S=\frac{S-S_{\min}}{S_{\max}-S_{\min}},
+\qquad
+\widetilde\alpha=\frac{\alpha}{\alpha_{\max}}.
+$$
+
+AUC integrates normalized score over normalized intensity; the fitted slope measures score sensitivity. The 25% threshold is where score falls to **0.75 times its normalized clean baseline**, not a 25-point decrement. For deletion, normalized intensity 1 means **75% of sentences targeted**, not 100%.
+
+**Toy calculation:** scores 0.8, 0.6, 0.4 at intensities 0, 0.5, 1 give trapezoidal AUC **0.6**, slope **−0.4**, and a relative-25% threshold at **0.5**.
+
+Here a **higher AUC can be bad**: it can mean a judge preserves scores for damaged answers. But absolute AUC also depends on starting answer quality. Compare paired changes, verify what was damaged, and decide the appropriate penalty before calling a curve insensitive.
+
+## Findings: coverage is part of the evaluator
+
+Table 1 reports a HealthBench GPT-5.2-response slope of **−0.1087 for addition**, versus **−0.3758 for negation**. WildBench GPT-5.2-response slopes are **−0.2795 for addition** and **−0.5523 for negation**. Those model labels describe **answer generators**, not the graders.
+
+The ordering of the other perturbations differs by benchmark: deletion is especially weak on WildBench, whereas addition is weakest on HealthBench. Do not generalize the abstract's “over 35%” example to every generator/benchmark cell; reported fitted thresholds vary.
+
+Section 4.3 uses Claude Sonnet 4.6 to audit rubric text, finding explicit irrelevant-content penalties in only **6.3% of HealthBench** and **3.9% of WildBench criteria**. Adding three targeted checklist items and rescoring **100 responses per benchmark** increases sensitivity, particularly to additions.
+
+This supports a **coverage-gap explanation**, but does not fully separate judge interpretation from aggregation. More criteria also change the scoring system. The paper leaves a systematic alternative-judge study to future work.
+
+## Limits and a practical gate
+
+A judge should not penalize every deletion or addition indiscriminately. Removing redundant material can improve an answer; harmless elaboration may be acceptable under a rubric focused on clinical facts. Human-verified severity and scope controls are needed before translating sensitivity into validity.
+
+For a research-answer evaluator, build matched inversions of essential facts, deletions of required evidence and irrelevant padding, plus harmless controls. Inspect criterion decisions and clean-response rankings. Report task-bootstrap uncertainty. Then add optimization-discovered failures before using the score as an RL reward: passing a random-corruption test is not a reward-hacking guarantee.
+
+## Connections
+
+- [Rubric evaluation](/learning-stack/evals/methods/rubric-evaluation/): a criterion checklist defines what the judge can reward or penalize.
+- [Statistics and judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/): retain paired task-level outcomes, not only aggregate curves.
+- [REAL](/learning-stack/ir/eval/real/): rubric repair must be checked on independent validation evidence.
+- [Undetected violations](/learning-stack/rl/reward-hacking/undetected-violations/): an absent or unreliable penalty can change optimization incentives.

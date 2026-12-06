@@ -1,0 +1,114 @@
+---
+title: 'MiniMax M4: sparse attention, tiered KV and specialist consolidation'
+description: Official release evidence for compute–memory co-design, reported RL scaling and the distinction between a published report and released weights.
+sidebar:
+  label: MiniMax M4
+  order: 96
+paper:
+  kind: blog
+  authors: MiniMax team
+  year: 2026
+  links:
+    blog: https://www.minimax.io/blog/m4
+    paper: https://github.com/MiniMax-AI/MiniMax-M4/blob/main/docs/MiniMax_M4_Technical_Report.pdf
+    site: https://github.com/MiniMax-AI/MiniMax-M4
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [llm/efficiency/gqa, pretraining/architecture/native-sparse-attention, rl/pedagogy/opd-map]
+  tags: [mixture-of-experts, sparse-attention, kv-offload, agentic-rl]
+  minutes: 35
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'MiniMax reports 2.74 trillion total parameters and 66 billion active per token. Compute the active fraction and an illustrative two-byte full-weight payload. Explain why these quantities do not predict serving memory or throughput.'
+    covers:
+      - '66/2740 ≈ 0.0241, or 2.41% active per token.'
+      - '2.74 trillion × 2 bytes = 5.48 trillion bytes, or 5.48 decimal TB before overhead.'
+      - 'The payload is hypothetical unquantized storage, not the released or deployed format.'
+      - 'Inactive experts still require storage/access; KV, communication, precision and parallelism change serving costs.'
+  - type: mechanism
+    q: 'Explain how MSA2 and MFlashKV address different parts of the long-context bottleneck. What must a lookahead system know early enough for SSD offload not to add visible decode latency?'
+    covers:
+      - 'Multi-query KV sharing and sparse attention reduce the attention state/read workload.'
+      - 'MFlashKV retains hot blocks and indices in HBM while placing most KV on SSD.'
+      - 'The indexer selects layer n blocks during layer n−2; MFlashKV fetches that actual selection before attention consumes it.'
+      - 'Selection quality affects attention quality; bandwidth, concurrency and the overlap window determine whether selected blocks arrive in time.'
+  - type: critique
+    q: 'The official release compares M4 on Ascend 950DT with Kimi K3.1 on GB300 at 100 output tokens/s per user and reports 3× decoding throughput per chip. Specify what can be concluded and which crossed controls would be needed for a chip-efficiency claim.'
+    covers:
+      - 'It is a vendor-reported model–system comparison at a chosen per-user operating point, not a same-model chip comparison.'
+      - 'Kimi baseline data is attributed to SemiAnalysis; hardware, model and serving stacks differ.'
+      - 'Match context, concurrency, precision, accepted output quality, power and latency distributions.'
+      - 'Keep tokens/s per chip separate from tokens/s per user; total deployment throughput also requires accelerator counts.'
+  - type: ablation
+    q: 'Design an ablation that separates sparse-attention savings, KV offload and lookahead. Explain why an end-to-end speedup cannot be assigned to all three independently without additional measurements.'
+    covers:
+      - 'Hold weights, workload and hardware fixed; compare resident sparse KV, offload without lookahead and offload with lookahead.'
+      - 'Include a compatible dense-attention control only if model quality and training differences are accounted for.'
+      - 'Measure transferred bytes, cache misses, exposed stalls, HBM use and quality.'
+      - 'Savings interact: reducing selected bytes can make an offload schedule viable.'
+  - type: design
+    q: 'You need to choose between an M4 hosted API and an already released open-weight model for a private research agent. Design a comparison that respects the current artifact status and separates task progress from claims of recursive self-improvement.'
+    covers:
+      - 'M4 weights are promised, not available in the checked repository; an API is not an open-weight deployment.'
+      - 'Compare task quality, tail latency, total tool/token cost, privacy constraints and reproducible harness settings.'
+      - 'Use the same initial targets when comparing models as research editors, rather than inferring RSI from task gains.'
+      - 'Read the official report and independently audit high-stakes capability claims; vendor demonstrations are not deployment guarantees.'
+---
+
+**Intuition.** Long-context agent RL needs both large models and cheap rollouts. MiniMax M4 combines sparse attention with a tiered KV cache so that HBM capacity is not the only way to hold an agent's history. Domain specialists are trained separately and consolidated afterward.
+
+**Primary evidence.** [Official release](https://www.minimax.io/blog/m4), whose primary `datePublished` metadata is **December 4, 2026, 12:00 UTC / 17:30 IST**, and its linked [official repository](https://github.com/MiniMax-AI/MiniMax-M4). The repository contains a [technical-report PDF](https://github.com/MiniMax-AI/MiniMax-M4/blob/main/docs/MiniMax_M4_Technical_Report.pdf) but says **“We will release the weights soon.”** Verified December 6: this is a report/API release, **not yet a released open-weight model**.
+
+These notes use the official release and repository summary, the linked report's **Figures 1b, 6 and 11** for throughput units and prefetch timing, and the separately curated [Forge V2 systems article](/learning-stack/rl/frontier/forge-v2/). The report's full benchmark and ablation suite is not reproduced here. All empirical claims are **vendor-reported**, not independently reproduced.
+
+**First read:** attention/cache co-design, then cost boundaries and release status. Skip the showcase videos initially.
+
+## Separate active compute from stored weights
+
+The official release describes a natively multimodal MoE with **2.74T total parameters**, **66B active per token**, a **1M-token context window**, and **68 sparse-attention layers**.
+
+The active fraction is
+
+$$
+66/2740\approx0.0241=2.41\%.
+$$
+
+That is a compute-accounting clue, not permission to store only 2.41% of the model. Experts inactive for one token can be needed for later tokens.
+
+**Illustrative storage calculation, not a deployment measurement:** two bytes per full parameter would give **5.48 decimal TB** of weight payload. Real quantized formats, sharding, metadata, replicated components, KV and workspaces change memory requirements. Do not compare the active count directly with a dense model's resident memory.
+
+## MSA2 selects; MFlashKV places and prefetches
+
+| Component | Role | Boundary |
+|---|---|---|
+| KV-sharing multi-query attention | Reduces duplicated KV across query heads | Not the same as reducing the number of stored context positions |
+| Fine-grained sparse attention and indexing | Chooses a subset of history to read | Approximate selection can affect quality |
+| MFlashKV | Keeps hot KV blocks/indices in HBM and most KV on SSD | Storage is moved, not eliminated |
+| Two-layer lookahead | Selects layer n blocks during layer n−2 and overlaps their loading with preceding computation | Selected blocks must all be ready before attention consumes them |
+
+The release claims **4× lower per-token KV requirements** relative to the previous version. Separately, report **Figure 6** measures **sparse-attention kernel TFLOP/s**: MSA2 achieves **4.48× FP8 prefill** and **8× FP8 decode** relative to the MSA kernel normalized to 1×. These are attention-kernel results, **not end-to-end served-token throughput multipliers**.
+
+The claim of hiding SSD reads means that their time is overlapped, not that SSD has HBM latency. Report **Figure 11** uses the actual early indexer selection, not a speculative guess at a later selection; attention waits for all selected blocks. An HBM cache miss triggers a fetch, and insufficient bandwidth or a short overlap window can expose a stall. Selection quality is a separate model-quality concern. Measure tail latency and cache-miss behavior, not only average throughput.
+
+## Read the cross-hardware comparison correctly
+
+At **100 output tokens/s per user**, MiniMax reports **3× decoding throughput per chip** for M4 on Ascend 950DT versus Kimi K3.1 on GB300, with Kimi baseline data attributed to SemiAnalysis. Report **Figure 1b** labels the M4 point **1,589 tokens/s per chip**. Total deployment throughput cannot be inferred without accelerator counts.
+
+That compares **different models, chips and systems**. It does not prove Ascend is intrinsically three times faster, nor that one user receives three times 100 tokens/s. A causal chip comparison would cross model with hardware under matched precision, context, concurrency and quality, and report power and tail latency.
+
+## RL scaling and consolidation
+
+The release reports RL compute equivalent to **20% of pretraining compute**, specialist training across **28 domains**, and consolidation into one model. The official repository identifies the consolidation method as **multi-teacher on-policy distillation**; the release identifies **CISPO** as the RL algorithm.
+
+[Forge V2](/learning-stack/rl/frontier/forge-v2/) supplies the more detailed infrastructure account. Numerical agreement between trainer and rollout engines is different from on-policy freshness: a correctly scored old policy can still generate stale trajectories.
+
+The launch discusses early M4 versions assisting subsequent R&D. This is evidence of model-assisted development, not a controlled demonstration that improved models become better improvers. Do not infer recursive self-improvement from a benchmark increase or an impressive one-off software showcase.
+
+## Connections
+
+- [GQA / MQA](/learning-stack/llm/efficiency/gqa/): sharing KV heads versus selecting or relocating KV positions.
+- [Native Sparse Attention](/learning-stack/pretraining/architecture/native-sparse-attention/): trainable selection and hardware execution are separate design decisions.
+- [OPD map](/learning-stack/rl/pedagogy/opd-map/): consolidating specialists differs from training every capability in one joint RL policy.
+- [How to read reports](/learning-stack/agents/tech-reports/): artifact availability and vendor-chosen cost boundaries belong beside headline results.

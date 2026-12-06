@@ -1,0 +1,117 @@
+---
+title: 'Recurloop: preserve token identity while carrying hidden history'
+description: Two-axis recurrence, asymmetric residual streams, finite-pass training and the memory cost of train-aligned decoding.
+sidebar:
+  label: Recurloop (depth + token loops)
+  order: 96
+paper:
+  kind: paper
+  authors: Wenjun Feng, Yifei Shen, Hao Liu, Jinbo Sun, Haoxiang Guan, Guang Liang, Xiaoqian Cheng, Zhouchen Lin, Bin Shao, Jiyan He
+  year: 2026
+  arxiv: '2612.03907'
+  links:
+    paper: https://arxiv.org/abs/2612.03907
+    site: https://arxiv.org/html/2612.03907v1
+    code: https://github.com/zgcagi/Recurloop
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/recycler, pretraining/architecture/looped-transformers]
+  tags: [recurrent-depth, hidden-state-feedback, kv-cache, compute-efficiency]
+  minutes: 40
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In a simplified two-stream input, let stream 1 be e and stream 2 be e + 0.3a. Derive linear combinations recovering a and e. Explain why two copies of e + 0.15a do not provide the same separation at entry.'
+    covers:
+      - 'Subtracting stream 1 from stream 2 gives 0.3a; dividing by 0.3 recovers a, while stream 1 already gives e.'
+      - 'Identical mixtures supply only one independent observation of the two unknown vectors.'
+      - 'This is an algebraic illustration of routing freedom, not a proof that token/history vectors are independent or that training recovers them exactly.'
+  - type: mechanism
+    q: 'Explain how Recurloop combines within-token shared-depth computation with cross-token feedback while keeping sequence positions parallel during training. Distinguish the number of Core iterations T from the number of feedback passes K.'
+    covers:
+      - 'Each pass uses T iterations of the shared Core; extra passes consume right-shifted preceding-pass states.'
+      - 'Pass 1 uses zero feedback; at pass k, position t receives the state from position t−1 in pass k−1.'
+      - 'The two input streams preserve an unperturbed token embedding alongside a gated, RMS-rescaled history perturbation.'
+      - 'Finite K implements a limited feedback horizon, not the ideal indefinitely token-recurrent update.'
+  - type: ablation
+    q: 'Why is merely widening a residual stream an inadequate control for Recurloop? Propose matched tests of identical mixtures, separated inputs and asymmetric augmentation, and explain what linear probes can and cannot establish.'
+    covers:
+      - 'Identical mixtures can collapse the entry routing even when subsequent sublayers diverge.'
+      - 'Match token budget, FLOPs, Core depth, optimizer and feedback schedule; the paper compares these stream designs.'
+      - 'Token/history recoverability probes diagnose retained information but do not by themselves prove a causal performance explanation.'
+  - type: critique
+    q: 'The paper reports up to 2.39× training-FLOP efficiency and two-pass Parallel KV retaining 87–93% of standard single-pass Recurloop decode speed. Explain why neither number makes full-prefix decoding universally cheaper than a one-pass model.'
+    covers:
+      - 'The 2.39× figure is a matched validation-loss training comparison in a fixed-data experiment; fresh-data results are separate.'
+      - 'Parallel KV retains K caches and executes K passes per token, increasing cache storage and decode FLOPs.'
+      - 'Batching can amortize weight reads in memory-bound decoding; speed depends on hardware, context and batch size.'
+      - 'Public-model scores do not establish matched training compute when another model''s budget is undisclosed.'
+  - type: design
+    q: 'A serving worker can hold 12 GiB of KV data, and a one-pass request uses 4 GiB. Compare two-pass full-prefix decoding with one-pass cached decoding under this simplified cache-only budget, and design a quality–throughput evaluation.'
+    covers:
+      - 'Ignoring all other memory, one-pass fits three requests; two-pass uses 8 GiB per request and fits one.'
+      - 'Real capacity must also reserve weights, workspaces and allocator overhead.'
+      - 'Measure task quality, tokens per second per user, aggregate throughput and memory at several context lengths.'
+      - 'Contrast finite-horizon full-prefix decoding with the unbounded feedback recurrence of one-pass generation.'
+---
+
+**Intuition.** A hidden state can carry useful history into the next token, but adding it directly to the new token embedding can erase what the new token is. Recurloop keeps a clean token stream and a second, history-augmented stream, allowing learned routing to separate and combine them.
+
+**Source and date.** [v1](https://arxiv.org/html/2612.03907v1), **December 2, 2026, 14:25 UTC / 19:55 IST**. Delayed full-method curation on December 6 after HF's December 4 listing; this is not a new December 6 publication.
+
+**First read:** Figures 2 and 6, then the matched controls. Skip the fused-engine details initially.
+
+## Two axes of reuse
+
+**Vertical recurrence** applies the same Core layers repeatedly within a token. **Horizontal feedback** carries a preceding token's hidden state into the current token. Their counts are separate: $T$ Core iterations versus $K$ feedback passes.
+
+The actual feedback is projected, token-gated, RMS-normalized and rescaled to the detached RMS magnitude of the token embedding. At entry, two streams stack as
+
+$$
+b_t=[e_t,\;e_t+0.3a_t],
+$$
+
+where $e_t$ is the current embedding and $a_t$ the processed history. Dynamic Hyper-Connections mix streams around attention and feedforward sublayers. The first stream is unperturbed **at entry**, not guaranteed to remain untouched through all layers.
+
+**Algebraic illustration:** subtract the first input from the second to obtain $0.3a_t$. Two identical mixtures instead provide only one independent observation of token and history. This explains available routing freedom, not a theorem that arbitrary learned representations remain linearly independent.
+
+The paper's same-backbone comparisons find that naive single-stream Recycler and Full-bandwidth adaptations trail the plain Looped baseline. Equal-mixture two-stream inputs also lose useful separability. Probes support the information-fusion account, but recoverability alone is not a causal intervention.
+
+## Finite passes preserve sequence-parallel training
+
+For a pass operator $F$ containing $T$ Core iterations,
+
+$$
+h^{[1]}=F(E,0),\qquad
+h^{[k]}=F(E,\operatorname{ShiftRight}(h^{[k-1]})).
+$$
+
+Training adds small feedback jitter, omitted here for clarity, and zeros feedback at document/sequence boundaries. Positions within a pass are parallel, while passes are sequential. Default training uses a periodic **7:1 schedule of two- and three-pass steps**.
+
+For $K\geq2$, prediction losses supervise passes 2 through $K$ and average over those passes. Pass 1 still receives gradients through its feedback contribution. Backpropagation through each pass's Core is truncated to at most the final four iterations, while input-injection and feedback gradients remain.
+
+## The decoding trade-off
+
+| Mode | Feedback during generation | Cache and computation |
+|---|---|---|
+| Single-pass cached | Carries the previous generated token's final state, rolling recurrence forward indefinitely | One pass's iteration-specific cache |
+| Full-prefix / Parallel KV | Reproduces the finite-$K$ training horizon | $K$ caches and $K$ passes per generated token |
+
+At token position $t$, pass $k$ depends on the **previous position's** pass-$k-1$ state, not on another pass at the same position. Those states are already available, so the $K$ current-token passes can run concurrently as a batch. This avoids recomputing the entire prefix, but not the extra FLOPs or cache storage.
+
+**Hypothetical capacity example:** if a one-pass request uses 4 GiB of KV and the KV-only budget is 12 GiB, three one-pass requests fit. Two-pass requests use 8 GiB each, so only one fits. Actual serving also reserves weights, workspaces and allocator overhead.
+
+## Results and limits
+
+The authors test **113M, 400M, 766M and 1.3B unique parameters**, comparing standard, looped and Recurloop models with shared tokenizers and fixed datasets at each scale. Token-matched and FLOP-matched comparisons answer different questions; cheaper baselines may repeat the finite dataset under FLOP matching.
+
+The **2.39× training-FLOP efficiency** claim comes from matching the 400M looped baseline's terminal loss at **0.418× its FLOPs**. A separate no-repetition 113M experiment reports **2.0×**. H100 iso-loss wall-clock improvements are **1.64–1.85×**, not the same metric.
+
+**Two-pass full-prefix / Parallel KV** decoding adds **7.6 points on the 1.3B four-task generation mean** relative to standard single-pass Recurloop, while retaining **87–93% of its batch-1 decode speed** across the reported model sizes. These figures are not general K-pass results: the 1.3B three-pass mean improves by **5.0 points** instead. These are hardware/protocol-specific results, not zero-overhead inference. Public comparisons with Qwen3.5-2B-Base cannot establish iso-training-compute superiority because its training budget is unpublished.
+
+## Connections
+
+- [Recycler](/learning-stack/pretraining/architecture/recycler/): horizontal feedback without the same combined depth/stream design.
+- [Looped-transformer map](/learning-stack/pretraining/architecture/looped-transformers/): shape, optimizer and residual controls still matter.
+- [GQA](/learning-stack/llm/efficiency/gqa/): distinguish sharing attention heads from retaining separate feedback-pass caches.

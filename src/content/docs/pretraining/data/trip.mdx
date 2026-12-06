@@ -1,0 +1,119 @@
+---
+title: 'TRIP: train thoughts to improve text prediction'
+description: Alternating likelihood-reward RL and thought-conditioned pretraining, with a Jensen bound and explicit data-versus-compute caveats.
+sidebar:
+  label: TRIP (thoughtful prediction)
+  order: 96
+paper:
+  kind: paper
+  authors: Jack Hsieh, Neil Band, Tengyu Ma, Tatsunori Hashimoto
+  year: 2026
+  arxiv: '2612.05253'
+  links:
+    paper: https://arxiv.org/abs/2612.05253
+    site: https://arxiv.org/html/2612.05253v1
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/scaling/data-constrained-scaling, rl/rlhf/rloo]
+  tags: [data-efficiency, likelihood-rewards, pretraining, reasoning]
+  minutes: 40
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Two equally likely thoughts give a fixed next chunk probabilities 0.2 and 0.8. Compute the marginal negative log-likelihood and expected conditional negative log-likelihood in nats, derive their ordering, and explain what TRIP optimizes.'
+    covers:
+      - 'Marginal probability is 0.5, giving −ln(0.5) ≈ 0.6931 nats.'
+      - 'Expected conditional NLL is −0.5 ln(0.2) − 0.5 ln(0.8) ≈ 0.9163 nats.'
+      - 'Convexity of negative log gives a Jensen upper bound; the gap is about 0.2231 nats.'
+      - 'TRIP minimizes the expected conditional NLL bound, not an exactly evaluated marginal NLL.'
+      - 'That is the likelihood-only objective; implemented RL also penalizes long thoughts.'
+  - type: mechanism
+    q: 'Explain why training a predictor to use initial thoughts before treating its likelihood as an RL reward changes the learning signal for the thinker. Identify which parameters and tokens receive gradients in each phase.'
+    covers:
+      - 'Warmstart teaches the predictor to exploit thoughts rather than rewarding a policy against a predictor that ignores them.'
+      - 'During CPT the thinker is frozen and only continuation tokens receive cross-entropy loss.'
+      - 'During RL the predictor is frozen and log-likelihood of the true continuation rewards thought tokens through RLOO.'
+      - 'The implemented reward averages over eight continuation tokens and subtracts a separate thought-length penalty.'
+      - 'The thinker sees the prefix, not the true future chunk, when generating a thought.'
+  - type: ablation
+    q: 'Design a matched ablation separating predictor warmstart, frozen reward scoring and alternating CPT. Explain which failure patterns would support the paper''s account of thought collapse rather than merely insufficient RL compute.'
+    covers:
+      - 'Compare an untrained predictor with a warmstarted one at identical rollout and update budgets.'
+      - 'Track thought length, conditional prediction loss and whether the predictor uses the thought; Appendix D studies collapse without suitable predictor training.'
+      - 'Contrast a frozen predictor during RL with shared updating parameters; changing the reward function is a separate intervention.'
+      - 'Retain a tuned thoughtless CPT baseline and held-out documents.'
+  - type: critique
+    q: 'TRIP reports a 1.94× unique-token efficiency multiplier. Explain why this does not imply 1.94× cheaper training, faster inference, or a demonstrated improvement on downstream reasoning benchmarks.'
+    covers:
+      - 'The multiplier comes from fitting standard CPT loss versus unique target-domain tokens.'
+      - 'Thought generation, two model roles and repeated CPT/RL add compute; evaluation also generates thoughts.'
+      - 'Reported loss is a sampled estimate of the thoughtful NLL upper bound.'
+      - 'The study uses data-constrained continued pretraining, not a frontier-scale from-scratch run or a demonstrated downstream transfer result.'
+  - type: design
+    q: 'With 40 million unique domain tokens and a fixed GPU budget, design a comparison between TRIP, tuned repeated CPT and synthetic rephrasing. Specify leakage controls and the measurements needed to select a deployable recipe.'
+    covers:
+      - 'Match total compute, including thoughts, teacher calls, warmstart and hyperparameter search.'
+      - 'Reserve document-disjoint validation; exclude the RL reward documents from intermediate predictor CPT.'
+      - 'Report both unique-token and compute efficiency, thought-conditioned loss and downstream tasks.'
+      - 'Measure serving latency and whether the gain remains when the deployed model cannot generate thoughts.'
+---
+
+**Intuition.** A difficult continuation may become easier to predict after a useful intermediate thought. TRIP trains one model to write such thoughts and another to use them. The reward is not whether the thought sounds good: it is how much probability the predictor gives the actual next text.
+
+**Source and date.** [Thoughtful Prediction for Data-Efficient Pretraining, v1](https://arxiv.org/html/2612.05253v1), submitted **December 3, 2026, 08:40 UTC / 14:10 IST**. All empirical results below are author-reported.
+
+**First read:** the alternating procedure, the bound and the evaluation boundary. Skip the detailed hyperparameter grids initially. This is **data-constrained continued pretraining**, not a from-scratch frontier run.
+
+## Two roles, one continuation objective
+
+The **thinker** receives a document prefix and samples a thought. The **predictor** receives that prefix plus the thought and predicts the next chunk. The thinker does not receive that future chunk when producing its thought; the training system uses the true chunk to compute reward.
+
+| Phase | Frozen role | Updated role | Supervision |
+|---|---|---|---|
+| Warmstart CPT | Initial thinker | Predictor | Cross-entropy on true continuation tokens; none on thought tokens |
+| RL | Warmstarted predictor | Thinker | True chunk's conditional log-likelihood, with RLOO |
+| Next CPT | Improved thinker | Predictor | Fresh thoughts as context; continuation-only cross-entropy |
+
+Without warmstart, a predictor that cannot use thoughts is an unreliable reward for improving them. Appendix D examines short, uninformative thought collapse under unsuitable predictor setups.
+
+**Important implementation detail:** each CPT phase restarts the predictor from its original pre-warmstart checkpoint, not the previous predictor. A fixed 1M-token RL subset is excluded from intermediate predictor CPT, preventing the reward model from simply memorizing those documents. The final CPT includes the whole training corpus. Replay web documents are trained without thoughts.
+
+## What the likelihood bound actually says
+
+Let $c$ be a future chunk, $u$ its prefix, $z$ a thought, $q_\phi(z\mid u)$ the thinker and $p_\theta(c\mid u,z)$ the predictor. The marginal model averages over possible thoughts. For one chunk,
+
+$$
+-\log \mathbb{E}_{z\sim q_\phi}[p_\theta(c\mid u,z)]
+\;\leq\;
+\mathbb{E}_{z\sim q_\phi}[-\log p_\theta(c\mid u,z)].
+$$
+
+This is Jensen's inequality for the convex negative logarithm. TRIP minimizes the **right-hand upper bound**, summed over chunks; the first chunk uses ordinary prediction.
+
+**Toy example, not a paper result:** two equally probable thoughts assign probabilities 0.2 and 0.8. Marginal NLL is $-\ln 0.5=0.6931$ nats; the bound is $-0.5\ln 0.2-0.5\ln 0.8=0.9163$ nats. Averaging more independent one-thought NLL estimates reduces variance but does not tighten this Jensen bound. A different estimator that averages probabilities before taking the logarithm can tighten a multi-sample bound.
+
+With the predictor fixed, the **idealized likelihood-only** thinker reward is $r_i=\log p_\theta(c\mid u,z_i)$ and its leave-one-out advantage is
+
+$$
+A_i=r_i-\frac{1}{G-1}\sum_{j\ne i}r_j.
+$$
+
+In that idealized form, predictor CPT and thinker RL optimize different parameter blocks of the same bound. **The implemented reward differs:** Appendix A.8 divides the eight-token chunk's summed log-likelihood by eight and subtracts a thought-length penalty. The penalty rises from zero at 2,048 thought tokens to 0.1 at 2,560; longer rollouts are clipped and retained with the maximum penalty. Thus equal-likelihood thoughts can receive different advantages, and implemented RL includes a regularizer beyond the bound.
+
+The paper uses fully on-policy RLOO without reward-standard-deviation normalization or variable-length normalization of the loss. A fixed division by eight is not thought-length normalization, and neither is the separate length penalty. Stochastic updates are not a guarantee of monotonic improvement on unseen documents.
+
+## Results and the resource boundary
+
+The main setup takes 4,096-token windows from statistical-ML papers, with **40M, 80M or 160M unique training tokens** and a fixed **20M-token validation set**. Thoughts precede each eight-token chunk after the first. Predictor/thinker pairs use Qwen3 base/post-trained variants at 4B or 8B, so “matched capability” does not mean identical initialization or no prior post-training.
+
+The authors report **1.94× unique-token efficiency** in the main case, **3× at 8B**, and **2.36× after a second RL–CPT round** in the 40M-token, 4B setting. These are fitted equivalents to a tuned, repeated thoughtless CPT baseline's validation loss, not measured compute or wall-clock savings.
+
+TRIP evaluates with generated thoughts and one sampled thought per chunk, estimating the NLL bound rather than exact marginal NLL. Thought generation and two role checkpoints have real costs. The paper leaves downstream transfer as future work; lower corpus prediction loss is not proof of improved deployed task performance.
+
+## Connections
+
+- [Data-constrained scaling](/learning-stack/pretraining/scaling/data-constrained-scaling/): unique data and total training compute are different axes.
+- [RLOO](/learning-stack/rl/rlhf/rloo/): other sampled thoughts provide an action-independent baseline.
+- [Generative curriculum](/learning-stack/pretraining/data/generative-curriculum/): changing data order differs from changing the prediction computation.
+- [Loss and capability pacing](/learning-stack/pretraining/scaling/loss-and-capability-pacing/): compare losses only when the prediction and evaluation procedures match.

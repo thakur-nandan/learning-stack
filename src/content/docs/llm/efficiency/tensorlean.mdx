@@ -1,0 +1,117 @@
+---
+title: 'TensorLean: verify the kernel contract, not just sample outputs'
+description: Symbolic PTX verification separates race freedom, termination, tensor semantics and floating-point tolerance.
+sidebar:
+  label: TensorLean (kernel correctness)
+  order: 96
+paper:
+  kind: paper
+  authors: Wei Qiang, Ganxiang Yang, Yi Rong, Ronghui Gu
+  year: 2026
+  arxiv: '2612.05654'
+  links:
+    paper: https://arxiv.org/abs/2612.05654
+    site: https://arxiv.org/html/2612.05654v1
+    code: https://github.com/TensorLean/TensorLean
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [llm/efficiency/flashattention, llm/efficiency/gqa]
+  tags: [formal-verification, gpu-kernels, floating-point, ptx]
+  minutes: 40
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In TensorLean''s simplified KV-cache example, set D = r = 80, padded head dimension 96, loop index i = 2 and odd thread parity. Compute col = 16i + 8, then left = col + r/2 and right = col + D/2 on the non-rotation branch. Explain the faulty write.'
+    covers:
+      - 'col = 40 passes the buggy col < D guard but fails the intended col < D/2 guard.'
+      - 'left = right = 80; right < D suppresses only the right write.'
+      - 'Unchecked left writes at head × 80 + 80, the next head''s first slot, from padded shared memory.'
+      - 'A shape-specific bounds error can corrupt later attention without crashing the kernel.'
+  - type: mechanism
+    q: 'Explain why TensorLean proves race freedom and termination before functional correctness. What assumptions let a symbolic happens-before graph reduce weak-memory executions to sequential reasoning?'
+    covers:
+      - 'A sound, acyclic happens-before graph plus data-race freedom supports the weak-memory reduction in Theorem 2.'
+      - 'Conflicting accesses must be appropriately synchronized; unrelated memory updates can commute.'
+      - 'Loop ranking functions and fed, acyclic synchronization dependencies address liveness separately.'
+      - 'Race freedom alone does not prove an algorithm computes the intended tensor function.'
+  - type: critique
+    q: 'Why does a proof over exact reals not establish correctness of a low-precision attention kernel? Describe the additional numerical contract and the limitations of a verified tolerance.'
+    covers:
+      - 'Actual PTX operations round; reductions, conversions and quantization accumulate error.'
+      - 'TensorLean infers round-off bounds and checks them against user-specified tolerances.'
+      - 'Input-domain assumptions, modeled instructions and specification correctness remain part of the guarantee.'
+      - 'A permissive tolerance or wrong tensor specification can validate behavior that is unsuitable for the model.'
+  - type: ablation
+    q: 'Compare random differential testing, concurrency-only verification and TensorLean for a kernel that is race-free but writes the wrong KV head at an uncommon shape. Specify the evidence each method could provide.'
+    covers:
+      - 'Differential tests can expose the bug if they cover the triggering shape, inputs and execution, but do not prove universal absence.'
+      - 'Concurrency verification alone need not detect a wrong, consistently ordered address.'
+      - 'Functional verification ties final memory to a tensor-level specification across the supported domain.'
+      - 'Retain tests for hardware/compiler integration even when a modeled PTX instance is proved.'
+  - type: design
+    q: 'Your team deploys a fused attention kernel with many shape specializations and can afford one week of verification work. Design a release gate combining tensor specifications, supported-instance proofs and targeted tests.'
+    covers:
+      - 'Define valid shapes, layouts, launches and numerical tolerances before accepting proofs.'
+      - 'Prioritize high-use and irregular padded shapes; track unsupported instructions and proof failures explicitly.'
+      - 'Distinguish unique root-cause bugs from affected compiled instances.'
+      - 'Test the deployed compiler/driver/hardware combination and do not label unproved instances correct.'
+---
+
+**Intuition.** A GPU kernel can be fast and usually match a reference while silently writing the wrong cache slot on one padded shape. TensorLean asks whether compiled PTX satisfies an explicit tensor contract across its supported input, launch and schedule domain, rather than whether sampled runs look plausible.
+
+**Source and date.** [TensorLean, v1](https://arxiv.org/html/2612.05654v1), submitted **December 3, 2026, 13:13 UTC / 18:43 IST**. Results are author-reported. The paper links [Lean formalization and proofs](https://github.com/TensorLean/TensorLean).
+
+**First read:** the KV-cache example and the four proof obligations. Skip the detailed PTX semantics on a first pass.
+
+## Four different correctness questions
+
+| Obligation | What it rules out | What it does not establish alone |
+|---|---|---|
+| Data-race freedom | Unsynchronized conflicting memory accesses | Correct indexing or tensor arithmetic |
+| Termination | Infinite loops or permanently blocked waits under modeled progress assumptions | Correct output |
+| Functional correctness over reals | A final-memory computation inconsistent with the specification | Acceptable floating-point error |
+| Floating-point bounds | Error exceeding a specified numerical tolerance | That the tolerance or specification meets the model's needs |
+
+TensorLean builds a **symbolic happens-before graph**, representing ordering constraints between thread and asynchronous-engine operations. Under a sound, acyclic graph and race freedom, Theorem 2 reduces PTX weak-memory executions to sequentially consistent executions with the same final memory. This is conditional on the formalized semantics and their assumptions, not a claim about arbitrary buggy hardware.
+
+It then uses symbolic memory push/pull reasoning and SMT solving for tensor-level functional correctness. Inductive round-off bounds extend real-arithmetic reasoning to the floating-point PTX contract. Tile-loop invariants are inferred where supported; developer assertion hints are **proved before being assumed**, not trusted shortcuts.
+
+## Work through a real indexing failure
+
+Figures 1–2 simplify a FlashAttention-3 KV append bug. Let key dimension and rotary dimension both be 80, with padded compile-time head dimension 96. The odd-parity thread in loop iteration 2 gets
+
+$$
+\mathrm{col}=16(2)+8=40.
+$$
+
+The buggy guard checks $\mathrm{col}\lt D$, so 40 passes. The non-rotation branch computes
+
+$$
+\mathrm{left}=40+80/2=80,\qquad
+\mathrm{right}=40+80/2=80.
+$$
+
+Only the right write is checked against $D$. The unchecked left write uses offset $\mathrm{head}\cdot80+80=(\mathrm{head}+1)\cdot80$: the next head's beginning. Shared-memory padding is copied into another head's KV cache and can corrupt later attention without an immediate crash. The intended guard is $\mathrm{col}\lt D/2$.
+
+The lesson is not “every attention kernel is broken.” It is that padding, layout and launch assumptions belong in the contract; tests focused on conventional shapes can miss them.
+
+## Results: instances are not unique bugs
+
+The paper evaluates **2,078 compiled instances covering 143 kernels** across FlashAttention-2/3/4, DeepGEMM and Liger Kernel. It supports **2,068 instances**, proves **1,180 correct**, and reports **66 unique previously unknown bugs affecting 888 other supported instances**.
+
+The accounting is $1{,}180+888+10=2{,}078$: the ten unsupported instances are not proved correct or included among those affected supported instances. Do not turn 888 into a unique-bug count or replace 66 with a secondary report's larger number.
+
+Reported proof time is **40 seconds median**, at most **78 minutes per instance**. This excludes any assumption that specification writing, hints and integration cost nothing; the reported proof-to-code ratio spans **0.1:1–0.5:1**.
+
+## What the guarantee does not cover
+
+A proof is relative to supported PTX operations, valid input/launch preconditions, tensor specifications, numerical tolerances and progress assumptions. It does not verify the entire training stack, compiler pipeline, driver or downstream model behavior. Nor does “within tolerance” mean bitwise equality.
+
+Keep differential, boundary-shape and integration tests. Formal verification and testing cover different failure surfaces, and an unsupported instance is an explicit coverage gap rather than a silent success.
+
+## Connections
+
+- [FlashAttention](/learning-stack/llm/efficiency/flashattention/): reducing memory traffic still requires correct tiling and synchronization.
+- [GQA](/learning-stack/llm/efficiency/gqa/): KV head indexing is part of semantics, not just memory accounting.
+- [Forge V2](/learning-stack/rl/frontier/forge-v2/): numerical train–rollout alignment and kernel correctness are complementary contracts.
