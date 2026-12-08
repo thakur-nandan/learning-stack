@@ -1,0 +1,85 @@
+---
+title: 'Cohere Transcribe 2: open ASR and timestamp boundaries'
+description: A 2B/450M speech-recognition release, same-encoder timestamps and the distinction between WER, timing resolution and downstream fidelity.
+sidebar:
+  label: Cohere Transcribe 2
+paper:
+  kind: blog
+  authors: Cohere team
+  year: 2026
+  links:
+    blog: https://cohere.com/blog/transcribe-2
+    site: https://huggingface.co/CohereLabs/cohere-transcribe-2.0
+  track: pretraining
+  tier: extended
+  era: frontier
+  prereqs: [agents/tech-reports]
+  tags: [speech-recognition, open-weights, timestamps, evaluation]
+  minutes: 20
+  rubric: { F: 0, S: 1, L: 1, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In an illustrative 1,000-word reference transcript, ASR produces 20 substitutions, ten deletions and five insertions. Compute WER and explain why that value cannot establish correct product names, speaker attribution or 10 ms timestamp accuracy.'
+    covers:
+      - 'WER is (20 + 10 + 5)/1000 = 3.5%.'
+      - 'Aggregate word errors do not identify which words failed; rare entities can matter disproportionately downstream.'
+      - 'Speaker attribution and time alignment require separate labels and metrics.'
+      - 'Timestamp grid resolution is not an empirical error bound.'
+  - type: mechanism
+    q: 'How does the release reuse an audio encoder for text and timestamps, and why do quiet-point chunking and a live wrapper not make the underlying long-audio pipeline inherently streaming?'
+    covers:
+      - 'A FastConformer encoder feeds a lightweight grouped-query-attention text decoder and timestamp heads.'
+      - 'CTC-based alignment and boundary prediction share encoded audio rather than requiring a separate acoustic aligner.'
+      - 'Audio beyond 35 seconds is chunked at quiet points and reassembled, with boundary and context trade-offs.'
+      - 'A streaming user interface can wrap a chunked model; latency and incremental revision behavior must be measured independently.'
+  - type: design
+    q: 'You must choose the 2B or 450M Nano model for indexing noisy multilingual meetings on one GPU. Design a quality–cost test that respects the fourteen-language scope and avoids treating vendor throughput as interactive latency.'
+    covers:
+      - 'Use representative languages, noise, accents and domain entities; compare WER and entity fidelity at matched normalization.'
+      - 'Measure timestamp error, unaligned words, long-recording boundaries and separately evaluated speaker attribution if required.'
+      - 'Measure memory, batching, real-time factor and end-to-end delay under the actual hardware and concurrency.'
+      - 'Separate clean versus verbatim modes and test explicit language hints for clips under four seconds.'
+---
+
+**Intuition.** A transcript can have low average word error and still corrupt the one entity a search system needs. Word timestamps help indexing, but their output grid is not a promise of timing accuracy.
+
+**Primary evidence:** Cohere's **December 7, 2026** [release article](https://cohere.com/blog/transcribe-2), [2B model card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) and linked [450M Nano card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano). Both are available open weights under **Apache-2.0**. All benchmark results here are **vendor-reported**.
+
+**First read:** model scope and evaluation boundaries. Skip leaderboard comparisons unless deploying speech ingestion.
+
+## Architecture and input contract
+
+The models recognize speech in **14 languages**, taking 16 kHz mono audio and producing text with optional word timestamps. They are not general audio-reasoning or speech-generation models.
+
+A **FastConformer encoder modified with RoPE, QK normalization, SwiGLU and RMSNorm** feeds a lightweight Transformer decoder with **grouped-query attention**. Training from scratch uses supervised cross-entropy, with Bayes-risk CTC and binary-cross-entropy timestamp heads. Encoded audio is reused for alignment rather than requiring a separate acoustic model.
+
+Verbatim transcription is the default; a clean mode is also available. Automatic language detection is supported, but the card recommends explicit language hints for clips shorter than four seconds.
+
+Audio longer than **35 seconds** is split at quiet points and reassembled. That long-form pipeline is not inherently streaming merely because a wrapper presents a live interface.
+
+## WER is one axis
+
+The release reports **4.39% English WER** for the 2B model across seven public datasets and **5.22%** for Nano. The **14-language FLEURS average is a mixed WER/CER measure**: character error rate for Chinese, Japanese and Korean, and word error rate for the other languages. It is **2.99% for 2B** and **4.51% for Nano**, not an evaluation across all 102 FLEURS languages.
+
+For the word-based English example below, let reference length $N$ count words, with substitutions $S$, deletions $D$ and insertions $I$:
+
+$$
+\mathrm{WER}=(S+D+I)/N.
+$$
+
+**Illustrative:** 20 substitutions, ten deletions and five insertions over 1,000 reference words give **3.5% WER**. This says nothing by itself about whether a particular customer name was correct, who spoke it or when.
+
+Leaderboard results depend on normalization, language mix and dataset conditions. Batched throughput on vendor hardware is not interactive end-to-end latency.
+
+## Timing resolution is not timing accuracy
+
+The card describes **10 ms timestamp resolution in Transformers**, versus **80 ms for the vLLM CTC path**. These are grid resolutions, not measured word-boundary error guarantees. Its word-timing accuracy evaluation covers **English, French and Dutch**, not all 14 supported languages.
+
+Forced alignment can attach times to an existing transcript; it does not automatically correct that transcript. Words that cannot be aligned are reported in `unaligned_words`. Audit those omissions and chunk boundaries rather than assuming every input word receives a reliable time.
+
+For search ingestion, compare the two model sizes on entity recall, timestamp error and downstream retrieval as well as WER. Treat diarization as a separate requirement unless independently supplied and evaluated.
+
+## Connections
+
+- [Tech-report reading guide](/learning-stack/agents/tech-reports/): available artifacts and vendor operating points are separate evidence.
+- [Trajectory and cost evaluation](/learning-stack/evals/methods/trajectory-cost-eval/): measure the budget and deployment unit you actually need.

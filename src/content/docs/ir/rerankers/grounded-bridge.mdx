@@ -1,0 +1,107 @@
+---
+title: 'Grounded-Bridge Reranking: preserve the evidence chain'
+description: Citation-first multi-hop reranking, a small corpus-frequency grounding pass, and the difference between oracle diagnosis and deployable selection.
+sidebar:
+  label: Grounded-Bridge Reranking
+paper:
+  kind: paper
+  authors: Jeewoo Yoon, Seong Choi and Jinyoung Han
+  year: 2026
+  arxiv: '2612.06892'
+  links:
+    paper: https://arxiv.org/abs/2612.06892
+    code: https://github.com/jeewooyoon-raondata/GBR-AAAI27
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/reranker-map, evals/benchmarks/classic-multihop-qa]
+  tags: [reranking, multi-hop, rag, evidence-selection]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In an illustrative query with three gold passages, the top-50 pool contains two and the final top-5 contains one. Compute current and maximum fixed-pool recall. Explain what happens if a grounding entity appears in four corpus documents versus six under the paper''s frequency gate.'
+    covers:
+      - 'Current recall is 1/3; even perfect selection from this pool reaches only 2/3.'
+      - 'The corpus document-frequency gate accepts 1 through 5, so four passes and six fails, subject to the other entity filters.'
+      - 'Passing the gate does not retrieve a missing passage; the existing pool must contain a matching uncited candidate.'
+      - 'Appending a candidate is not guaranteed to change the final five because citation order and truncation still apply.'
+  - type: mechanism
+    q: 'Why can a passage with little query-word overlap be essential to multi-hop answering, and how does GBR change the selection signal without issuing another retrieval call?'
+    covers:
+      - 'A bridge passage connects an intermediate entity to the next fact, rather than directly matching the original query.'
+      - 'One LLM call writes a citation-backed reasoning chain; citations supply the initial set, or its directly proposed top five serve as the no-citation fallback.'
+      - 'Entity extraction from the chain and cited evidence enables an optional LLM-free grounding pass over the same pool.'
+      - 'Backfill supplies remaining slots; neither stage removes the first-stage recall ceiling.'
+  - type: ablation
+    q: 'On the Dense retriever''s pools, GBR''s grounding pass changes the top five on only 7.7% of 3,000 Wikipedia queries and adds 0.30 pooled recall points. Design an ablation that assigns gains to chaining versus grounding rather than to the whole pipeline.'
+    covers:
+      - 'Hold retriever, top-50 pool, reader, model and output budget fixed; compare citation chaining alone with chaining plus grounding.'
+      - 'Measure changed-query rate, added and lost gold passages, recall and downstream answer F1.'
+      - 'Most gains come from citation chaining; a small selective second-stage contribution should not receive credit for the full gain.'
+      - 'Vary corpus-frequency thresholds and compare rare-entity selection with matched random additions.'
+  - type: critique
+    q: 'Explain why oracle bridge injection and fewer decoded tokens cannot establish the deployable reranker''s end-to-end benefit, and specify the missing controls.'
+    covers:
+      - 'Oracle injection uses gold knowledge to diagnose a recoverable failure; deployment cannot access that oracle.'
+      - 'The reported 3.5-fold decoded-token reduction against listwise reranking is not a wall-clock speedup.'
+      - 'Account for input prefill, offline NER indexing, online matching and reader cost.'
+      - 'The zero-shot SetR-style prompt is not a trained SetR checkpoint; a nonsignificant F1 regression is not equivalence.'
+  - type: design
+    q: 'You maintain a news RAG system with a fixed top-50 retriever and a five-passage reader budget. Design a test of GBR that distinguishes missing evidence, broken chains and broad topical coverage under a strict latency budget.'
+    covers:
+      - 'Label whether the required chain exists in the candidate pool before evaluating selection.'
+      - 'Separate entity-bridge questions from questions helped by broad coverage; the news results need not use the same mechanism as Wikipedia.'
+      - 'Compare matched reader inputs and measure paired answer quality, evidence recall and p95 end-to-end latency.'
+      - 'Refresh corpus entity frequencies and audit surface-match failures without silently treating NER as entity linking.'
+---
+
+**Intuition.** A reranker can remove the very passage that makes an answer possible. If the question asks about the birthplace of a prize winner, a passage identifying the winner may share few words with the eventual birthplace passage. Selecting independently for query similarity can break that chain.
+
+**Primary source:** [Reranking Misses the Bridge](https://arxiv.org/abs/2612.06892), v1 **December 4, 2026, 05:29 UTC / 10:59 IST**; [full methods](https://arxiv.org/html/2612.06892v1). This is an extended AAAI 2027 paper, not a December 7 submission merely because it appeared in Monday's discovery feeds. Results below are author-reported.
+
+**First read:** the two stages and the fixed-pool ceiling. Skip the oracle experiments until you understand which information deployment actually has.
+
+## Select a chain before ranking isolated passages
+
+GBR takes a **fixed top-50 candidate pool** and returns **five passages**:
+
+1. A single zero-shot LLM call writes a reasoning chain with passage citations. Its cited passages form an ordered initial set. **If the chain cites nothing, the LLM's directly proposed top five initialize the set instead**; this is distinct from retriever-order backfill.
+2. An optional **LLM-free grounding pass** extracts entities from the chain and cited evidence, then scans the existing pool in retriever order for an uncited passage containing a sufficiently rare entity.
+
+Entity extraction uses spaCy `en_core_web_sm`. The corpus-wide document-frequency gate is **1 through 5**, with minimum entity length four characters and ten allowed NER types. Matching lowercases surface strings; this is not entity linking or coreference resolution. The frequency is computed over the **corpus**, not just the 50 candidates.
+
+At most **one** grounding passage is appended. The final set preserves citation order, truncates to five and backfills if needed. If citations already fill the budget, an appended passage can be truncated; at least five citations occur on only 0.9% of the reported queries. Do not describe the pass as unconditional replacement or new retrieval.
+
+## Worked ceiling and gating example
+
+**Illustrative, not a paper result:** suppose there are three gold passages, of which two entered the top 50. The selected five currently include one.
+
+$$
+\mathrm{Recall}_{5}=1/3,\qquad
+\max_{\text{selection within pool}}\mathrm{Recall}_{5}=2/3.
+$$
+
+A chain entity appearing in four corpus documents passes the frequency gate; one appearing in six fails. Even a passing entity helps only if an appropriate uncited passage is already in the pool and survives the five-slot budget. GBR cannot recover the absent third gold passage.
+
+The paper's **oracle bridge injection** asks whether restoring missing bridge evidence would repair failures on a recoverable subset. It diagnoses a failure mechanism; it is not the algorithm used at test time.
+
+## What the experiments isolate
+
+The multi-hop evaluation crosses **four datasets and four retrievers**, giving 16 cells. The retrievers share an e5 encoder; NQ and PopQA single-hop checks use PropRAG, not the complete four-retriever grid. The LLM reranker and reader use Qwen2.5-14B-Instruct-AWQ with deterministic decoding on one A100 80 GB.
+
+GBR leads recall@5 in the 16 multi-hop cells, with no statistically significant answer-F1 regression in the tested comparisons. Lack of significance is not a proof of equivalence.
+
+Most improvement belongs to **citation chaining**. In the **Dense-only grounding ablation** across 3,000 Wikipedia queries (1,000 per benchmark), grounding changes the top five on **7.7%**, adds a net **21 gold passages**, and contributes **0.30 pooled recall percentage points**. These are not pooled estimates over the four retrievers. The news setting benefits from broad evidence coverage, so its gains should not automatically be attributed to the same rare bridge mechanism.
+
+## Cost and validity boundaries
+
+The reported **3.5× fewer decoded tokens** than listwise reranking does not establish a 3.5× end-to-end speedup. Input prefill, the reader and offline NER/index construction also cost work. The SetR-ZS comparison uses a zero-shot prompt stand-in rather than a trained SetR checkpoint.
+
+The most useful deployment diagnostic is a three-way split: gold evidence absent from the pool; evidence present but selection breaks the chain; evidence selected but the reader fails. A single final answer score hides these different interventions.
+
+## Connections
+
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/): citation-first selection adds a different signal to set-level prompting.
+- [Classic multi-hop QA](/learning-stack/evals/benchmarks/classic-multihop-qa/): supporting-fact recall and shortcut learning.
+- [Retrieval versus reasoning](/learning-stack/evals/methods/retrieval-vs-reasoning/): a fixed candidate pool makes one boundary explicit, not every causal attribution.
