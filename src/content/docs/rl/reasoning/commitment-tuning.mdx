@@ -1,0 +1,179 @@
+---
+title: 'Commitment Tuning: Unifying RLVR and SFT on the Tsallis q-Loss Continuum (GARL & PAFT)'
+description: Google Research unifies RLVR (q = 0) and marginal log-likelihood SFT (q = 1) via the Tsallis q-logarithm loss J_Q(θ, q), revealing an exponential cold-start escape vs. noise-robustness duality and two practical estimators—GARL and PAFT—that escape unprompted cold starts where GRPO scores zero.
+sidebar:
+  label: Commitment tuning (GARL / PAFT)
+  order: 86
+paper:
+  kind: paper
+  authors: Chu-Cheng Lin, Eugene Ie
+  year: 2026
+  venue: arXiv & Google Research Blog (Google Cloud)
+  arxiv: '2604.25907'
+  links:
+    paper: https://arxiv.org/abs/2604.25907
+    blog: https://research.google/blog/commitment-tuning-training-reasoning-models-without-annotated-rationales/
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/rlhf/rloo, rl/reasoning/deepseekmath-grpo, rl/reasoning/star]
+  tags: [rlvr, sft, tsallis-loss, garl, paft, cold-start, noise-robustness, latent-reasoning]
+  minutes: 40
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For an example (x*, y*) with marginal success probability P_θ = p_θ(y* | x*) = ∑_z p_θ(z, y* | x*), the Tsallis q-loss is ℓ_q = −log_q(P_θ) = (1 − P_θ^(1−q)) / (1 − q) for q ∈ [0, 1] (with ℓ_1 = −log P_θ). (a) Differentiate ℓ_q with respect to θ to verify the dual factorization ∇_θ ℓ_q = P_θ^(−q) ∇_θ ℓ_0 = P_θ^(1−q) ∇_θ ℓ_1. (b) Show that in a categorical model with empirical label frequencies α_j, minimizing ∑_j α_j (−log_q θ_j) over the simplex for q > 0 yields the escort distribution θ_j*(q) ∝ α_j^(1/q), and compute θ_1*(q) when α = (0.8, 0.2) at q = 1, q = 0.75, and q = 0.5.'
+    covers:
+      - '(a) Since d/du log_q(u) = u^(−q), the chain rule gives ∇_θ ℓ_q = −P_θ^(−q) ∇_θ P_θ. Because ℓ_0 = 1 − P_θ has ∇_θ ℓ_0 = −∇_θ P_θ and ℓ_1 = −log P_θ has ∇_θ ℓ_1 = −P_θ^(−1) ∇_θ P_θ, we immediately get ∇_θ ℓ_q = P_θ^(−q) ∇_θ ℓ_0 = P_θ^(1−q) ∇_θ ℓ_1.'
+      - '(b) For q > 0, setting Lagrange derivative −α_j θ_j^(−q) + λ = 0 gives θ_j ∝ α_j^(1/q). (At q = 0, the loss is linear in θ and any distribution supported solely on the most frequent labels argmax_j α_j minimizes it.)'
+      - 'At α = (0.8, 0.2): for q = 1, θ_1* = 0.800 (exact density matching, fits the 20% noise); for q = 0.75 (1/q = 4/3), 0.8^(4/3) / (0.8^(4/3) + 0.2^(4/3)) = 0.7427 / (0.7427 + 0.1170) ≈ 0.864; for q = 0.5 (1/q = 2), 0.64 / (0.64 + 0.04) = 0.941.'
+      - 'Intuition: q < 1 acts as a permanent *training-time temperature* that concentrates mass onto clean modes and suppresses corrupted labels, unlike uniform gradient rescaling (which Adam normalizes away) or a global learning rate (which cannot shift relative per-example weights).'
+  - type: mechanism
+    q: 'Why can a global learning-rate multiplier NOT reproduce the effect of q under Adam or adaptive optimizers, and why do uncentered GARL (Eq. 9), RLOO-centered GARL (Eq. 12), and PAFT (posterior importance resampling + attenuation) share equal unconditional expectation and O(q / (M P_θ^(q+1))) bias yet dramatically different warm-start stability?'
+    covers:
+      - 'All q ∈ [0, 1] share the same *per-example* gradient direction, differing only by the per-example scalar P_θ^(−q). On a log-log plot of gradient weight vs P_θ, q sets the slope −q: hard examples (small P_θ) get amplified relative to easy examples (large P_θ) within the same minibatch, which a global learning rate cannot reproduce (and Adam normalizes away any uniform gradient rescaling).'
+      - 'By the Rao–Blackwellization identity conditional on the M-sample prior pool, E[∇̂_PAFT | pool] = −(w̄_M)^(1−q)(−ḡ_M / w̄_M) = ḡ_M / (w̄_M)^q = ∇̂_GARL^(uncentered) (Eq. 9), so uncentered GARL has strictly lower variance than PAFT and identical finite-M bias O(q / (M P_θ^(q+1))).'
+      - 'RLOO-centered GARL (Eq. 12) subtracts the leave-one-out baseline (w̄_{¬m})^(1−q) ∇_θ log p_θ(z^(m) | x*), which has zero expectation *unconditionally* over prior draws (not conditioned on a fixed pool); thus Eq. 12 shares the same unconditional expectation and bias as PAFT, though the conditional variance ordering applies directly to Eq. 9.'
+      - 'Operationally, GARL feeds *every* sampled rationale z^(m)—including incoherent ones—through its pathwise term ∇_θ w_m / (w̄_M)^q, whereas PAFT resamples K rationales proportional to w_m = p_θ(y* | x*, z^(m)) and applies plain SFT only to answer-coherent rationales—so GARL wins at cold start and stable FinQA, while PAFT avoids GARL''s warm-start collapse on HotPotQA/MuSiQue.'
+  - type: ablation
+    q: 'Explain the three empirical phase transitions observed across FinQA, HotPotQA, and MuSiQue: (1) cold-start escape at q = 0.75 vs total failure at q ≤ 0.5 (including RB-RLOO at q = 0), (2) 20% label-noise robustness on FinQA (q = 1 vs q = 0.75), and (3) how the arXiv v1 single-seed margins (+11.4 to +23.7 maj@16 vs exact-match prompted GRPO) reconcile with the Dec 4 Google Research blog''s multi-seed +1.5 to +2.0 maj@16 lead on Qwen 3 0.6B.'
+    covers:
+      - '(1) Under gradient flow ṗ = p^(2−q) ‖s‖^2 (with score norm bounded above and away from zero for tight bounds), escape from small p_0 takes Ω(1/p_0) at q = 0 and Ω(p_0^(−(1−q))) for q < 1, versus Θ(log(1/p_0)) at q = 1. Even RB-RLOO (q = 0) scores 0.0 on cold-start FinQA, proving the cold-start bottleneck is gradient *amplification*, not variance; only q ≥ 0.75 escapes within budget, while q = 1 overshoots due to larger O(q / (M P_θ^(q+1))) ratio bias (21.9 vs 30.5 p@1).'
+      - '(2) Under 20% label noise on FinQA (Qwen 3 0.6B, Google blog experiment), q = 1 loses 29% relative pass@1 (21.9 → 15.6), 19% maj@16, and 12% pass@16 by memorizing bad labels, whereas q = 0.75 loses ≤3% relative on every metric because its bounded loss and escort minimizer filter noise.'
+      - '(3) In arXiv v1 (single-seed, exact-match prompted GRPO baseline), unprompted cold-start GARL (q = 0.75) beats warm-start prompted GRPO by +11.4 / +23.7 / +19.0 maj@16 and even beats warm-start PAFT on HotPotQA (57.2 vs 47.9) and MuSiQue (34.8 vs 22.4)—which the authors flag as prompt-confounded.'
+      - 'In the later Dec 4 Google Research blog (up to 3 seeds on Qwen 3 0.6B against a stronger prompted, *reward-shaped* GRPO baseline), the 0.6B lead narrows to +1.5 to +2.0 maj@16 while remaining positive across Qwen 3 8B (+3.7 to +6.9) and Gemma 4 E4B (+2.8 to +29.7).'
+  - type: critique
+    q: 'Identify four methodological limitations disclosed by the authors in arXiv:2604.25907v1 and the accompanying Google Research blog, and explain how each bounds the claims.'
+    covers:
+      - 'Single-seed arXiv evaluation & validation-set checkpoint selection: footnote 6 explicitly notes all arXiv numbers are single-seed (no seed SD or bootstrap CIs; the blog adds up to 3 seeds for 0.6B), and checkpoints are chosen at peak validation maj@16.'
+      - 'Unexplained warm-start GARL collapse: on HotPotQA and MuSiQue warm-start, GARL collapses sharply to literal zero at *every* tested q (e.g., HotPotQA q = 0.25 peaks at 22.9 at step 50 and hits 0 by step 100); the authors state clearly that the mechanism (pathwise-term corruption vs dataset overfitting) is not yet verified by ablation.'
+      - 'Scale and metric scope: the arXiv experiments test only Qwen 3 0.6B (the Google Research blog adds Qwen 3 8B and Gemma 4 E4B) on three short-answer QA benchmarks with exact-match training and substring-match evaluation; open-ended generation, multi-turn tool use, and arbitrary non-likelihood verifiers are outside GARL/PAFT''s direct reach because w_m = p_θ(y* | x*, z^(m)) requires a ground-truth target string y*.'
+      - 'Finite-sample bias bound caveat: Assumption 3 (w_m ≥ ε) tightens exponentially with output length T (ε_0^T), so long multi-token answers make exact likelihood weighting w_m numerically extreme without normalization.'
+  - type: design
+    q: 'You have 10,000 raw (question, gold_answer) pairs for a noisy enterprise financial-QA task (~10–15% label noise) and no SFT chain-of-thought traces. Design a two-regime training strategy using GARL and PAFT—choosing q, rollout budget M, cold-start vs warm-start transitions, collapse monitoring, and the exact ablation you would run to compare against SFT+GRPO.'
+    covers:
+      - 'Stage 1 (Cold-start escape): run GARL with RLOO centering at intermediate q ≈ 0.75 (not q = 1, to avoid memorizing the 10–15% label noise and minimize ratio bias) with M = 32 rollouts and a forced thinking-end budget, monitoring maximum centered effective reward c_m / M^q to confirm escape.'
+      - 'Stage 2 (Warm-start refinement): once validation maj@16 leaves the sparse regime, test both low-q GARL (q = 0.25) and PAFT (q = 0.75, importance-resampling K = M coherent rationales). If GARL shows any early peak-and-drop on validation (the HotPotQA/MuSiQue signature), switch to PAFT at q = 0.75 for steady-state stability.'
+      - 'Controlled comparison: benchmark against (a) prompted GRPO at matched M = 32 rollouts and exact-match rewards, (b) STaR / rejection-sampled SFT + GRPO, and (c) an isolated prompt-only ablation (same linearized vs prompted format across both GARL and GRPO) across ≥3 random seeds with paired bootstrap CIs.'
+      - 'Track both pass@1 and pass@16 / maj@16: q controls the mode-seeking vs mode-covering trade-off, so a drop in pass@16 signals over-commitment (q too low) while a drop in pass@1 under noise signals under-filtering (q too high).'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Standard reasoning post-training treats SFT (memorize traces) and RLVR (reinforce rewards) as separate stages. Google Research's **Commitment Tuning** embeds both as endpoints of one continuous **Tsallis $q$-logarithm loss** $J_Q(\theta, q)$ for $q \in [0, 1]$: $q = 0$ is RLVR ($1 - P_\theta$), and $q = 1$ is marginal log-likelihood ($-\log P_\theta$). All $q$ share the exact same gradient direction, differing only by a per-example amplification $P_\theta^{-q}$ that governs an **exponential cold-start escape vs. noise-robustness trade-off**. Its two Monte Carlo estimators—**GARL** (prior sampling + amplification) and **PAFT** (posterior importance resampling + attenuation)—escape unprompted cold starts in one stage where GRPO scores zero, and beat prompted GRPO by **+6.6 to +14.4 maj@16** at warm start.
+
+<KeyPoints>
+- **One loss, two poles:** $J_Q(\theta, q) = \mathbb{E}[-\log_q P_\theta]$ has gradient $\nabla_\theta \ell_q = P_\theta^{-q}\nabla_\theta \ell_0 = P_\theta^{1-q}\nabla_\theta \ell_1$. Changing $q$ tilts per-example weighting by slope $-q$ (preserved under Adam, unlike global LR) and shifts the Bayes-optimal predictor to the **escort distribution** $\theta_j^\ast \propto \alpha_j^{1/q}$.
+- **Exponential escape-time separation:** Under gradient flow from small initial probability $p_0$, $q = 0$ (RLVR) needs $\Omega(1/p_0)$ time to escape cold start, whereas $q = 1$ escapes in $\Theta(\log(1/p_0))$. Intermediate $q \approx 0.75$ escapes fast *without* $q = 1$'s noise memorization (**≤3%** relative drop under 20% FinQA label noise vs **−29% pass@1** at $q = 1$).
+- **GARL vs. PAFT speed–stability trade-off:** Both share identical expectation and $O(q / (M P_\theta^{q+1}))$ bias. **GARL** is required at cold start (beats prompted GRPO on all 3 benchmarks at $q = 0.75$) and leads warm-start FinQA (`38.7` vs `26.9` GRPO), but collapses to zero on warm-start HotPotQA/MuSiQue—where **PAFT** ($q = 0.75$) stays completely stable (`47.9` vs `33.5`, `22.4` vs `15.8`).
+- **Scope requirement:** Because $w_m = p_\theta(\mathbf{y}^\ast \mid \mathbf{x}^\ast, \mathbf{z}^{(m)})$ evaluates exact target likelihood, GARL/PAFT apply to supervised $(\mathbf{x}^\ast, \mathbf{y}^\ast)$ tasks with latent rationales $\mathbf{z}$, not black-box non-differentiable verifiers without a target string.
+</KeyPoints>
+
+**First pass:** Read the Tsallis $q$-loss & dual gradient factorization, the GARL vs. PAFT estimators, and Tables 1–3. Keep the single-seed caveat and warm-start collapse boundary in mind.
+
+---
+
+## Intuition: why SFT memorizes noise and RLVR stalls at cold start
+
+Consider training a model with unannotated latent reasoning $\mathbf{z}$ on supervised pairs $(\mathbf{x}^\ast, \mathbf{y}^\ast)$, with marginal success probability $P_\theta = p_\theta(\mathbf{y}^\ast \mid \mathbf{x}^\ast) = \sum_{\mathbf{z}} p_\theta(\mathbf{z}, \mathbf{y}^\ast \mid \mathbf{x}^\ast)$.
+
+- **Exploitation pole (RLVR, $q = 0$):** Minimizes $\ell_0 = 1 - P_\theta$. Its loss is bounded in $[0, 1]$, so it shrugs off mislabeled examples—but when $P_\theta \approx 10^{-4}$ at cold start, its gradient vanishes as $\dot{p} \propto p^2$, stalling for $\Omega(1/p_0)$ steps.
+- **Density-estimation pole (marginal MLE / SFT target, $q = 1$):** Minimizes $\ell_1 = -\log P_\theta$. Its $1/P_\theta$ amplification escapes cold start in $\Theta(\log(1/p_0))$ time—but unbounded loss forces the model to chase every corrupted label.
+
+**Commitment Tuning** places a single knob $q \in [0, 1]$ between them via the Tsallis $q$-logarithm:
+
+$$
+\log_q(u) \;=\; \frac{u^{1-q} - 1}{1 - q}, \qquad
+J_Q(\theta, q) \;=\; \mathbb{E}_{(\mathbf{x}^\ast, \mathbf{y}^\ast) \sim \mathcal{D}}\!\left[-\log_q P_\theta\right].
+$$
+
+---
+
+## Theory: escort minimizers, dual gradients, and GARL vs. PAFT
+
+### 1. Four geometric effects of $q$
+
+1. **Dual gradient factorization (Prop. 4.1):** Every $q \in [0, 1]$ points in the *exact same per-example gradient direction*, rescaled only by $P_\theta$:
+
+$$
+\nabla_\theta \ell_q \;=\; \underbrace{P_\theta^{-q}}_{\text{amplify RL}} \nabla_\theta \ell_0 \;=\; \underbrace{P_\theta^{1-q}}_{\text{attenuate FT}} \nabla_\theta \ell_1.
+$$
+
+2. **Escort minimizer (Thm. 3.1):** On empirical label frequencies $\alpha_j$, for $q > 0$ the unique minimizer is $\theta_j^\ast(q) = \alpha_j^{1/q} / \sum_k \alpha_k^{1/q}$ (at $q = 0$, any distribution supported on the most frequent labels $\arg\max_j \alpha_j$ minimizes the loss)—acting as a *training-time temperature* interpolating from mode-covering MLE ($q = 1$, exact proper scoring rule) to mode-seeking ($q \to 0$) that naturally filters minority label noise.
+3. **Dispersion penalty:** For $q > 0$, $-\log_q$ is strictly convex, adding a second-order penalty $\frac{q}{2}\bar{P}^{-q-1}\operatorname{Var}_{\mathcal{D}}(P_\theta)$ that favors uniform progress across examples.
+4. **Commitment dynamics (Thms. 5.1–5.2):** Single-example gradient flow obeys $\dot{p} = p^{2-q}\|s(\theta)\|^2$; when the score norm $\|s(\theta)\|$ is bounded above and away from zero, escape times separate exponentially: $\Omega(1/p_0)$ at $q = 0$ and $\Omega(p_0^{-(1-q)})$ for $q < 1$ versus $\Theta(\log(1/p_0))$ at $q = 1$.
+
+### 2. Two Monte Carlo estimators from the two factorizations
+
+Draw $M$ prior rationales $\mathbf{z}^{(1)}, \dots, \mathbf{z}^{(M)} \sim p_\theta(\cdot \mid \mathbf{x}^\ast)$ and compute exact answer likelihoods $w_m = p_\theta(\mathbf{y}^\ast \mid \mathbf{x}^\ast, \mathbf{z}^{(m)})$ with batch mean $\bar{w}_M = \frac{1}{M}\sum_m w_m$, leave-one-out mean $\bar{w}_{\neg m}$, and uncentered score-plus-pathwise gradient mean $\bar{\mathbf{g}}_M = -\frac{1}{M}\sum_{m=1}^M \big(w_m \nabla_\theta \log p_\theta(\mathbf{z}^{(m)} \mid \mathbf{x}^\ast) + \nabla_\theta w_m\big)$:
+
+- **GARL (Gradient-Amplified RL) — uncentered Eq. 9 & RLOO-centered Eq. 12:** Generalizes Rao–Blackwellized REINFORCE / VeriFree ($q = 0$) and IWAE ($q = 1$):
+
+$$
+\widehat{\nabla_\theta \ell_q}^{\mathrm{GARL}} \;=\; \frac{\bar{\mathbf{g}}_M}{(\bar{w}_M)^q} \qquad \text{(Eq. 9, uncentered)},
+$$
+
+$$
+\widehat{\nabla_\theta \ell_q}^{\mathrm{RLOO}} \;=\; \frac{1}{M}\sum_{m=1}^M \left[ -\left(\frac{w_m}{(\bar{w}_M)^q} - (\bar{w}_{\neg m})^{1-q}\right)\nabla_\theta \log p_\theta(\mathbf{z}^{(m)} \mid \mathbf{x}^\ast) \;-\; \frac{\nabla_\theta w_m}{(\bar{w}_M)^q} \right] \qquad \text{(Eq. 12, RLOO-centered)}.
+$$
+
+- **PAFT (Posterior-Attenuated Fine-Tuning):** Importance-resamples $K$ trajectories $\mathbf{z}^{(r_1)}, \dots, \mathbf{z}^{(r_K)}$ proportional to $w_m / \sum_j w_j$ and runs attenuated SFT on answer-coherent rationales (generalizes EM's E-step at $q = 1$):
+
+$$
+\widehat{\nabla}_{\mathrm{PAFT}} \;=\; -(\bar{w}_M)^{1-q} \cdot \frac{1}{K}\sum_{k=1}^K \nabla_\theta \log p_\theta(\mathbf{z}^{(r_k)}, \mathbf{y}^\ast \mid \mathbf{x}^\ast).
+$$
+
+**Rao–Blackwellization identity:** Conditional on the prior sample pool, $\mathbb{E}[\widehat{\nabla}_{\mathrm{PAFT}} \mid \text{pool}] = \widehat{\nabla_\theta \ell_q}^{\mathrm{GARL}}$ (**uncentered Eq. 9**), so uncentered GARL has strictly lower variance than PAFT and identical finite-sample ratio bias $O\!\left(\frac{q}{M P_\theta^{q+1}}\right)$ (explaining why $q = 1$ degrades relative to $q = 0.75$). RLOO-centered GARL (**Eq. 12**) shares the same *unconditional* expectation (the LOO baseline has zero mean over prior draws, not within a fixed pool), so the conditional variance dominance applies directly to Eq. 9 rather than automatically to Eq. 12. Yet PAFT excludes incoherent rationales before computing gradients—trading slower per-step learning for dramatically better warm-start stability.
+
+---
+
+## Experimental setup and verified results
+
+- **Backbones:** `Qwen 3 0.6B` (full arXiv `2604.25907v1` study); Google Research Dec 4, 2026 blog extends GARL to **`Qwen 3 8B`** and **`Gemma 4 E4B`**.
+- **Datasets & splits:** `FinQA` (6,145 train / 872 val / 1,132 test), `HotPotQA` (9,067 / 342 / 343), `MuSiQue` (9,985 / 579 / 445). Exact-match training rewards; relaxed substring-match evaluation (`pass@1`, `pass@16`, `maj@16`).
+- **Hyperparams & budget:** $M = 32$ rollouts/prompt for GRPO, GARL, and PAFT ($K = M = 32$); 16 eval samples; forced `</think>` rationale budgets (`4k−128` FinQA, `3k−128` HotPotQA, `2k−128` MuSiQue); $q \in \{0, 0.25, 0.5, 0.75, 1.0\}$; best checkpoint by val `maj@16`. Wall-clock GPU-hours not reported; arXiv results are **single-seed** (footnote 6).
+
+### 1. Cold-start GARL (unprompted) vs. warm-start GRPO (prompted) on `Qwen 3 0.6B` (Tables 1–2)
+
+| Benchmark | Method | pass@1 | pass@16 | maj@16 | Notes |
+|---|---|---:|---:|---:|---|
+| **FinQA** | Cold-start GRPO & GARL ($q \le 0.5$, incl. RB-RLOO $q=0$) | 0.0 | 0.0 | 0.0 | Complete cold-start stall |
+| | Warm-start prompted GRPO | 18.9 | 48.4 | 26.9 | Baseline with prompts |
+| | **Cold-start GARL ($q = 0.75$)** | **30.5** | **61.1** | **38.3** | **+11.4** maj@16, zero prompts |
+| | Cold-start GARL ($q = 1.0$) | 21.9 | 58.7 | 33.5 | Escapes faster, higher bias |
+| **HotPotQA** | Warm-start prompted GRPO | 29.1 | 55.1 | 33.5 | |
+| | **Cold-start GARL ($q = 0.75$)** | **53.5** | 74.1 | **57.2** | **+23.7** maj@16 |
+| | Cold-start GARL ($q = 1.0$) | 48.7 | **75.5** | 56.6 | Higher coverage, noisier mode |
+| **MuSiQue** | Warm-start prompted GRPO | 13.6 | 37.3 | 15.8 | |
+| | **Cold-start GARL ($q = 0.75$)** | **26.8** | **58.9** | **34.8** | **+19.0** maj@16 |
+| | Cold-start GARL ($q = 1.0$) | 21.6 | 58.1 | 32.5 | |
+
+### 2. Warm-start `maj@16` (`Qwen 3 0.6B`, Table 3) & multi-model / noise results (Google Blog)
+
+| Method (warm start, prompted) | FinQA | HotPotQA | MuSiQue | Stability |
+|---|---:|---:|---:|---|
+| Base `Qwen 3 0.6B` (prompted) | 12.6 | 22.2 | 8.9 | — |
+| GRPO (prompted) | 26.9 | 33.5 | 15.8 | HotPotQA decays (~37.4 → ~5.0) |
+| GARL $q = 0$ (RB-RLOO) | 38.3 | 21.6* | 9.1* | *Collapses to 0 on HotPotQA/MuSiQue |
+| **GARL $q = 0.25$** | **38.7** | 22.9* | 24.3* | Steady on FinQA; *collapses on others |
+| GARL $q = 0.75$ | 37.6 | 46.8* | 19.7* | *Peak before collapse to 0 |
+| PAFT $q = 0.25$ | 26.6 | 47.0 | 9.0 | Stable everywhere (slow on MuSiQue) |
+| **PAFT $q = 0.75$** | 28.6 | **47.9** | **22.4** | **Stable everywhere (+14.4 / +6.6 vs GRPO)** |
+
+- **Multi-model blog results (Google Research, Dec 4, 2026 — reconciling the 0.6B margin):** Unprompted GRPO scores `0` across `Qwen 3 0.6B`, `Qwen 3 8B`, and `Gemma 4 E4B`. GARL exhibits a sharp cold-start transition at $q = 0.75$ (`Qwen 3 0.6B`), $q = 0.85$ (`Qwen 3 8B`), and $q = 0.5/0.75$ (`Gemma 4 E4B`). Against a stronger prompted, **reward-shaped** GRPO baseline (and averaging up to **3 seeds** on `Qwen 3 0.6B`, rather than arXiv v1's single-seed exact-match GRPO baseline), GARL leads by **+1.5–2.0 maj@16** (`Qwen 3 0.6B`), **+3.7–6.9** (`Qwen 3 8B`), and **+2.8–29.7** (`Gemma 4 E4B`), plus **+3.6 to +43.6 pass@16**.
+- **20% label noise on FinQA (`Qwen 3 0.6B`, blog):** $q = 1$ drops **−29%** relative pass@1 (`21.9 → 15.6`), **−19%** maj@16, and **−12%** pass@16; $q = 0.75$ drops **≤3%** relative on every metric.
+
+---
+
+## Limitations and open questions
+
+1. **Requires exact target likelihoods:** Computing $w_m = p_\theta(\mathbf{y}^\ast \mid \mathbf{x}^\ast, \mathbf{z}^{(m)})$ works naturally for short-answer QA and math with gold strings, but does not directly apply to code unit-test verifiers or multi-turn environment rewards without a target text $\mathbf{y}^\ast$.
+2. **Unresolved warm-start GARL collapse:** Why GARL drops sharply to literal zero on warm-start HotPotQA and MuSiQue (e.g., step 50 → step 100) while remaining stable on FinQA is not yet isolated experimentally (pathwise-term updates on incoherent $\mathbf{z}$ vs dataset overfitting).
+3. **Single-seed arXiv results & prompt confound:** Cold-start GARL outperforming warm-start prompted GRPO mixes prompt removal with input/output formatting differences, and arXiv tables lack multi-seed error bars.
+
+## Connections
+
+- **[RLOO](/learning-stack/rl/rlhf/rloo/):** GARL's variance reduction extends RLOO to Rao–Blackwellized likelihood weights $w_m$; $q = 0$ recovers RB-RLOO exactly.
+- **[DeepSeekMath / GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/):** Standard RLVR baseline that stalls at unprompted cold start due to $\Omega(1/p_0)$ escape scaling.
+- **[STaR](/learning-stack/rl/reasoning/star/):** Early rationale-bootstrapping precursor; PAFT generalizes EM/STaR-style posterior fine-tuning with $P_\theta^{1-q}$ attenuation across the Tsallis continuum.
+- **[RL reasoning boundary](/learning-stack/rl/reasoning/rl-reasoning-boundary/):** Complements the exploration–coverage debate—showing how $q$ explicitly trades pass@1 sharpness against pass@16 coverage via the escort distribution $\alpha_j^{1/q}$.

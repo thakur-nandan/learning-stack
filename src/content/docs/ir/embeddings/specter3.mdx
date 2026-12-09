@@ -1,0 +1,150 @@
+---
+title: 'SPECTER3 & SPECTER-Bench: Scientific & Patent Embeddings via Filtered Contrastive Distillation'
+description: AllenAI fine-tunes four open scientific/patent embedders (270M, 0.6B, 4B dense + 0.6B late interaction) in ~390 GPU-hours via a 7-step recipe ladder, matching the zerank-2 reranker on trained and test-only sets while beating production float search with 128-byte binary codes.
+sidebar:
+  label: SPECTER3 & SPECTER-Bench
+  order: 97
+paper:
+  kind: paper
+  authors: Amanpreet Singh, Shriya Atmakuri, Dany Haddad, Varsha Kishore, Aryeh Tiktinsky, Doug Downey, Sergey Feldman
+  year: 2026
+  venue: Allen Institute for AI (Ai2) Technical Report
+  links:
+    paper: https://allenai.org/papers/specter3
+    blog: https://allenai.org/blog/specter3
+    site: https://huggingface.co/collections/allenai/specter3
+    code: https://huggingface.co/datasets/allenai/specter-bench
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/matryoshka, ir/late-sparse/pplx-embed-v2-late, agents/scilit/ai2-scholarqa-asta]
+  tags: [embeddings, scientific-retrieval, matryoshka, binary-quantization, late-interaction, distillation, false-negatives, bookmark]
+  minutes: 40
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Semantic Scholar''s production snippet search API stores 4 KB float embeddings per paper (Recall@100 = 0.774), whereas SPECTER3-base 1,024-bit binary codes occupy 128 bytes per paper (Recall@100 = 0.802, nDCG@10 = 0.815). (a) Verify the 32× storage reduction and compute the total raw vector RAM needed for a 200M-paper scientific corpus under 4 KB float, 1,024-d fp16, 256-d fp16 MRL, and 1,024-bit binary. (b) Explain how SPECTER3-base''s single-task cross-GPU contrastive batch (128 rows gathered across GPUs, accumulated 4× to 512 rows per optimizer update) constructs its negative pool and why single-task batching changes what the model learns.'
+    covers:
+      - '(a) 4,096 B / 128 B = 32× reduction (1,024 bits / 8 = 128 bytes). For 200M papers: 4 KB float (4,096 B) = 819.2 GB; 1,024-d fp16 (2,048 B) = 409.6 GB; 256-d fp16 MRL (512 B) = 102.4 GB; 1,024-bit binary (128 B) = 25.6 GB—fitting comfortably in a single server''s RAM.'
+      - '(b) Each forward pass forms a 128-row single-task contrastive batch across GPUs (32/GPU × 4 GPUs, or 16/GPU × 8 GPUs for 4B), and 4 gradient-accumulation steps produce a 512-row optimizer update (1,682 reported updates per epoch over ~862K epoch rows).'
+      - 'In-batch negatives are gathered across GPUs within that 128-row batch—contributing other rows'' positives and hard negatives while masking out the same query''s own positives—so single-task batching forces every negative to come from the *same* task distribution instead of letting the model shortcut by separating tasks.'
+      - 'Notice also that SPECTER3-base 256-d truncated MRL still beats its full-size untrained backbone harrier-oss-v1-0.6b, showing domain specialization buys compression headroom.'
+  - type: mechanism
+    q: 'Walk through SPECTER3''s seven-step recipe ladder (L1 → L7) and explain the distinct failure mode solved by (1) in-batch negatives (L2), (2) the ModernBERT false-negative filter (L3), (3) per-task teacher gating (L5), and (4) second-stage teacher row selection (L6).'
+    covers:
+      - 'L1 (multi-task hard negatives alone) actually *hurts* held-out tasks (−0.011 nDCG@10 vs base) because optimizing only against locally mined hard negatives collapses global corpus separation. Adding in-batch negatives with same-query positive masking (L2) gives the largest single dev gain (+0.024) and flips held-out performance from −0.011 to +0.010.'
+      - 'L3 trains allenai/false-negative-filter (ModernBERT-large on 56,294 Gemini 3.1 Pro labels, dev AUC 0.883) with per-task thresholds to drop noisy mined negatives (especially from search clicks, statements, and patents), adding +0.005 on held-out sets.'
+      - 'L4 distills KL divergence from the 4B zerank-2 cross-encoder (+0.008 held-out), while L5 gates distillation OFF on 3 of 11 tasks (quote, BELB, S2AND) where the reranker teacher degraded dev accuracy.'
+      - 'L6 applies second-stage teacher row selection—on the 8 tasks that retain the teacher, discarding training rows where zerank-2 ranks a mined negative above the nominal positive—filtering residual label noise before adding Matryoshka nested prefix losses in L7.'
+  - type: ablation
+    q: 'Compare SPECTER3-late (0.6B, initialized from pplx-embed-v2-late-0.6b, 128-d/token MaxSim/MeanMaxSim) with SPECTER3-base (0.6B dense, initialized from harrier-oss-v1-0.6b) on the 50 common test sets (0.830 vs 0.833 nDCG@10). Why did SPECTER3-late start 0.026 behind harrier-0.6b (0.772 vs 0.798) yet jump +0.058 to nearly tie SPECTER3-base, and when is the extra multi-vector index cost still justified?'
+    covers:
+      - 'Untrained general-purpose multi-vector models (pplx-embed-v2-late 0.772, LateOn 0.732) trailed the single-vector harrier-0.6b (0.798) on scientific retrieval—showing that in-domain training data matters more than multi-vector expressivity alone.'
+      - 'Applying the same SPECTER-Bench L6 recipe + zerank-2 distillation lifted SPECTER3-late by +0.058 (0.772 → 0.830), matching SPECTER3-base''s endpoint (0.833, up +0.035 from 0.798) and proving the recipe transfers cleanly across architectures (with τ = 0.02, MeanMaxSim, and instruction-token masking on queries).'
+      - 'However, SPECTER3-late required ~160 GPU-hours (more than 2× SPECTER3-base''s ~74 GPUh) and stores one 128-d vector per token rather than one vector per document (and could not cover 4 ultra-long/set-to-set test sets exceeding its 8,192-token budget).'
+      - 'Dense SPECTER3-base (or 128 B binary) is the clear default for large-corpus first-stage retrieval; SPECTER3-late makes sense when token-level matching on shorter passages or high-precision late-interaction reranking justifies the storage footprint.'
+  - type: critique
+    q: 'SPECTER3-large matches its 4B cross-encoder teacher zerank-2 on trained tasks (0.843 vs 0.839) and test-only sets (0.829 vs 0.831), yet trails zerank-2 by 0.033 on held-out tasks (0.901 vs 0.934). Meanwhile, evaluation pools (except gold-labeled sets such as S2AND) were relabeled by GPT-6.1 and recipe choices were selected on the 28 dev sets. Critique (a) the remaining held-out gap to cross-encoders, (b) the GPT-6.1 relabeling and dev-selection coupling, and (c) the training-vs-evaluation mismatch on long-form inputs.'
+    covers:
+      - '(a) Cross-encoders attend jointly across query and document tokens; on held-out task formulations unseen during bi-encoder training, a single dense bottleneck still gives up ~0.033 nDCG@10 to full cross-attention.'
+      - '(b) Relabeling dev and test pools with GPT-6.1 fixes false-negative citation/click sparsity, but ties most benchmark scores (aside from gold-labeled sets like S2AND, Table 33) to one LLM judge''s relevance semantics—and selecting all 7 ladder choices and checkpoints on the 28 dev sets risks mild dev-suite overfitting (though strong gains on the 28 unseen test-only sets mitigate this).'
+      - '(c) Long-context (up to 32K full papers) and long-query variants are evaluation-only because adding long-form training rows *lowered* dev mean; while SPECTER3-large still leads embedders on 32K whole papers (0.885), long-document generalization is achieved indirectly rather than trained directly.'
+      - 'Also note two operational pitfalls: SPECTER3-small (Gemma 3) silently corrupts variable-length batches unless attn_implementation="eager" is enforced, and every model still suffers a temporal post-cutoff drop on post-Oct-2025 patent citations (−0.046 for SPECTER3-base, though smaller than harrier-0.6b''s −0.079).'
+  - type: design
+    q: 'You are redesigning a scientific literature search engine (150M papers, 1.5B snippets) serving both human queries and an Asta-style research agent that appends extracted search criteria (long queries). Choose a two-stage retrieval architecture using the SPECTER3 family, specifying: (1) first-stage model, dimension, and quantization, (2) whether to include instructions and set-to-set aggregation, (3) reranker budget, and (4) offline + post-cutoff monitoring checks.'
+    covers:
+      - '(1) First stage: SPECTER3-base (0.6B) with 1,024-bit binary (128 B/item, ~192 GB for 1.5B snippets) or 256-d int8 MRL for coarse candidate generation (Recall@100 = 0.802 binary / 0.824 full 1,024-d float; Recall@1000 = 0.937 full float), optionally rescoring top-500 with full 1,024-d float vectors.'
+      - '(2) Follow the released model-card format: pass task instructions on *asymmetric queries only* (dropping them on asymmetric queries costs −0.006 nDCG@10 on dev), while omitting instructions on documents and symmetric inputs (such as paper-to-paper retrieval); for author/reviewer/assignee set-to-set matching, apply SPECTER3''s dev-selected top-3 similarity aggregation s_1 + s_2/2 + s_3/3.'
+      - '(3) Second stage: rerank top-50/100 with zerank-2 (or SPECTER3-large dense rescore when latency is tight), since zerank-2 adds +0.033 on novel held-out query types where bi-encoders lag.'
+      - '(4) Monitoring: track Recall@100 separately on specific vs abstract umbrella queries (abstract queries are harder for 14/18 embedders) and maintain a rolling post-cutoff temporal slice (like SPECTER-Bench''s post-Oct-2025 splits) to detect drift early.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** AllenAI's **SPECTER3** replaces legacy scientific embedders (SPECTER2, SciNCL) with four Apache-2.0 fine-tuned backbones—**270M, 0.6B, 4B single-vector dense**, plus a **0.6B late-interaction model**—trained in just **~390 total GPU-hours** on **SPECTER-Bench** (11 training tasks, 28 dev sets, 54 test sets across science and patents). Through a controlled 7-step recipe ladder (in-batch negatives → ModernBERT false-negative filtering → gated `zerank-2` distillation → teacher row selection → Matryoshka), `SPECTER3-large` matches its 4B cross-encoder teacher on trained and test-only sets, while `SPECTER3-base`'s **128-byte binary codes** beat Semantic Scholar's 4 KB float production model.
+
+<KeyPoints>
+- **Domain data + modern backbones crush legacy models:** Untrained `harrier-0.6b` (0.792) already beats `SPECTER2` (0.721) by +0.071 across 54 test sets; SPECTER3's 1-epoch recipe adds another **+0.036** (`SPECTER3-base` 0.828) and lifts `Octen-4B` from 0.822 to **0.845** (`SPECTER3-large`).
+- **What actually drove gains (L1–L7 ladder):** Hard negatives alone *hurt* held-out tasks (−0.011). Adding **in-batch negatives** gives the single largest jump (**+0.024** dev, flipping held-out to +0.010), followed by **ModernBERT false-negative filtering** (+0.005 held-out) and **gated `zerank-2` distillation** (+0.008 held-out).
+- **Extreme compression & late interaction:** `SPECTER3-base` 1,024-bit binary (128 B/paper) reaches **0.802 R@100** vs **0.774** for Semantic Scholar's 4 KB float production embedder (**32× smaller**). `SPECTER3-late` jumps **+0.058** (`0.772 → 0.830`) to match dense `SPECTER3-base` (0.833) on its 50 covered sets.
+- **Practical gotchas:** `SPECTER3-small` (Gemma 3) requires `attn_implementation="eager"` to avoid SDPA variable-length batch corruption; adding long-form rows to training hurt dev mean, so released models train on passages/short queries only yet still generalize to 32K full papers.
+</KeyPoints>
+
+**First pass:** Read the Model lineup, the 7-step Recipe ladder, and the Main SPECTER-Bench table. Skip the set-to-set and temporal-cutoff subsections until you deploy scientific search in production.
+
+---
+
+## Intuition: why SPECTER2 fell behind and why SciRepEval stopped separating models
+
+Legacy scientific embedders like SPECTER2 (110M BERT-era encoders trained on citation triples) are now decisively outperformed even by *untrained* general-purpose LLM embedders: across SPECTER-Bench's 54 test sets, general `harrier-oss-v1-270m` beats `SPECTER2` by +0.050 nDCG@10 (0.771 vs 0.721). Meanwhile, the older **SciRepEval** benchmark has saturated: 11 diverse models span only **0.787–0.840** on SciRepEval, versus a wide **0.682–0.867** spread on SPECTER-Bench's 32 science test sets.
+
+SPECTER3's central insight is not a new architecture—it is **data curation, clean negatives, and selective distillation** applied to the strongest open general-purpose embedder at each size tier.
+
+---
+
+## Model lineup, data, and training recipe
+
+### Four released models (Apache 2.0, ~390 total GPU-hours)
+
+| Model | Base backbone | Architecture / Pooling | Output dim (MRL) | Training compute |
+|---|---|---|---|---|
+| **SPECTER3-small** (270M) | `microsoft/harrier-oss-v1-270m` | Gemma 3 (18L), last-token L2 | 640 (`640/512/256`) | ~26 GPUh (4×H100 / A100) |
+| **SPECTER3-base** (0.6B) | `microsoft/harrier-oss-v1-0.6b` | Qwen3 (28L), last-token L2 | 1,024 (`1024/512/256`) | ~74 GPUh (4×A100 80GB) |
+| **SPECTER3-large** (4B) | `Octen/Octen-Embedding-4B` | Qwen3 (36L), last-token L2 | 2,560 (`2560/1024/512/256`) | ~130 GPUh (8×H100) |
+| **SPECTER3-late** (0.6B) | `perplexity-ai/pplx-embed-v2-late-0.6b` | Qwen3.5 (12L), 128-d/tok MeanMaxSim | 128 / token (no MRL) | ~160 GPUh (4×A100 80GB) |
+
+*Operational warning:* `SPECTER3-small` inherits a Gemma 3 SDPA bug—always pass `attn_implementation="eager"` when batching variable-length inputs, or embeddings silently corrupt. `SPECTER3-late` supports up to 8,192 tokens and masks instruction tokens out of the query representation.
+
+### SPECTER-Bench training & evaluation data
+
+- **11 training tasks (828K distinct released rows; 862K epoch rows after upweighting `quote` 66.5K → 100K):** 4 Ai2 Asta research-assistant log tasks (quote, paper, statement, abstractive descriptions; opted-in users only), Semantic Scholar citations & search clicks, patent citations & PatentMatch, plus 3 public datasets (QASPER, BELB, S2AND). Subsampled to ≤100K rows/task.
+- **Evaluation suite (28 dev + 54 test sets):** 17 *trained* test splits (including long-context 32K whole-paper quote, long-query agent criteria, and S2AND), 9 *held-out* tasks (never trained on, dev used for selection), and 28 *test-only* sets (science + PatenTEB + PatRepEval with no dev split). Augmented candidate pools are **relabeled by GPT-6.1** so unjudged relevant papers are not penalized as false negatives (gold-labeled sets such as S2AND keep their original labels, Table 33).
+
+### The 7-step recipe ladder (L1 → L7) & hyperparameters
+
+All dense models train for **1 epoch = 1,682 reported optimizer updates** (`lr = 4e-5` for 270M and 0.6B; `lr = 2e-5` for 4B) using **128-row single-task cross-GPU contrastive batches** (32/GPU × 4 GPUs, or 16/GPU × 8 GPUs for 4B) with **4 gradient-accumulation steps** (**512 rows per optimizer update**), 10 hard negatives per row (supplemented with BM25 negatives) plus cross-GPU in-batch negatives (other rows' positives and hard negatives, with same-query positives masked), InfoNCE temperature $\tau = 0.05$, and max 4,096 tokens (`SPECTER3-late` uses $\tau = 0.02$, teacher temp `2.0`, `lr = 2e-5`, max 8,192 tokens):
+
+1. **L1 — Multi-task hard negatives:** Actually *regresses* **−0.011** nDCG@10 on held-out dev sets vs. the base model.
+2. **L2 — + In-batch negatives:** **Single biggest gain (+0.024 dev)**; flips held-out performance from −0.011 to **+0.010**.
+3. **L3 — + False-negative filtering:** Trains [`allenai/false-negative-filter`](https://huggingface.co/allenai/false-negative-filter) (`ModernBERT-large` binary classifier on 56,294 `Gemini 3.1 Pro` labels, dev AUC **0.883** at epoch 2, `lr = 1e-5`, 4 epochs) with per-task thresholds to drop noisy mined negatives; adds **+0.005** on held-out sets.
+4. **L4 — + `zerank-2` distillation:** KL distillation from the 4B `zerank-2` cross-encoder adds **+0.008** on held-out sets.
+5. **L5 — + Per-task teacher gating:** Turns distillation *off* on 3 of 11 tasks (`quote`, `BELB`, `S2AND`) where teacher scores hurt dev quality.
+6. **L6 — + Teacher row selection:** On the 8 tasks that retain the teacher, discards training rows where `zerank-2` ranks any mined negative above the nominal positive.
+7. **L7 — + Matryoshka (MRL):** Adds nested prefix-dimension losses (no MRL on `SPECTER3-late`).
+
+---
+
+## Main results on SPECTER-Bench (54 test sets, author-reported)
+
+| Model (size) | All (54) | Trained (17) | Held-out (9) | Test-only (28) | Recall@100 (48) | Recall@1000 (48) |
+|---|---:|---:|---:|---:|---:|---:|
+| **SPECTER3-large** (4B) | **0.845** | **0.843** | **0.901** | **0.829** | **0.838** | **0.941** |
+| Octen-Embedding-4B (base) | 0.822 | 0.796 | 0.884 | 0.818 | 0.817 | 0.930 |
+| **SPECTER3-base** (0.6B) | **0.828** | **0.828** | **0.894** | **0.807** | **0.824** | **0.937** |
+| harrier-oss-v1-0.6b (base) | 0.792 | 0.763 | 0.861 | 0.787 | 0.796 | 0.926 |
+| **SPECTER3-small** (270M) | **0.802** | **0.797** | **0.870** | **0.784** | **0.800** | **0.932** |
+| harrier-oss-v1-270m (base) | 0.771 | 0.739 | 0.846 | 0.767 | 0.771 | 0.919 |
+| DenseOn (149M, best tiny general) | 0.776 | 0.749 | 0.861 | 0.765 | — | — |
+| mxbai-large (0.3B, S2 prod) | 0.767 | — | — | — | 0.774 | — |
+| SPECTER2 (proximity, legacy) | 0.721 | 0.703 | 0.755 | 0.721 | 0.671 | 0.879 |
+| *zerank-2 (4B cross-encoder teacher)* | *0.850* | *0.839* | *0.934* | *0.831* | — | — |
+
+*Metrics: macro nDCG@10 across test sets; Recall@100/@1000 across the 48 full-corpus sets with >1,000 docs.*
+
+### Five high-signal empirical findings
+
+1. **Matching the teacher except on held-out tasks:** `SPECTER3-large` matches its 4B cross-encoder teacher `zerank-2` on trained tasks (0.843 vs 0.839) and unseen test-only sets (0.829 vs 0.831), trailing mainly on held-out tasks (0.901 vs 0.934).
+2. **Late interaction vs. single vector (50 shared test sets):** `SPECTER3-late` climbs **+0.058** over `pplx-embed-v2-late-0.6b` (`0.772 → 0.830`), virtually tying dense `SPECTER3-base` (`0.833`)—proving domain curation transfers across architectures, while also showing a domain-tuned single vector easily beats *untrained* general multi-vector models (`LateOn` 0.732, `pplx-late` 0.772).
+3. **Matryoshka & 1-bit binary compression:** `SPECTER3-base` **1,024-bit binary** (128 B/paper) reaches **0.815 nDCG@10** and **0.802 R@100**, beating S2's production 4 KB float model (0.774 R@100) at **32× less memory**. Truncated 256-d `SPECTER3-base` still beats full-size untrained `harrier-0.6b`.
+4. **Zero-shot long-input & set-to-set generalization:** Training on passages only (long-form rows hurt dev mean), `SPECTER3-large` still leads all embedders on 32K whole-paper quote retrieval (**0.885**), and `SPECTER3-base` leads long-query quote search (**0.840** vs 0.760 Octen-4B / 0.659 harrier-0.6b). On set-to-set tasks (S2AND, LR-Bench, GSRM) with top-3 aggregation $s_1 + s_2/2 + s_3/3$, `SPECTER3-large` reaches **0.951** S2AND and **0.849** GSRM *(dev; GSRM has no test split, Table 11)*.
+5. **Post-cutoff temporal drop & instructions:** On post-October-2025 patent citations (Table 10), every model drops—even `zerank-2` (−0.049)—though `SPECTER3-base` loses less (**−0.046**: 0.709 → 0.663) than `harrier-0.6b` (−0.079: 0.675 → 0.596). Per the released model card, pass task instructions on **asymmetric queries only** (dropping them costs **−0.006** nDCG@10 on dev); omit instructions on documents and symmetric inputs (e.g., paper-to-paper retrieval).
+
+---
+
+## Connections
+
+- **[Embedding recipes compared](/learning-stack/ir/embeddings/recipes/):** Places SPECTER3's 7-step recipe (in-batch negatives + learned FN filter + gated cross-encoder distillation + MRL) alongside general embedder recipes.
+- **[Matryoshka](/learning-stack/ir/embeddings/matryoshka/):** Background on nested prefix training; SPECTER3 combines MRL with 1-bit binary quantization for 32× index savings.
+- **[pplx-embed-v2-late](/learning-stack/ir/late-sparse/pplx-embed-v2-late/):** The exact 0.6B late-interaction backbone fine-tuned into `SPECTER3-late`.
+- **[Ai2 ScholarQA & Asta](/learning-stack/agents/scilit/ai2-scholarqa-asta/):** The scientific research assistant whose opted-in usage logs supplied 4 of SPECTER-Bench's 11 training tasks.
+- **[Bit-aware scaling](/learning-stack/ir/embeddings/bit-aware-scaling/):** Theoretical framing for why `SPECTER3-base` 1,024-bit binary (128 B) outperforms older float models at a fraction of the byte budget.

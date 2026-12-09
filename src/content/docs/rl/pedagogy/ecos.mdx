@@ -1,0 +1,176 @@
+---
+title: 'ECOS: Exploration-Calibrated On-Policy Self-Distillation'
+description: Reward-extrapolated OPSD (ExOPSD) suffers sudden exploration collapse across random seeds; ECOS predicts each target''s first-order completion-entropy flux and minimally projects violating targets via an exponential tilt to a teacher-relative entropy budget—winning all three Qwen3 scales at +1.5% overhead.
+sidebar:
+  label: ECOS (entropy-calibrated OPSD)
+  order: 86
+paper:
+  kind: paper
+  authors: Chengxiang Huang, Haopeng Zhang, Rui Dai, Kaikui Liu, Xiangxiang Chu, Piotr Koniusz
+  year: 2026
+  venue: arXiv (Alibaba Amap, UNSW, CSIRO)
+  arxiv: '2612.09310'
+  links:
+    paper: https://arxiv.org/abs/2612.09310
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/pedagogy/opsd, rl/reasoning/entropy-mechanism]
+  tags: [on-policy-distillation, opsd, entropy-collapse, reward-extrapolation, kl-projection, reasoning]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In ECOS, the reward-extrapolated target is q_t^ext = softmax(log p_t^T + ω(log p_t^T − log p_t)), the single-trajectory completion-entropy gradient estimator is ĝ_t^C = −p_t ⊙ (log p_t + H_t) + (G_{t+1} − c_t)(e_{y_t} − p_t), and the teacher-relative entropy budget is B_T = (1 + ω) min(Φ̂_T, 0). (a) Verify that setting ω = 0 reduces ECOS exactly to standard OPSD (with zero calibration). (b) Show why the first term of ĝ_t^C is the exact gradient ∂H_t/∂z_t of single-token Shannon entropy, and explain what happens to the second term if the sampled token y_t leads to early EOS (G_{t+1} = 0) when the microbatch baseline c_t > 0.'
+    covers:
+      - '(a) At ω = 0, q_t^ext = softmax(log p_t^T) = p_t^T, so Φ̂_ext = Φ̂_T. Meanwhile B_T = (1 + 0) min(Φ̂_T, 0) ≤ Φ̂_T always (equal when Φ̂_T ≤ 0, strictly less when Φ̂_T > 0). Hence Φ̂_ext ≥ B_T always holds, trigger is never crossed, and ECOS passes p_t^T through unchanged.'
+      - '(b) Differentiating H_t = −∑_v p_t(v) log p_t(v) with respect to logit z_t(u) via ∂p_t(v)/∂z_t(u) = p_t(v)(1_{v=u} − p_t(u)) yields −p_t(u)(log p_t(u) + 1) + p_t(u)(−H_t + 1) = −p_t(u)(log p_t(u) + H_t).'
+      - 'When y_t triggers early EOS so remaining entropy G_{t+1} = 0 while c_t > 0, the future-prefix contribution to the EOS logit is −c_t(1 − p_EOS) < 0, pushing that component of ĝ_t^C downward (though the total component also includes the direct current-token term −p_EOS(log p_EOS + H_t)). If pushing extra extrapolated mass onto premature EOS drives the *total estimated trajectory flux* Φ̂_ext below B_T, calibration fires and exp(μ ĝ_t^C) downweights EOS.'
+      - 'This is why completion-level entropy flux detects 10/10 collapsing Physics-1.7B runs with an average 3.3-step lead (Table 4), whereas token-only entropy flux misses the length-collapse coupling (dropping Physics-1.7B accuracy from 54.6% to 29.2% in Table 3).'
+  - type: mechanism
+    q: 'Why does ECOS constrain the *predicted entropy flux* Φ̂(q) against a trajectory-specific teacher reference B_T = (1 + ω) min(Φ̂_T, 0) and project via an exponential tilt q_t*(v) ∝ q_t^ext(v) exp(μ ĝ_t^C(v)), rather than using a fixed floor on current token entropy or linearly mixing q^ext back toward p^T?'
+    covers:
+      - 'Current token entropy only tells you how much exploration remains *before* the step—often collapsing too late (Table 4: token entropy detects only 6/10 collapsing Physics-1.7B runs, 1.0 step ahead on average; max prob and teacher–student KL detect 0/10). Entropy flux predicts the *effect* of the candidate target before applying the update (10/10 runs, averaging 3.3 steps ahead).'
+      - 'A fixed zero threshold would reject legitimate confidence gains where even the ordinary teacher lowers entropy; scaling min(Φ̂_T, 0) by (1 + ω) lets extrapolation sharpen confidence proportionally when the teacher sharpens, while forbidding sign reversal when the teacher increases entropy (B_T = 0).'
+      - 'Minimizing ∑_t D_KL(q_t ‖ q_t^ext) subject to the single trajectory-level affine constraint Φ̂(q) ≥ B_T yields a closed-form exponential tilt with one shared scalar μ ≥ 0 solved by bisection—preserving extrapolated signal on safe tokens while selectively downweighting collapse-inducing tokens.'
+      - 'Empirically (Table 3b, Physics-1.7B), exponential tilt beats both clipping back to the teacher (54.6 ± 3.1 vs 49.6 ± 5.1) and linear mixing (45.8 ± 10.6).'
+  - type: ablation
+    q: 'Examine the component ablations on Physics-1.7B and Chemistry-4B (Table 3a): removing the future-prefix term (G_{t+1} − c_t)(e_{y_t} − p_t) drops Physics-1.7B from 54.6% to 29.2%, removing the teacher-relative reference drops it to 44.6%, and removing the microbatch baseline c_t drops it to 45.4% (while raising Chemistry-4B slightly from 75.2% to 75.5%). Explain why each ablation has a massive effect on Physics-1.7B but a small effect on Chemistry-4B.'
+    covers:
+      - 'Physics-1.7B is in the fragile collapse regime (5-seed ExOPSD collapses to 40.5 ± 13.3, worst seed 25.0%), where ECOS intervenes on 8.9% of eligible targets; Chemistry-4B is already stable (ExOPSD 75.6 ± 0.7), where ECOS intervenes on only 1.7% of targets.'
+      - 'Dropping the future-prefix term blinds ECOS to EOS/length collapse—the exact mechanism causing short degenerate outputs on Physics-1.7B—so accuracy crashes to 29.2%.'
+      - 'Dropping the microbatch baseline c_t increases variance of the single-trajectory future-entropy estimator (hurting fragile Physics-1.7B by −9.2 pts), whereas on stable Chemistry-4B where calibration rarely fires, the difference is within noise (75.2 vs 75.5).'
+      - 'Lesson: selective calibration gives large variance reduction and mean gains in fragile regimes while acting as an almost cost-free pass-through (+1.5% wall-clock, 0 extra memory) in stable regimes.'
+  - type: critique
+    q: 'Look closely at ECOS''s ω sensitivity table (Table 5) and experimental protocol: on Qwen3-1.7B Physics, ECOS scores 54.6% at ω = 0.05, plunges to 28.8% at ω = 0.10, rebounds to 49.4% at ω = 0.15, and drops to 26.2% at ω = 0.20; meanwhile Table 1 reports results using task-specific ω ∈ [0.05, 0.30]. Critique what this reveals about ECOS''s robustness and practical hyperparameter burden.'
+    covers:
+      - 'ECOS stabilizes ExOPSD at *matched* ω (raising Physics-1.7B 5-seed mean from 40.5 ± 13.3 to 52.2 ± 4.7 at ω = 0.05), but it does NOT eliminate ω sensitivity: pushing ω too high still causes catastrophic drops on fragile tasks (54.6 → 28.8 at ω = 0.10 on Physics-1.7B, and Biology-1.7B 48.9 → 32.2 at ω = 0.15).'
+      - 'Because Table 1 uses task-specific ω values tuned per setting while several non-extrapolated baselines use paper defaults, part of ECOS''s average edge over OPSD (+5.5 at 1.7B, +3.3 at 4B, +1.1 at 8B) reflects per-task ω selection.'
+      - 'Theoretical gap: Proposition 1 linearizes entropy change in direct *logit space* (z_t^+ = z_t + α(q_t − p_t)) rather than through shared parameter gradients (θ^+ = θ − η ∇_θ L), so large parameter updates or strong Adam momentum can still violate the first-order logit-space budget.'
+      - 'Also note scope: all 15 settings are Qwen3 (1.7B/4B/8B) with short 1,024-token completions on four SciKnowEval subjects + ToolAlpaca; long-CoT reasoning (8K–32K tokens) and MoE backbones remain untested.'
+  - type: design
+    q: 'You are scaling on-policy self-distillation (OPSD) with reward extrapolation (ω > 0) to train an 8B scientific and tool-use model across 64 GPUs. Design the ECOS integration into your training loop—specifying (1) how to compute ĝ_t^C and bisection without materializing extra B×T×|V| tensors, (2) how to pool the LOO baseline c_t across data-parallel workers, (3) which early-warning telemetry to log, and (4) how to handle length-capped completions.'
+    covers:
+      - '(1) Reuse the student and EMA-teacher (ρ = 0.01) logits already computed for forward KL; evaluate H_t, G_{t+1}, ĝ_t^C, Φ̂_ext, and Φ̂_T in a single chunked pass over the vocabulary dimension so peak GPU memory stays flat (73.5 GB unchanged on Qwen3-8B, ~+1.5% wall-clock).'
+      - '(2) Since per-device microbatch size is often 1 on long sequences, all-gather per-position remaining entropies G_{t+1} and validity masks across data-parallel workers to form the stop-gradient leave-one-out baseline c_t (falling back to 0 at positions no other worker reaches).'
+      - '(3) Log per-step calibration trigger rate (% trajectories where Φ̂_ext < B_T), mean/min completion-level entropy flux Φ̂_ext, completion length T(y), and dual multiplier μ; a spike in trigger rate or negative Φ̂_ext signals ω is set too aggressively 3+ steps before collapse.'
+      - '(4) Retain length-capped trajectories marked as censored, skip the first 3 completion tokens in the distillation loss (matching Appendix A), detach q* before applying forward KL, and start ω conservatively (0.05–0.10) before sweeping upward.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Reward-extrapolated on-policy self-distillation (**ExOPSD**) amplifies teacher–student log-prob gaps to accelerate learning, but frequently suffers sudden **exploration collapse**—token entropy and completion length crash to near zero within a few steps, producing short degenerate outputs. **ECOS** predicts each extrapolated target's first-order effect on *completion-level* entropy (**entropy flux**, capturing both current-token uncertainty and future-prefix/EOS length effects), compares it against a teacher-relative budget $B_T = (1 + \omega)\min(\widehat{\Phi}_T, 0)$, and minimally tilts violating targets via a shared trajectory-level exponential tilt. Across 15 Qwen3 task–scale settings, ECOS wins every model scale at just **+1.5% wall-clock** and **zero extra peak memory**.
+
+<KeyPoints>
+- **Completion-level early warning:** ECOS's completion-level entropy flux detects **10 / 10** collapsing Physics-1.7B runs an average of **3.3 steps ahead** (vs token entropy `6/10` at 1.0 step average, and max-prob / teacher–student KL `0/10`).
+- **Best average at all three Qwen3 scales:** Reaches **62.5%** (1.7B, +2.3 over ExOPSD / +5.5 over OPSD), **69.1%** (4B, +1.6 / +3.3), and **70.3%** (8B, +3.2 / +1.1), ranking #1 or tied #1 in **12 of 15** task–scale settings.
+- **Dramatic cross-seed stabilization:** On fragile Physics-1.7B (5 seeds, matched $\omega = 0.05$), ECOS lifts mean accuracy from `40.5 ± 13.3%` (ExOPSD) to **`52.2 ± 4.7%`** and worst-seed accuracy from `25.0%` to **`45.0%`**, while passing through `98.3%` of targets untouched on already-stable Chemistry-4B (`75.7%` vs `75.6%`).
+- **Key caveat:** Calibration stabilizes matched $\omega$, *not* arbitrary $\omega$—sweeping $\omega$ too high still degrades fragile tasks (e.g., Physics-1.7B drops from `54.6%` at $\omega=0.05$ to `28.8%` at $\omega=0.10$).
+</KeyPoints>
+
+**First pass:** Read the Intuition, the four core equations (extrapolated target, completion-entropy flux, teacher budget, exponential tilt), and Tables 1–2. Check Table 3 (ablations) to see why the future-prefix term matters so much.
+
+---
+
+## Intuition: why monitoring current entropy is too late
+
+In [OPSD](/learning-stack/rl/pedagogy/opsd/), a student $p_\theta(\cdot \mid x)$ samples a completion $y = (y_1, \dots, y_T)$, and a privileged self-teacher $p_{\bar{\theta}}(\cdot \mid x, a, y_{\lt t})$ (an EMA copy conditioned on the verified answer $a$) provides dense next-token distributions along the student's prefix. **ExOPSD** sharpens supervision by extrapolating the teacher–student log-prob gap by strength $\omega \ge 0$:
+
+$$
+\mathbf{q}_t^{\mathrm{ext}} \;=\; \operatorname{softmax}\!\Big(\log \mathbf{p}_t^{\mathrm{T}} + \omega\big(\log \mathbf{p}_t^{\mathrm{T}} - \log \mathbf{p}_t\big)\Big).
+$$
+
+When ExOPSD collapses, both mean token entropy and completion length plunge to near zero almost overnight. Watching *current* entropy only tells you the crash already started. ECOS asks a forward-looking question **before** taking the gradient step: *if we step toward $\mathbf{q}^{\mathrm{ext}}$, how much will it shrink the student's total completion entropy—including by pushing the model toward premature EOS?*
+
+---
+
+## Method: completion-entropy flux and KL-minimal exponential tilt
+
+### 1. Completion-level entropy and first-order entropy flux
+
+Define total expected completion entropy (the chain-rule entropy of the autoregressive sequence distribution):
+
+$$
+\mathcal{H}_C(p_\theta) \;=\; \mathbb{E}_{y \sim p_\theta(\cdot \mid x)}\!\left[\sum_{t=1}^{T(y)} H_t\right], \qquad H_t = -\sum_v p_t(v)\log p_t(v).
+$$
+
+Because $T(y)$ is random, $\mathcal{H}_C$ jointly captures token uncertainty *and* generation length. Under an infinitesimal direct-logit forward-KL update $\mathbf{z}_t^+ = \mathbf{z}_t + \alpha(\mathbf{q}_t - \mathbf{p}_t)$, the first-order change is $\mathcal{H}_C(\mathbf{z}^+) - \mathcal{H}_C(\mathbf{z}) = \alpha \Phi_C(\mathbf{q}) + O(\alpha^2)$, where $\Phi_C(\mathbf{q}) = \sum_{t \in \mathcal{M}(y)} \langle \mathbf{g}_t^C, \mathbf{q}_t - \mathbf{p}_t \rangle$.
+
+From a single sampled completion with remaining future entropy $G_{t+1} = \sum_{k \gt t} H_k$, ECOS forms the causal-entropy gradient estimator:
+
+$$
+\widehat{\mathbf{g}}_t^C \;=\; \underbrace{-\mathbf{p}_t \odot (\log \mathbf{p}_t + H_t)}_{\text{direct current-token entropy grad}} \;+\; \underbrace{(G_{t+1} - c_t)(\mathbf{e}_{y_t} - \mathbf{p}_t)}_{\text{indirect future-prefix / length credit}},
+$$
+
+where $c_t$ is a stop-gradient position-wise leave-one-out baseline pooled across data-parallel workers, yielding the operational **entropy flux**:
+
+$$
+\widehat{\Phi}(\mathbf{q}) \;=\; \sum_{t \in \mathcal{M}(y)} \left\langle \widehat{\mathbf{g}}_t^C, \, \mathbf{q}_t - \mathbf{p}_t \right\rangle.
+$$
+
+### 2. Teacher-relative budget and exponential-tilt projection
+
+Ordinary teacher matching is *supposed* to sharpen confidence when appropriate. ECOS therefore compares $\widehat{\Phi}_{\mathrm{ext}} = \widehat{\Phi}(\mathbf{q}^{\mathrm{ext}})$ against an extrapolation-scaled budget anchored to the ordinary teacher flux $\widehat{\Phi}_{\mathrm{T}} = \widehat{\Phi}(\mathbf{p}^{\mathrm{T}})$:
+
+$$
+B_{\mathrm{T}} \;=\; (1 + \omega)\min\{\widehat{\Phi}_{\mathrm{T}}, \, 0\}.
+$$
+
+- If $\widehat{\Phi}_{\mathrm{ext}} \ge B_{\mathrm{T}}$, **pass $\mathbf{q}^{\mathrm{ext}}$ through untouched** (exact pass-through; reduces identically to OPSD at $\omega = 0$).
+- Otherwise, solve the minimum-forward-KL projection onto the affine halfspace $\widehat{\Phi}(\mathbf{q}) \ge B_{\mathrm{T}}$:
+
+$$
+\mathbf{q}^\star \;=\; \arg\min_{\mathbf{q}} \sum_{t \in \mathcal{M}(y)} D_{\mathrm{KL}}(\mathbf{q}_t \,\|\, \mathbf{q}_t^{\mathrm{ext}}) \quad \text{s.t. } \widehat{\Phi}(\mathbf{q}) \ge B_{\mathrm{T}},
+$$
+
+whose closed-form solution is an **exponential tilt** with a single trajectory-wide multiplier $\mu \ge 0$ (found via bracketing + bisection):
+
+$$
+q_t^\star(v) \;=\; \frac{q_t^{\mathrm{ext}}(v)\exp\!\big(\mu\,\widehat{g}_t^C(v)\big)}{\sum_{v'} q_t^{\mathrm{ext}}(v')\exp\!\big(\mu\,\widehat{g}_t^C(v')\big)}.
+$$
+
+Everything reuses existing student/teacher tensors in one chunked pass over the vocabulary—adding no extra rollouts, no extra forward/backward pass, and no extra $B \times T \times |\mathcal{V}|$ allocation (**+1.5% wall-clock**, peak memory unchanged at **73.5 GB** on Qwen3-8B).
+
+---
+
+## Experimental setup and verified results
+
+- **Backbones:** `Qwen3-1.7B`, `Qwen3-4B`, and `Qwen3-8B`.
+- **Datasets (5 tasks × 3 scales = 15 settings):** Four `SciKnowEval` subjects (Biology, Chemistry, Material, Physics) + programmatic-verifier `ToolUse` (ToolAlpaca-derived; exact tool name, args, and call order).
+- **Training strategy & hyperparams:** Forward-KL on-policy self-distillation with EMA teacher ($\rho = 0.01$ after every optimizer step), 1 trajectory/prompt (`temp = 1.0`, `top-p = 1.0`, max length `1,024`, skip first 3 completion tokens), per-device microbatch 1 with 4-step gradient accumulation; task-specific $\omega \in [0.05, 0.30]$ (3 seeds in Table 1; 5 seeds 42–46 in Table 2 at $\omega = 0.05$ on Physics-1.7B and $\omega = 0.06$ on Chemistry-4B). Total GPU-hours not reported; Qwen3-8B overhead is +1.5% over ExOPSD.
+
+### 1. Main results across 3 scales × 5 tasks (Table 1, 3-seed mean accuracy %, author-reported)
+
+| Model | Task | OPSD | EOPSD | VETO | ExOPSD | **ECOS** | $\Delta$ vs ExOPSD |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **Qwen3-1.7B** | Chemistry | 65.5 | 70.3 | 44.9 | 68.5 | **71.4** | +2.9 |
+| | ToolUse | 58.8 | 54.3 | 60.8 | 58.1 | **63.2** | +5.1 |
+| | Biology | 45.0 | 47.8 | 46.7 | 48.9 | **48.9** | 0.0 |
+| | Material | 72.0 | 64.2 | 72.8 | 73.5 | **74.2** | +0.7 |
+| | Physics | 43.8 | 48.3 | 34.6 | 52.1 | **54.6** | +2.5 |
+| | **Avg (1.7B)** | 57.0 | 57.0 | 52.0 | 60.2 | **62.5** | **+2.3** |
+| **Qwen3-4B** | **Avg (4B)** | 65.8 | 60.9 | 64.3 | 67.5 | **69.1** | **+1.6** |
+| **Qwen3-8B** | Chemistry / ToolUse / Bio / Mat / Phys | 79.1 / 63.6 / 53.3 / **86.0** / 63.8 | — | — | 79.4 / 60.1 / 49.4 / 83.9 / 62.9 | **80.2** / **63.9** / **57.2** / 85.7 / **64.6** | up to **+7.8** (Bio) |
+| | **Avg (8B)** | 69.2 | 63.9 | 67.9 | 67.1 | **70.3** | **+3.2** |
+
+*(Other non-extrapolated baselines: Purified `47.1/54.7/55.4`, TopK `51.1/60.3/64.4`, ReOPOLD `51.2/62.1/65.3`.)*
+
+### 2. Five-seed stability & selective intervention (Table 2) and ablations (Tables 3–4)
+
+- **Physics-1.7B (fragile, $\omega = 0.05$, 5 seeds):** `OPSD` `44.8 ± 15.5` (worst `27.5`), `ExOPSD` `40.5 ± 13.3` (worst `25.0`), **`ECOS` `52.2 ± 4.7` (worst `45.0`)** — beats ExOPSD on 4/5 seeds and ties the best seed (`57.5`). ECOS calibrates **8.9%** of eligible targets.
+- **Chemistry-4B (stable, $\omega = 0.06$, 5 seeds):** `OPSD` `75.1 ± 0.5`, `ExOPSD` `75.6 ± 0.7`, **`ECOS` `75.7 ± 1.6`** (worst `74.5`). ECOS calibrates only **1.7%** of targets.
+- **Ablations on Physics-1.7B (3 seeds, Table 3):** Full ECOS **`54.6 ± 3.1`**; w/o future-prefix term **`29.2`**; w/o teacher-relative ref `44.6`; w/o microbatch baseline `45.4`; replacing exponential tilt with clip-to-teacher `49.6 ± 5.1` or linear mix `45.8 ± 10.6`.
+- **Early-warning detection on 10 collapsing Physics-1.7B runs (Table 4):** Completion-level entropy flux **`10/10` (3.3 steps average lead)** vs current-token effect `9/10` (2.4 steps), token entropy `6/10` (1.0 step), max token prob `0/10`, teacher–student KL `0/10`.
+
+---
+
+## Limitations
+
+- **Still sensitive to oversized $\omega$:** Table 5 shows that pushing $\omega$ beyond task-appropriate bounds still hurts fragile tasks (e.g., Physics-1.7B drops from `54.6%` at $\omega=0.05$ to `28.8%` at $\omega=0.10$ and `26.2%` at $\omega=0.20$).
+- **Logit-space first-order surrogate:** Entropy flux models a direct logit step rather than coupled neural-network weight updates under Adam; long-CoT (8K+) and MoE regimes remain untested.
+
+## Connections
+
+- **[OPSD](/learning-stack/rl/pedagogy/opsd/):** The privileged self-distillation base method that ExOPSD extrapolates and ECOS stabilizes.
+- **[Entropy Mechanism](/learning-stack/rl/reasoning/entropy-mechanism/):** Diagnoses entropy collapse in RLVR via token log-prob–advantage covariance; ECOS solves the analogous collapse in reward-extrapolated distillation via completion-level entropy flux.
+- **[OPD map](/learning-stack/rl/pedagogy/opd-map/) & [OPD theory & limits](/learning-stack/rl/pedagogy/opd-theory-and-limits/):** Broader taxonomy of on-policy distillation objectives and where per-token distillation fails.

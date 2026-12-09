@@ -1,0 +1,190 @@
+---
+title: 'How Much of a Retrieval Gain Is Noise? Cluster-Robust Uncertainty and Seed Variance'
+description: Standard per-query confidence intervals treat grouped captions and paraphrases as independent, understating standard errors by 1.2–3.4× and inflating false-positive model comparisons on COCO, Flickr30k, MSVD, and CASCADE.
+sidebar:
+  label: Retrieval gain vs noise
+  order: 92
+paper:
+  kind: paper
+  authors: Raghav Kachroo
+  year: 2026
+  venue: arXiv (UC San Diego)
+  arxiv: '2612.10224'
+  links:
+    paper: https://arxiv.org/abs/2612.10224
+    code: https://github.com/Mister-Raggs/retriewell
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [evals/methods/statistics-and-judge-calibration, ir/eval/mteb-mmteb]
+  tags: [evaluation, statistics, clustered-se, seed-variance, retrieval-eval, confidence-intervals]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A benchmark has G = 298 independent scenarios, each expanded into m = 11 paraphrased queries (N = 3,278 total queries), and the intraclass correlation of paired system differences within a scenario is ρ = 0.95. (a) Compute the Kish design effect DEFF = 1 + (m − 1)ρ and the implied SE inflation factor √DEFF. (b) Compute the effective number of independent queries N_eff = N / DEFF and the effective independent queries contributed per 11-query scenario. (c) If the clustered SE of a paired R-Precision difference is 0.0057, compute the minimum detectable difference (MDD = 2.8 × SE) at 80% power and α = 0.05.'
+    covers:
+      - '(a) DEFF = 1 + 10 × 0.95 = 10.5, so the naive IID standard error understates uncertainty by a factor of √10.5 ≈ 3.24 (on the actual CASCADE validation set of 3,108 queries across 298 unbalanced scenarios, the empirical cluster SE ratio is 2.9×).'
+      - '(b) N_eff = 3,278 / 10.5 ≈ 312 independent queries (≈ 300 on CASCADE''s 3,108 validation queries), so under the balanced formula 11 paraphrases per scenario behave like 11 / 10.5 ≈ 1.05 independent queries (the paper separately estimates ~1.2 empirically for paired comparisons on CASCADE).'
+      - '(c) MDD = 2.8 × 0.0057 ≈ 0.0160 R-Precision (1.6 points). This is an 80%-power planning calculation: if the true gain is smaller than ~1.6 points, an experiment with SE = 0.0057 will miss it more than 20% of the time (distinct from the two-sided 95% significance threshold 1.96 × SE ≈ 1.1 points).'
+      - 'Intuition: generating 10 extra paraphrases of the same underlying item boosts N by 11× on paper, which shrinks naive SE by √11 ≈ 3.3×, but adds almost zero new information about the item difficulty.'
+  - type: mechanism
+    q: 'Why does standard paired bootstrap or paired t-test inference over queries fail on benchmarks like COCO, Flickr30k, MSVD, and CASCADE, and why does cluster-robust variance at the shared-item level fix it without needing to model the exact within-cluster covariance?'
+    covers:
+      - 'Paired tests compute d_i = s_A(q_i) − s_B(q_i) per query and assume Cov(d_i, d_j) = 0 for i ≠ j. When multiple queries share one image, video, or scenario, both models tend to succeed or fail together on that item, making within-cluster differences strongly positively correlated.'
+      - 'Ignoring positive within-cluster correlation drops all off-diagonal covariance terms ∑_{i≠j ∈ g} Cov(d_i, d_j) from Var(d̄), systematically deflating the estimated SE.'
+      - 'Summing paired differences within each cluster g (D_g = ∑_{i ∈ g} (d_i − d̄)) turns the variance estimate into a sum of squares over G independent clusters (with finite-cluster correction G/(G − 1)); all arbitrary within-cluster correlation structure—including exact duplicate captions—is absorbed automatically into D_g^2.'
+      - 'The same logic applies to the cluster bootstrap: resampling whole clusters (images, videos, scenarios) with replacement preserves within-cluster dependence.'
+  - type: ablation
+    q: 'In the paper''s audit of 71 fine-tuning runs across recipes and seeds (including a 3-recipe × 10-seed ViT-B/32 sweep), comparing two identical training recipes across different random seeds on MSVD falsely called them significantly different 47–56% of the time under a naive test, versus 0–2% under cluster-robust SE. Even with cluster-robust SE, why did single-seed comparisons of recipe R0 vs R2 on Flickr30k pick the wrong winner 27% of the time, and what does the retrieval-pool resampling check show about corpus-level dependence?'
+    covers:
+      - 'Naive query-level SE understates MSVD test uncertainty by 3.35×, so even tiny 0.2–0.4 R@1 seed fluctuations exceed ±1.96 × SE_naive roughly half the time.'
+      - 'Cluster-robust SE only measures uncertainty from the finite set of test items for two fixed checkpoints; it does not include training-run seed variance (0.1–0.4 R@1 SD across 10 seeds). When the observed 10-seed recipe difference is small (−0.28 R@1, 95% CI [−0.79, +0.23] for R0 − R2), single-seed runs frequently cross over.'
+      - 'Resampling the retrieval gallery (since images act as both queries and distractors for other queries) widened SE by only 0.7% on Flickr30k and 5.5% on COCO, flipping just 1 of 240 pairwise verdicts.'
+      - 'Lesson: item clustering is the dominant test-set variance bug, while multi-seed replication is still mandatory whenever checkpoint differences are near 1 R@1.'
+  - type: critique
+    q: 'The paper''s empirical evidence focuses on multi-caption image/video retrieval (COCO, Flickr30k, MSVD) and one synthetic paraphrase benchmark (CASCADE). Identify two retrieval settings where cluster-robust SE over item IDs alone is still insufficient or could be misapplied, and explain what additional structure must be modeled.'
+    covers:
+      - 'Cross-item clustering: in multi-hop QA, conversational search, or document-chunk retrieval, queries may share underlying Wikipedia entities, topical domains, or corpus templates even when their target document IDs differ. Clustering only on target ID misses higher-level shared difficulty.'
+      - 'Few-cluster breakdown: cluster-robust SE relies on the number of independent clusters G being moderate to large (typically G ≥ 30–50). On small suites with G = 5–15 domains or videos, CR1 standard errors can themselves under-cover unless small-sample adjustments (e.g., wild cluster bootstrap or t_{G−1} critical values) are used.'
+      - 'Binary vs graded/rank-sensitive metrics: while cluster summing works for any per-query metric (R@k, nDCG@k, R-Precision), corpus-level metrics like global MAP or pooled reranking depth also depend on shared candidate pools when the gallery is small.'
+      - 'Finally, MDD = 2.8 × SE fixes 80% power at two-sided α = 0.05; reporting the full clustered confidence interval is more informative than a binary significant/not-significant flip count.'
+  - type: design
+    q: 'Your team is evaluating two candidate bi-encoders on an internal benchmark of 400 product pages, where an LLM generated 8 paraphrased user queries per page (3,200 queries total). A colleague reports a +0.8 nDCG@10 gain with naive paired bootstrap p = 0.004 and wants to ship. Lay out the exact statistical protocol you would run before deciding, including clustering unit, seed replication, and decision threshold.'
+    covers:
+      - 'Cluster at the product-page level (G = 400 independent clusters, not N = 3,200 queries): compute paired per-query differences d_i, aggregate to cluster sums D_g, and compute cluster-robust SE (or cluster bootstrap over pages) plus the ICC and effective query count N_eff.'
+      - 'Check minimum detectable difference (MDD = 2.8 × SE_cluster): if SE_cluster ≈ 0.5–0.6 nDCG@10, a +0.8 gain sits below the 1.4–1.7 MDD and is underpowered.'
+      - 'If the two models come from new training runs rather than fixed pretrained checkpoints, run at least 3–5 paired training seeds per recipe and report the seed mean, seed SD, and paired seed-plus-cluster uncertainty.'
+      - 'Report the clustered 95% CI, the cluster count G, and the SE inflation factor SE_cluster / SE_naive alongside the point delta; if the CI crosses zero, either collect more distinct product pages (increasing G, not paraphrases per page) or treat the change as a tie.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** Most retrieval benchmarks pack multiple queries onto the same underlying item—5 captions per image in COCO and Flickr30k, 21–81 captions per video in MSVD, or 11 LLM paraphrases per scenario in CASCADE. Treating those queries as independent drops the positive correlation within each item, shrinking standard errors by **1.2× to 3.4×** and turning noise into "statistically significant" gains. Aggregating paired differences at the item (cluster) level fixes test-set error bars immediately, while a 71-run fine-tuning study shows that single-seed variance adds an independent 0.1–0.4 R@1 noise floor that test-set CIs cannot hide.
+
+<KeyPoints>
+- **Why naive CIs lie:** Paraphrases or captions of the same item fail and succeed together. On CASCADE, within-scenario intraclass correlation is $\rho = 0.95$, so 3,108 queries carry only ~300 effective independent queries (**2.9×** SE inflation).
+- **Real verdicts flip:** On MSVD, cluster-robust SEs are **3.35–3.36×** larger than naive SEs, flipping **12/120** zero-shot OpenCLIP pairs and **4/10** fine-tuned pairs. Two CASCADE dev wins (+0.0071 and +0.0026 R-Precision) that passed naive 95% CIs cross zero once clustered.
+- **Seed noise is separate:** Across 71 total fine-tuning runs (including a 3-recipe × 10-seed `ViT-B/32` sweep), naive tests call *identical* recipes significantly different **47–56%** of the time on MSVD (vs **0–2%** clustered); on Flickr30k, single-seed comparisons of close recipes pick the wrong winner **27%** of the time.
+- **Drop-in fix:** Replace query-level SE with item-level cluster-robust SE (or cluster bootstrap), report the minimum detectable difference ($\text{MDD} = 2.8 \times \text{SE}$), and grow *distinct items* $G$ rather than paraphrases per item. Implemented in [`retriewell`](https://github.com/Mister-Raggs/retriewell).
+</KeyPoints>
+
+**First pass:** Read Intuition, The math of cluster-robust SE, and the Experimental results summary table. Skip the retrieval-pool resampling details on a first read unless you evaluate small galleries.
+
+---
+
+## Intuition: why 11 paraphrases are worth 1.2 queries
+
+Suppose you want to know whether Retriever A beats Retriever B. You have 300 hard test scenarios, and to make the benchmark look larger you ask an LLM to write 11 paraphrases of each scenario, producing 3,300 queries.
+
+If Retriever A misses scenario #42 because it lacks the right domain knowledge, it will likely miss *all 11* paraphrases of scenario #42. Yet a standard paired $t$-test or query-level bootstrap treats those 11 correlated misses as 11 independent coin flips. It divides the variance by $\sqrt{3{,}300}$ instead of $\sqrt{300}$, producing error bars roughly **3× too narrow**.
+
+The exact same bug hides inside classic vision–language retrieval benchmarks—COCO and Flickr30k pair 5 captions with every image, and MSVD pairs 21–81 captions with every video clip—as well as any modern RAG benchmark built by generating multiple synthetic queries per document or chunk.
+
+---
+
+## Method: cluster-robust SE and minimum detectable difference
+
+Let $d_i = s_A(q_i) - s_B(q_i)$ be the paired metric difference between systems $A$ and $B$ on query $i \in \{1, \dots, N\}$, with mean $\bar{d} = \frac{1}{N}\sum_{i=1}^N d_i$. Queries partition into $G$ independent clusters $g = 1, \dots, G$ (images, videos, documents, or scenarios) of sizes $m_g$ ($\sum_g m_g = N$).
+
+### Naive vs. cluster-robust variance
+
+The standard (IID) variance estimator assumes $\text{Cov}(d_i, d_j) = 0$ for all $i \neq j$:
+
+$$
+\widehat{\text{SE}}_{\text{naive}}^2 = \frac{1}{N(N-1)} \sum_{i=1}^N (d_i - \bar{d})^2.
+$$
+
+Following Cameron & Miller (2015), the one-way cluster-robust variance estimator (CR1) first sums centered differences *within* each cluster $g$, $D_g = \sum_{i \in g} (d_i - \bar{d})$, and computes variance across the $G$ independent clusters:
+
+$$
+\widehat{\text{SE}}_{\text{cluster}}^2 = \frac{G}{G - 1} \cdot \frac{1}{N^2} \sum_{g=1}^G D_g^2.
+$$
+
+Because $D_g^2 = \sum_{i \in g} (d_i - \bar{d})^2 + \sum_{i \neq j \in g} (d_i - \bar{d})(d_j - \bar{d})$, squaring the cluster sum automatically captures *every* within-cluster covariance term—including exact duplicate captions—without assuming equal cluster sizes or parametric correlation models.
+
+### Design effect and effective sample size
+
+When clusters have equal size $m$ and within-cluster intraclass correlation $\rho = \text{Corr}(d_i, d_j)$ for $i \neq j$ in the same cluster, the variance inflates by the Kish design effect:
+
+$$
+\text{DEFF} = 1 + (m - 1)\rho, \qquad
+\frac{\text{SE}_{\text{cluster}}}{\text{SE}_{\text{naive}}} \approx \sqrt{\text{DEFF}}, \qquad
+N_{\text{eff}} = \frac{N}{\text{DEFF}}.
+$$
+
+**Worked example (CASCADE validation).** With $m \approx 11$ paraphrases per scenario and empirical $\rho = 0.95$:
+- $\text{DEFF} = 1 + 10(0.95) = 10.5$, predicting $\sqrt{10.5} \approx 3.24\times$ SE inflation (empirically **2.9×** with unbalanced cluster sizes across 3,108 validation queries / 298 scenarios).
+- Under the balanced formula, $11 / 10.5 \approx 1.05$ effective queries per scenario ($N_{\text{eff}} \approx 3{,}108 / 10.5 \approx 296$, reported ~300); the paper separately estimates **~1.2 effective queries** per scenario empirically on paired CASCADE comparisons.
+
+### Minimum detectable difference (MDD)
+
+To translate error bars into statistical planning resolution, Kachroo reports the minimum detectable difference for 80% power at two-sided $\alpha = 0.05$:
+
+$$
+\text{MDD} = (z_{0.975} + z_{0.80}) \cdot \text{SE}_{\text{cluster}} \approx 2.8 \cdot \text{SE}_{\text{cluster}}.
+$$
+
+MDD is a **power-planning quantity** (the true effect size needed for an 80% chance of crossing $1.96 \cdot \text{SE}_{\text{cluster}}$), not the significance cutoff for a single observed gain; in tables, the paper reports the **median MDD across pairwise fine-tuned or zero-shot model comparisons**.
+
+---
+
+## Experimental setup and main findings
+
+This is an evaluation-methodology audit rather than a new model, spanning pretrained zero-shot encoders, fine-tuned CLIP checkpoints, and an industrial-style paraphrase retrieval pipeline.
+
+- **Models & backbones:** (1) 16 pretrained OpenCLIP models (120 pairwise zero-shot comparisons); (2) 5 fine-tuned CLIP `ViT-B/16` models (10 pairwise comparisons); (3) **71 total fine-tuning runs** across recipes, backbones (`ViT-B/16` and `ViT-B/32`), and seeds—including a `ViT-B/32` Flickr30k sweep of **3 recipes × 10 paired seeds = 30 runs** (`R0`: lr `1e-5`, 5 epochs; `R1`: `2×` lr; `R2`: `2×` epochs); (4) two candidate retrieval system changes on CASCADE dev.
+- **Eval datasets & cluster units:**
+  - **COCO 5k** (5,000 images, 5 captions/image → 25,000 queries; Recall@1),
+  - **Flickr30k** (1,000 images, 5 captions/image → 5,000 queries; Recall@1),
+  - **MSVD** (670 videos, 21–81 captions/video → 27,763 queries; Recall@1),
+  - **CASCADE validation** (298 scenarios, ~11 paraphrases/scenario → 3,108 queries; R-Precision) and **CASCADE dev** (711 queries across 71 scenarios in the results section; the introduction states 64 scenarios).
+- **Training strategy & compute:** Fine-tuning uses standard CLIP contrastive loss across the 71 `ViT-B/16` and `ViT-B/32` runs; exact GPU-hours are not reported in the paper.
+
+### 1. SE inflation, verdict flips, and benchmark resolution
+
+| Benchmark (setting) | Clusters $G$ | Queries $N$ | $\text{SE}_{\text{cluster}} / \text{SE}_{\text{naive}}$ | Flipped verdicts (naive → cluster) | Median MDD |
+|---|---:|---:|---:|---:|---:|
+| **CASCADE** (validation, R-Prec) | 298 | 3,108 | **2.9×** ($\rho=0.95$) | — | — |
+| **CASCADE** (dev changes, R-Prec) | 71 *(64 in intro)* | 711 | — | **2 / 2** | — |
+| **MSVD** (zero-shot OpenCLIP, R@1) | 670 | 27,763 | **3.36×** | **12 / 120** | 2.4 R@1 |
+| **MSVD** (fine-tuned ViT-B/16, R@1) | 670 | 27,763 | **3.35×** | **4 / 10** | 2.3 R@1 |
+| **Flickr30k** (zero-shot, R@1) | 1,000 | 5,000 | **1.31×** | **3 / 120** | 2.3 R@1 |
+| **Flickr30k** (fine-tuned, R@1) | 1,000 | 5,000 | **1.19×** | **2 / 10** | 1.8 R@1 |
+| **COCO 5k** (zero-shot, R@1) | 5,000 | 25,000 | **1.31×** | **0 / 120** | 1.1 R@1 |
+| **COCO 5k** (transfer, R@1) | 5,000 | 25,000 | **1.27×** | **1 / 10** | 1.0 R@1 |
+
+*Author-reported numbers from `2612.10224v2`.* On the CASCADE **dev** set (711 queries), two interventions with R-Precision deltas of **+0.0071** (naive 95% CI `[+0.0032, +0.0111]`) and **+0.0026** (naive `[+0.0009, +0.0043]`) both cross zero once clustered (`[−0.0041, +0.0183]` and `[−0.0010, +0.0063]`). On MSVD, stripping exact duplicate captions reduces SE inflation from 3.36× to **2.9×**, closely matching the design-effect prediction calibrated from COCO.
+
+### 2. Seed variance vs. test-set variance (71-run audit; 3 × 10 ViT-B/32 sweep)
+
+Even when test-set SEs are clustered properly, a single fine-tuning run still carries training-seed noise of **0.1–0.4 R@1 SD**:
+
+- **Null test (identical recipes, different seeds) on MSVD:** Naive query-level tests falsely declare two seeds of the *same* recipe significantly different **47–56%** of the time. Cluster-robust SEs cut the false-positive rate to **0–2%**.
+- **Close recipes (`R0` vs. `R2`, 10 paired seeds) on Flickr30k:** The observed 10-seed mean difference is **−0.28 R@1** (95% CI `[−0.79, +0.23]`), well inside Flickr30k's 1.8 R@1 median fine-tuned MDD. Comparing single seeds picks the wrong winner **27%** of the time.
+
+### 3. Does retrieval-pool dependence also inflate SE?
+
+In image–text retrieval, test images serve both as query targets and as distractors for every other query, creating a second-order cross-query dependence. Kachroo tests this via gallery/pool resampling: accounting for shared distractors widens SE by only **0.7%** on Flickr30k and **5.5%** on COCO, flipping just **1 of 240** verdicts. Item-level query clustering is therefore the first-order fix; gallery dependence is secondary on moderately sized pools.
+
+---
+
+## Practical rules for IR teams
+
+1. **Always cluster on the shared source unit** (image, video, document, scenario, or user session) whenever $N > G$. Never pass raw per-query arrays into a paired $t$-test or IID bootstrap.
+2. **Spend annotation budget on $G$, not $m$.** Going from 1 to 11 paraphrases per scenario barely moves $N_{\text{eff}}$ when $\rho \approx 0.95$; adding 300 *new* scenarios cuts SE by $\sqrt{2}$.
+3. **Report MDD alongside leaderboard deltas.** Knowing that Flickr30k's fine-tuned MDD is **1.8 R@1** and COCO 5k's is **1.0 R@1** immediately flags sub-1-point "SOTA" tables as underpowered.
+4. **Separate checkpoint comparisons from recipe comparisons.** Cluster-robust SE quantifies uncertainty for two *fixed* checkpoints on a finite test set; claiming that training recipe A beats recipe B still requires multiple paired training seeds.
+
+## Limitations and open questions
+
+- **Multi-level clustering:** Real agentic and web benchmarks often have nested clusters (query paraphrases inside tasks, tasks inside domains, chunks inside documents). One-way clustering at the finest level still understates uncertainty if domain-level correlation is high; cluster at the highest independent unit.
+- **Small cluster counts ($G < 30$):** CR1 standard errors can be slightly anti-conservative when $G$ is small; use $t_{G-1}$ critical values or wild cluster bootstrap in low-$G$ regimes.
+- **Beyond Recall@1 / R-Precision:** The paper demonstrates the mechanism cleanly on R@1 and R-Precision, though the exact same cluster-sum algebra applies to per-query nDCG@k, MRR, and LLM-judged nugget recall.
+
+## Connections
+
+- **[Statistics & judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/):** General paired-test and bootstrap foundations; this note adds the missing clustered-query failure mode.
+- **[Reference-pool intervals](/learning-stack/ir/eval/reference-pool-intervals/):** Quantifies uncertainty from the finite *assessor/judge* population, complementing this paper's uncertainty over *clustered test queries*.
+- **[MTEB & MMTEB](/learning-stack/ir/eval/mteb-mmteb/):** Explains why macro-averages across heterogeneous suites hide per-task noise and underpowered deltas.
+- **[Credit Without Context](/learning-stack/ir/eval/credit-without-context/):** Another retrieval-evaluation failure mode where naive scoring (EX on incomplete retrieval) produces large false gains for a completely different reason (ungrounded model memory).

@@ -1,0 +1,141 @@
+---
+title: 'OmniDeBERTa: Single-Trunk Multimodal Encoder via Multi-Depth Distillation and Modality Experts'
+description: Knowledgator distills the multi-tower EmbeddingGemma-2 into a single 16-layer DeBERTa-v2 trunk (115M active / 300M total params, plus 58M and 30M variants) with 2-D strided relative positions and fixed-routing modality FFN experts—running 4.3–17.7× faster while adding non-autoregressive ASR and captioning.
+sidebar:
+  label: OmniDeBERTa
+  order: 98
+paper:
+  kind: paper
+  authors: Mykhailo Shtopko, Ihor Stepanov, Dmytro Vodianytskyi, Oleksandr Lukashov
+  year: 2026
+  venue: arXiv (Knowledgator Engineering)
+  arxiv: '2612.11176'
+  links:
+    paper: https://arxiv.org/abs/2612.11176
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/embeddinggemma-2, ir/embeddings/modernelectra, llm/adaptation/knowledge-distillation]
+  tags: [multimodal, embeddings, encoder, deberta, distillation, moe, flashdeberta, asr, captioning]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'OmniDeBERTa packs 2-D spatial coordinates (x, y) of a 16×16 image patch grid into DeBERTa''s existing 1-D relative-position attention via the strided index p = s + 32y + x (applied on layers 1, 4, 8, and 12). (a) Compute the 1-D relative offset Δp = p_2 − p_1 for moving right by 1 patch (Δx = +1, Δy = 0) versus moving down by 1 patch (Δx = 0, Δy = +1), verify why stride 32 prevents horizontal wrap-around collisions on a 16×16 grid, and distinguish unique integer offsets from DeBERTa''s attention buckets. (b) Compare the offline storage needed to cache 39 TB of continuous 512-d fp16 teacher patch/frame features versus discrete k-means codes (8,192 image codes, 2,048 audio codes, predicted by the student at Layer 12) plus 768-d fp16 pooled vectors.'
+    covers:
+      - '(a) Moving right by 1 patch gives Δp = +1; moving down by 1 patch gives Δp = +32; moving diagonally (+1, +1) gives Δp = +33.'
+      - 'Because x ∈ [0, 15], horizontal differences Δx span [−15, +15]. With stride 32, any Δy ≠ 0 shifts Δp by at least ±32 − 15 = ±17, so no horizontal offset collides with a vertical offset, and the maximum integer offset is 15 × 32 + 15 = 495 (keeping FlashDeBERTa fused kernels intact at +1.8% step time). Note that DeBERTa''s relative-position table assigns exact buckets only through ±255; larger distances (including 495) share logarithmic buckets.'
+      - '(b) Each 8,192-way image code (13 bits) or 2,048-way audio code (11 bits) fits in uint16 (2 bytes), replacing a 512-d fp16 teacher patch/frame feature (1,024 bytes)—a 512× per-feature reduction. Together with the 768-d fp16 pooled teacher vectors (~150M items × 768 × 2 B ≈ 0.23 TB, the bulk of the remaining footprint), total offline storage shrinks from 39 TB down to 0.3 TB (~130×).'
+      - 'This discrete bottleneck is what lets an 8-GPU team run multi-depth distillation over ~1 trillion tokens without storing or recomputing multi-tower teacher activations online.'
+  - type: mechanism
+    q: 'Explain OmniDeBERTa''s two-level distillation from EmbeddingGemma-2 (student Layer-12 discrete patch/frame code prediction + Layer-16 pooled vectors with cosine, pairwise similarity, and SEED-style KL bank loss) and why it uses *fixed-routing* modality FFN experts obtained via sparse upcycling rather than a learned token router.'
+    covers:
+      - 'At Layer 12, the student predicts discrete k-means code IDs of the teacher''s 512-d local patch/frame representations (8,192 image / 2,048 audio clusters), transferring fine-grained local geometry inside the shared trunk rather than only at the final pooled vector.'
+      - 'Layer 16 aligns the 768-d pooled embedding to EmbeddingGemma-2''s shared space via cosine similarity, in-batch pairwise similarity matching, and a SEED-style KL bank loss (τ = 0.015, weight 0.075) drawn from nearby clusters of ~110M teacher vectors—preserving cross-model compatibility so OmniDeBERTa text queries can search an EmbeddingGemma-2 image index.'
+      - 'Because modality is known deterministically at input time (text, image, or audio), routing each token to its dedicated FFN expert requires zero learned gating network, zero load-balancing auxiliary loss, and zero routing instability—while keeping active parameters per modality tiny (115M of 300M total for 16L, ~58–60M for 8L "170M-A60M", 30M for 4L).'
+      - 'Sparse upcycling after Stage 1 (100k dense steps / 256B tokens) initializes all three modality FFNs from the already-aligned shared Stage 1 trunk, accelerating Stage 2 (250k steps / 620B tokens).'
+  - type: ablation
+    q: 'Compare how layer pruning (16L Embedder-300M → 8L Embedder-170M-A60M → 4L Embedder-100M, i.e., 115M → 58M → 30M active params) affects text (MTEB eng v2: 66.30 → 65.99 → 65.27), speech (MAEB v1: 51.7 → 51.6 → 51.0), and vision (MIEB-lite 36 non-OCR tasks: 52.6 → 49.3 → 43.3). Why does vision degrade sharply at 4 layers while text and speech barely move?'
+    covers:
+      - 'Text drops only −1.03 pts and speech only −0.7 pts when cutting 75% of depth (16L → 4L), retaining 96.7% and 96.4% of the multi-tower teacher at 30M active parameters (and running 5.6–13.0× faster on text and 11.2× faster on speech).'
+      - 'Vision loses −9.3 points (52.6 → 43.3), because OmniDeBERTa deliberately uses only a thin 0.6M-parameter image patch stem (1.4M total across image 0.6M + audio 0.8M; no dedicated ViT tower!). All visual feature hierarchy—edges, textures, objects, spatial composition—must be built inside the shared transformer layers.'
+      - 'At 4 layers, the trunk lacks sufficient depth to replace a full vision encoder, whereas text tokens already carry high-level semantic identity in the factorized 32.8M word embedding table and 40ms log-mel speech frames require less deep spatial hierarchy for speech retrieval.'
+      - 'Implication: 4L Embedder-100M is an asymmetric powerhouse for text/speech queries against an existing teacher image index (losing only 2.4 I2T / 2.7 T2I R@1 on Flickr30k when querying EmbeddingGemma-2''s image index!), whereas image indexing needs the 16L trunk.'
+  - type: critique
+    q: 'An engineer sees OmniDeBERTa''s headline claim of "91.5% of EmbeddingGemma-2 on vision and 98.2% on text at 4.7×–17.7× speedup" and proposes replacing EmbeddingGemma-2 across a document-heavy multimodal search stack. Audit the paper''s evaluation methodology—identifying which benchmark subsets, checkpoint-selection choices, and speed/quality comparison settings most limit that replacement claim, and specifying which comparison requires a strictly disjoint selection set.'
+    covers:
+      - 'OCR / document collapse: fixed 256×256 input resolution cannot read fine document text, so on the full 51-task MIEB(lite), Embedder-300M scores only 37.1 vs teacher 63.5 (−26.4 pts), even though it reaches 91.5% of teacher (52.6 vs 57.5) on the 36 English non-OCR tasks.'
+      - 'Dev-suite overlap: the authors transparently disclose that their ~25-task dev selection suite overlaps with *some* evaluation tasks (including Flickr30k and STS-B); any claim comparing fine-grained checkpoints or small margins against baselines therefore needs a strictly disjoint selection set.'
+      - 'Asymmetric teacher speed vs quality setting & harness differences: image throughput speedups compare against EmbeddingGemma-2''s 70-token speed setting while teacher image quality is reported at 280 tokens; likewise, teacher MTEB(eng, v2) 67.53 is the public leaderboard score (vs 68.46 in Google''s report), not an author rerun.'
+      - 'GLUE single-seed caveat: Discriminator''s 85.4 GLUE score reflects best-of-sweep single-seed dev runs (above BERT-base 84.7, still 3.0 pts below ModernBERT-base 88.4).'
+  - type: design
+    q: 'You run a consumer media app with 200M photos and 50M 30-second voice notes. Server indexing happens offline on GPUs, while user text/voice queries must run with sub-10ms latency on edge servers. Design an asymmetric indexing + querying architecture combining EmbeddingGemma-2 and OmniDeBERTa variants, citing the paper''s shared-space Flickr30k and throughput numbers.'
+    covers:
+      - 'Offline image indexing: use EmbeddingGemma-2 (or OmniDeBERTa-Embedder-300M if 4.7× higher GPU throughput matters more than OCR) to build the photo vector index—specifically use EmbeddingGemma-2 if photos contain screenshots/receipts needing OCR (63.5 vs 37.1 full MIEB-lite).'
+      - 'Online text & voice querying: deploy OmniDeBERTa-Embedder-100M (4L, 30M active params) in the exact same vector space! Because Layer-16 distillation preserves EmbeddingGemma-2''s geometry, querying a teacher image index with Embedder-100M text loses only 2.4 I2T / 2.7 T2I R@1 on Flickr30k (94.0/84.2 vs 96.4/86.9) while running 5.6–13.0× faster on text and 11.2× faster on speech.'
+      - 'Voice note indexing & optional transcription: index 30s audio natively with Embedder-170M or 100M (51.6 / 51.0 MAEB vs teacher 52.9, ~15× fewer active params, 11.2× faster), and invoke OmniDeBERTa-Base''s mask-predict [TRANSCRIBE] head on demand for lightweight 10.08% WER speech transcripts without deploying a separate Whisper stack.'
+      - 'Validate before launch on an internal non-overlapping query set (avoiding dev-suite overlap) and verify mixed-precision latency + recall@10 across OCR vs natural-photo slices.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** **OmniDeBERTa** replaces multi-tower multimodal embedders (like EmbeddingGemma-2's separate 271M text + 168M vision + 306M audio towers) with **one unified 16-layer DeBERTa-v2 trunk** (300M total / **115M active** parameters), thin 1.4M media stems, **2-D strided relative positions** compatible with FlashDeBERTa, and **fixed-routing modality FFN experts**. Distilled at two depths (Layer-12 discrete patch/frame codes + Layer-16 pooled vectors with a SEED-style KL bank) in ~140 GPU-days on 8 Blackwell GPUs, its 4-layer **30M-active** variant retains **96.7%** of teacher text MTEB and **96.4%** of speech MAEB at **5.6–17.7×** speedup—while the base encoder also performs non-autoregressive ASR (**3.59%** LibriSpeech clean WER) and zero-shot image captioning (**79.4** COCO CIDEr) with no decoder.
+
+<KeyPoints>
+- **One trunk, zero learned router:** Fixed-routing modality FFN experts (text/image/audio) sparsely upcycled after Stage 1 avoid routing collapse and keep active parameters to **115M** (16L), **58M** (8L), or **30M** (4L).
+- **2-D spatial positions for free (+1.8% step time):** Packing 16×16 image coordinates into 1-D relative offsets $p = s + 32y + x$ on layers `{1, 4, 8, 12}` preserves FlashDeBERTa fused kernels with zero extra attention tables.
+- **Asymmetric shared-space compatibility:** Querying an `EmbeddingGemma-2` image index with 30M-active `Embedder-100M` text drops only **2.4 I2T / 2.7 T2I R@1** on Flickr30k (`94.0/84.2` vs `96.4/86.9`) at **5.6–13.0×** higher text throughput; at batch 64 and 8,192 text tokens, peak GPU memory drops **3.7×** (`17.1 GB` for `Embedder-300M` and `16.8 GB` for `Embedder-100M` vs `62.8 GB` for the teacher).
+- **Clear OCR boundary:** Fixed 256×256 input resolution cannot read fine text—full 51-task MIEB(lite) drops to **37.1** vs teacher **63.5**, even though the 36 non-OCR tasks reach **52.6** (91.5% of teacher 57.5) and *beat* the teacher on compositionality (`45.4` vs `38.6`) and VC-QA (`61.1` vs `52.1`).
+</KeyPoints>
+
+**First pass:** Read Architecture (2-D strided positions + modality experts), Multi-depth distillation, and the Main benchmark & speed table. Note the OCR and dev-overlap caveats carefully before adopting for document retrieval.
+
+---
+
+## Intuition: why multi-tower embedders waste parameters and kernels
+
+Recent unified multimodal embedders like [EmbeddingGemma 2](/learning-stack/ir/embeddings/embeddinggemma-2/) glue three separate encoders together (271M text + 168M vision + 306M audio → ~305M active per image, ~442M per audio clip). That gives strong quality—especially on high-resolution documents—but forces serving stacks to maintain three distinct architectures, heavy vision/audio compute, and huge activation footprints at long context.
+
+OmniDeBERTa asks the opposite architectural question: **how far can a single bidirectional DeBERTa-v2 encoder go across text, images, and audio** if we keep only thin linear stems (0.6M image + 0.8M audio = 1.4M total), split only the FFN layers deterministically by modality, and distill both *local* and *global* representations from EmbeddingGemma-2?
+
+---
+
+## Architecture and training recipe
+
+### Model architecture & five released checkpoints
+
+- **Shared trunk:** 16-layer post-LayerNorm DeBERTa-v2 ($d = 768$, 12 heads, FFN $3{,}072$, zero dropout, factorized $128{,}100 \times 256$ word embeddings = 32.8M params, content-to-position C2P relative attention only with 512 buckets—exact through $\pm 255$, logarithmic beyond—supporting up to 8,192 tokens).
+- **Thin media stems (1.4M total = 0.6M image + 0.8M audio):** Images resized to $256 \times 256 \to 256$ patches of $16 \times 16$; audio converted to 128-bin log-mel $\to$ 40 ms frames.
+- **2-D strided relative positions:** On layers 1, 4, 8, and 12, patch $(x, y)$ gets 1-D position index $p = s + 32y + x$. Because $x \in \{0, \dots, 15\}$, horizontal offsets ($\Delta x \in [-15, 15]$) never collide with vertical steps ($\pm 32$), and max integer offset is $495$ (exact buckets through $\pm 255$, logarithmic buckets beyond), keeping standard FlashDeBERTa kernels intact at only **+1.8% step time**.
+- **Fixed-routing modality FFN experts:** After Stage 1 dense pretraining, FFN blocks are sparsely upcycled into separate text, image, and audio experts routed deterministically by token modality—zero gating parameters, zero load-balancing loss.
+- **Five checkpoints:** `Base` (16L, 300M total / 115M active), `Embedder-300M` (16L, 300M / 115M), `Embedder-170M-A60M` (8L, 168M total / ~58–60M active; table reports 58M), `Embedder-100M` (4L, 102M / 30M), and `Discriminator` (16L, 300M / 115M, RTD-trained for fine-tuning).
+
+### Multi-depth distillation, training data, objectives, and compute
+
+- **Training data (§5):** Approximately **900B** MLM text tokens, **87.9M** image–text pairs, and **62.6M** speech–transcript pairs.
+- **Teacher & offline prep:** `EmbeddingGemma-2` (271M text + 168M vision + 306M audio). Offline teacher encoding took **17.5 h** for images and **~5 h** for clips on 8 GPUs (**31 h** total including k-means codebook and neighbor-bank construction); 512-d teacher patch/frame features are quantized into **8,192 image** and **2,048 audio** uint16 codes (`512×` per-feature compression), compressing **39 TB** of raw features down to **0.3 TB** (including the ~0.23 TB of 768-d fp16 pooled vectors).
+- **Losses:**
+  1. *Student Layer 12:* Cross-entropy predicting discrete teacher patch/frame k-means codes.
+  2. *Layer 16:* Pooled 768-d embedding alignment via cosine loss + in-batch pairwise similarity + **SEED-style KL bank loss** ($\tau = 0.015$, weight `0.075`) over negatives drawn from nearby clusters of ~110M cached teacher vectors.
+  3. *Multitask encoder heads:* 30% MLM, cross-modal mask-predict generation (`[DESCRIBE]` for captioning, `[TRANSCRIBE]` for ASR), and phrase segmentation (`[SEGMENT]`).
+- **Optimizer, schedule & compute:** **8× RTX PRO 6000 Blackwell (96 GB)** for **~18 days (~140 GPU-days)**; `StableAdamW` ($\beta = (0.9, 0.98)$, `wd = 0.01`), WSD `1 − sqrt` LR schedule, global batch **8,192 rows/step**:
+  - Stage 1 (dense): 100k steps / 256B tokens, `lr = 6e-4`.
+  - Stage 2 (upcycled experts): 250k steps / 620B tokens, `lr = 3e-4`.
+  - Specialization: `Embedder-300M` (40k / 73B), `Embedder-170M-A60M` (55k / 82B), `Embedder-100M` (60k / 89B), `Discriminator` (30k / 92B).
+
+---
+
+## Verified benchmark results and throughput (author-reported)
+
+| Model | Active / Total | MTEB(eng, v2) (41) | MIEB(lite) non-OCR (36) | MIEB(lite) full (51) | MAEB(v1) speech (17) | Speedup vs teacher (img* / 30s audio / text) |
+|---|---:|---:|---:|---:|---:|---|
+| **EmbeddingGemma-2** (teacher) | 271–442M / 744M | 67.53 *(public; rep. 68.46)* | **57.5** | **63.5** | **52.9** | 1.0× / 1.0× / 1.0× |
+| **OmniDeBERTa-Base** (16L) | 115M / 300M | 64.40 | — | — | 51.9 | — |
+| **Embedder-300M** (16L) | 115M / 300M | **66.30** | **52.6** | 37.1 | 51.7 | **4.7×** / **4.3×** / **1.4–3.3×** |
+| **Embedder-170M-A60M** (8L) | 58M / 168M | 65.99 | 49.3 | — | 51.6 | — |
+| **Embedder-100M** (4L) | 30M / 102M | 65.27 | 43.3 | — | 51.0 | **17.7×** / **11.2×** / **5.6–13.0×** |
+
+*\*Note: Image throughput compares against EmbeddingGemma-2's 70-token speed setting, whereas teacher image quality is reported at 280 tokens; teacher MTEB(eng, v2) 67.53 is the public leaderboard score rather than an author rerun.*
+
+### Key takeaways beyond the main table
+
+- **Shared-space asymmetric search (Flickr30k R@1):** Keeping `EmbeddingGemma-2` for offline image embeddings and swapping only the query tower to 30M-active `Embedder-100M` drops just **2.4 I2T / 2.7 T2I** (`94.0 / 84.2` vs `96.4 / 86.9`).
+- **Beats teacher on compositional vision:** On MIEB(lite) non-OCR, `Embedder-300M` outperforms `EmbeddingGemma-2` on compositionality (**45.4** vs 38.6) and VC-QA (**61.1** vs 52.1).
+- **Non-autoregressive generation (no decoder!):** Using iterative mask-predict on `OmniDeBERTa-Base`, Open ASR 7-dataset mean WER is **10.08%** (LibriSpeech clean **3.59%**, other **7.29%**—close to `Whisper small.en` at 3.05 / 7.25 / 9.24), and zero-shot captioning with MBR over 6 candidates reaches **79.0 NoCaps / 79.4 COCO CIDEr** (greedy `72.5 / 72.9`).
+- **Discriminative fine-tuning:** `Discriminator` averages **85.4** on GLUE dev (best-of-sweep single seed; above BERT-base 84.7, below ModernBERT-base 88.4).
+- **Long-context memory:** At batch 64 and 8,192 text tokens (bf16 on RTX PRO 6000), peak GPU memory is **17.1 GB** for `Embedder-300M` and **16.8 GB** for `Embedder-100M` vs **62.8 GB** for `EmbeddingGemma-2` (**3.7×** lower).
+
+---
+
+## Limitations and caveats
+
+1. **No OCR / document vision:** Fixed $256 \times 256$ inputs make OmniDeBERTa unsuitable for scanned PDFs, charts, or text-heavy screenshots (37.1 vs 63.5 full 51-task MIEB-lite).
+2. **Vision needs depth:** Cutting from 16L → 4L barely moves text (−1.03) or speech (−0.7) but drops vision −9.3 points because the thin 0.6M image stem offloads all visual representation learning onto the shared transformer layers.
+3. **Dev-set overlap:** The authors transparently note that their ~25-task checkpoint-selection dev suite overlaps with *some* evaluation tasks (including Flickr30k and STS-B), which may slightly flatter tuned scores.
+
+## Connections
+
+- **[EmbeddingGemma 2](/learning-stack/ir/embeddings/embeddinggemma-2/):** The exact 744M multi-tower teacher distilled into OmniDeBERTa's single trunk—and the natural offline image-indexing partner for asymmetric retrieval.
+- **[ModernELECTRA (EdgeCoder)](/learning-stack/ir/embeddings/modernelectra/):** Companion modern bidirectional encoder recipe (RTD + contrastive retrieval) on the text-only encoder side.
+- **[Knowledge distillation](/learning-stack/llm/adaptation/knowledge-distillation/):** Foundations of logit/feature distillation; OmniDeBERTa adds discrete k-means code distillation at an intermediate layer to make 1T-token multimodal distillation storage-feasible.
+- **[Embedding recipes compared](/learning-stack/ir/embeddings/recipes/):** Situates single-trunk distilled encoders alongside decoder-based embedders like Qwen3 and SPECTER3.

@@ -1,0 +1,155 @@
+---
+title: 'ZGCM-1.5-27B: Open Environment–Task RSI, 3.23× AI4AI SFT Optimization, and the Limits of Benchmaxxing'
+description: Zhongguancun Academy's open 27B agentic post-training report lifts Qwen3.8-27B across all 16 in-distribution benchmarks via environment–task RSI, cuts 64-GPU SFT time 3.23× autonomously, and honestly exposes where benchmaxxing breaks—2.6× tool-call bloat and −12.9-point collapse under an evaluator shift.
+sidebar:
+  label: ZGCM-1.5-27B (benchmaxxing)
+  order: 97
+paper:
+  kind: paper
+  authors: ZGCM-1.5 Team (Zhongguancun Academy & ZIAI; corr. Yifei Shen)
+  year: 2026
+  venue: arXiv (Open weights, data, envs & code)
+  arxiv: '2612.09708'
+  links:
+    paper: https://arxiv.org/abs/2612.09708
+    code: https://github.com/zgcagi/ZGCM-1.5
+    site: https://huggingface.co/zgcagi/ZGCM-1.5-27B
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo, agents/environments/environments-map, rl/reward-hacking/defining-reward-hacking]
+  tags: [post-training, agentic-sft, rsi, benchmaxxing, evaluator-shift, mxfp4, qat, systems, open-weights]
+  minutes: 40
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'ZGCM-1.5-27B trains on 23,996 packed sequence windows (481.98M supervised tokens, 1.08B total tokens) on 64 GPUs, where AI4AI cuts 3-epoch SFT wall-clock time from 40h 58m to 12h 41m, and MXFP4 QAT shrinks weight memory from 50.22 GiB to 17.23 GiB. (a) Verify the 3.23× SFT speedup and the 65.7% memory reduction, and compute the ratio of supervised-to-total tokens (explaining what the other ~55% of tokens are). (b) Explain why LPT sequence load-balancing uses a quadratic cost proxy L + 4×10^−6 L^2 rather than linear length L at max context 262,144.'
+    covers:
+      - '(a) 40h 58m = 2,458 min; 12h 41m = 761 min; 2,458 / 761 = 3.23×. Memory reduction: (50.22 − 17.23) / 50.22 = 65.7%. Supervised fraction = 481.98M / 1,080M ≈ 44.6%; the remaining ~55.4% are user prompts, system headers, and masked tool/environment observation tokens.'
+      - '(b) At sequence length L = 262,144, self-attention FLOPs scale as O(L^2) while MLP/projection FLOPs scale as O(L). At L = 250k, 4×10^−6 × L^2 = 250,000, equal to the linear L term—so one 256K trajectory costs roughly twice as much per token as short trajectories.'
+      - 'Packing ranks by linear L alone causes massive FSDP stragglers on whichever GPU holds the longest agent trajectories; sorting by L + 4×10^−6 L^2 via Longest Processing Time (LPT) balances actual wall-clock step time across all 64 GPUs.'
+      - 'Also note general data makes up 64.0% of examples but only 27.2% of supervised tokens because multi-turn agentic trajectories are dramatically longer than single-turn general examples.'
+  - type: mechanism
+    q: 'Trace ZGCM-1.5''s Environment–Task RSI loop (failure analysis → atomic capability decomposition → executable task synthesis + decontamination → verified trajectory collection) and explain (1) why skills used during rollout collection (SkillOpt-Lite) are stripped before SFT and omitted at eval, and (2) why the team added an in-sample teacher-compatibility screen.'
+    covers:
+      - 'Instead of passively prompting an LLM for synthetic Q&A, the loop inspects where Qwen3.8-27B fails, decomposes missing skills into atomic capabilities, generates fresh executable sandbox tasks (decontaminated against eval sets), and retains only programmatically verified successful trajectories.'
+      - 'Trajectories come from three sources: direct teachers (DeepSeek-V4.1-Flash, Qwen3.8-Max), skill-assisted teacher (Qwen3.8-Flash + SkillOpt-Lite), and skill-assisted self-distillation (Qwen3.8-27B itself). Stripping the skill text before SFT forces the student to internalize the problem-solving procedure into its weights rather than depending on an inference-time cheat sheet.'
+      - 'The in-sample teacher-compatibility screen was added after observing that trajectories from a *stronger* external teacher (DeepSeek-V4.1-Flash) could actually *degrade* Qwen3.8-27B on certain synthetic tasks; the screen detects degradation empirically before full mixing without isolating a single root cause.'
+      - 'This mirrors broader cross-family distillation findings: teacher quality alone is insufficient without empirical student–teacher compatibility checks.'
+  - type: ablation
+    q: 'Compare how three training regimes behave under the APEX-Agents 1.0 → 1.1 evaluator shift (Table 8): Domain Expert (specialized on APEX-style tasks), DomainMix (broad domain mixture), and full ZGCM-1.5-27B. Then combine this with the separate FrontierFinance UX finding (tool calls jumping 49.36 → 129.69/task) to characterize the two distinct failure modes of narrow benchmaxxing.'
+    covers:
+      - 'Table 8 reports within-version deltas against base Qwen3.8-27B. On APEX-Agents v1.0, the narrow Domain Expert gained +5.73 mean / +4.10 Pass@1, looking like a clear win. When the evaluator upgraded to v1.1, Domain Expert fell to −12.87 mean / −9.58 Pass@1 *below* the base model.'
+      - 'By contrast, DomainMix (+8.56 / +10.00) and the released ZGCM-1.5-27B (+8.67 / +12.09) transferred cleanly to v1.1—showing that broad multi-domain mixing preserves transfer (though the authors explicitly note the version shift is not definitive proof of rubric overfitting alone).'
+      - 'Failure mode #2 (separate FrontierFinance experiment): skill-assisted SFT raised R_all by +9.78 (48.37 → 58.15) while inflating average tool calls 2.6× (49.36 → 129.69 per task), and DomainMix began overthinking and looping until context exhaustion.'
+      - 'Even the full ZGCM-1.5-27B still regressed OOD on TerminalWorld (51.03 → 46.04, −4.99) and BankerToolBench (20.00 → 16.00, −4.00), proving narrow environment-targeted SFT cannot be judged solely by in-distribution leaderboard jumps.'
+  - type: critique
+    q: 'ZGCM-1.5-27B uses pure supervised fine-tuning (SFT on verified trajectories, 3 epochs) with zero online RL phase, yet presents itself as a full recipe for frontier agentic post-training. Critique both the strength and the blind spots of an SFT-only RSI pipeline, including its MXFP4 quantization sensitivity screen.'
+    covers:
+      - 'Strength: SFT on verified, teacher-compatibility-filtered, skill-stripped trajectories is vastly simpler and faster to optimize (12h 41m on 64 GPUs) than multi-turn online RL, and cleanly improves all 16 ID settings (e.g., DeepSWE 42.20 → 57.50, Terminal-Bench 2.1 70.79 → 83.15).'
+      - 'Blind spot 1 (no negative-trajectory learning or cost penalty): SFT only imitates winning traces, so it cannot penalize 130-tool-call loops or teach recovery from off-distribution tool errors—aligning with FrontierFinance call bloat and OOD drops on TerminalWorld (−4.99) and BankerToolBench (−4.00).'
+      - 'Blind spot 2 (QAT sensitivity screen): on the frozen pre-finetuning checkpoint, round-to-nearest MXFP4 across all 400 matrices degraded WikiText-2 perplexity and ARC-Easy NLL; the team used that proxy screen (not an all-4-bit agent benchmark run) to protect 60 decoder matrices (large projections in the final 2 layers + Gated DeltaNet output projections) plus the LM head = 61 W8A16 matrices while quantizing 340 decoder matrices to MXFP4.'
+      - 'Blind spot 3 (benchmark-targeted selection): even with strict decontamination, constructing synthetic environments from failure analysis of specific target benchmarks blurs the line between genuine generalization and domain-matched benchmaxxing—which the authors commendably test via OOD suites and the APEX v1.0 → v1.1 shift.'
+  - type: design
+    q: 'You are tasked with post-training a 30B hybrid attention/linear-attention open model for coding, finance, and terminal tool use on a 64-GPU cluster with a strict 2-week budget and 1-GPU inference deployment target. Adapt ZGCM-1.5''s pipeline into a safer production recipe that prevents (a) cross-family teacher degradation, (b) tool-call bloat, (c) evaluator overfitting, and (d) quantization proxy degradation.'
+    covers:
+      - '(a) Run a small-scale teacher-compatibility screen per synthetic task family before full rollout generation, preferring same-family skill-assisted self-distillation whenever an external teacher degrades in-sample validation.'
+      - '(b) Filter or rank verified trajectories by step/tool-call efficiency before SFT (rejecting 100+-call looping traces even if they eventually pass), or follow SFT with a short cost-aware online RLVR/GRPO pass that penalizes excessive tool calls and context exhaustion.'
+      - '(c) Never ship a narrow single-benchmark specialist: mix ≥50% diverse general + multi-domain agent trajectories (like DomainMix / ZGCM-1.5), and gate release on both held-out OOD agent suites AND a perturbed/upgraded evaluator (APEX v1.1-style check) to catch brittle transfer.'
+      - '(d) For 1-GPU serving, run a frozen-checkpoint sensitivity screen (perplexity + choice NLL) before QAT—protecting large projections in final transformer blocks, linear-attention/Gated DeltaNet output projections, and the LM head in W8A16 while quantizing bulk decoder weights to MXFP4 (W4A8 vLLM kernels)—and verify both agent accuracy and tool-call counts post-quantization.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** **ZGCM-1.5-27B** (Zhongguancun Academy & ZIAI; fully open weights, data, environments, and code) is both an unusually transparent agentic post-training engineering report and a sobering scientific audit of **"benchmaxxing."** Starting from `Qwen3.8-27B`, it builds an **Environment–Task RSI** synthetic SFT loop, uses an autonomous **AI4AI** optimizer to speed up 64-GPU long-context SFT by **3.23×**, and ships a sensitivity-screened **MXFP4 QAT** checkpoint running **2.14–3.16× faster** at **65.7% less memory**. Crucially, it documents exactly where benchmark-targeted post-training fails: OOD regressions, **2.6× tool-call bloat**, and a **−12.9-point crash** when an evaluator upgrades from APEX-Agents v1.0 to v1.1.
+
+<KeyPoints>
+- **Broad ID gains, mixed OOD transfer:** Improves `Qwen3.8-27B` on all **16/16** in-distribution benchmarks (DeepSWE `42.20 → 57.50`, Terminal-Bench 2.1 `70.79 → 83.15`, GDPval-AA v2 `1427 → 1602 Elo`, FrontierFinance `48.37 → 59.02`, SkillsBench `38.38 → 51.82`) and 4 OOD suites (OfficeQA-Pro V2 `+10.0`, SWE-bench Pro `+5.5`, HLE w/ Tools `+4.7`), while regressing OOD on TerminalWorld (`−4.99`) and BankerToolBench (`−4.00`).
+- **Two stark benchmaxxing failure modes:** (1) On FrontierFinance, skill-assisted SFT gained `+9.78` accuracy while inflating tool calls **2.6×** (`49.36 → 129.69/task`) and inducing looping; (2) Under the **APEX-Agents 1.0 → 1.1** evaluator shift, a narrow Domain Expert dropped from `+5.73/+4.10` to **`−12.87/−9.58` below base**, whereas multi-domain mixing (`ZGCM-1.5`) transferred cleanly (`+8.67/+12.09`).
+- **3.23× faster 256K-context SFT via AI4AI:** Eleven autonomous systems stages (B1–B11: precomputed vision, quadratic LPT packing $L + 4\times 10^{-6}L^2$, FA3, TF32, FP8, async offload) cut 3-epoch 64-GPU training from **40h 58m** to **12h 41m**.
+- **Selective MXFP4 QAT:** Quantizing 340 decoder matrices to MXFP4 (E2M1 + E8M0 block-32) while keeping 60 sensitive decoder matrices (large projections in the final 2 layers + Gated DeltaNet output projections) plus the LM head (**61 W8A16 matrices total**) cuts footprint **65.7%** (`50.22 → 17.23 GiB`) for **2.14–2.24×** 1-GPU and **3.16×** 2-GPU vLLM throughput (`5,302` vs `1,678 tok/s`).
+</KeyPoints>
+
+**First pass:** Read the Environment–Task RSI recipe, the ID/OOD scores table, and Section "The limits of benchmaxxing" (APEX v1.0 → v1.1 + tool-call bloat). Read the AI4AI and MXFP4 systems section if you run long-context SFT or quantize hybrid-attention models.
+
+---
+
+## Intuition: why open post-training reports rarely show what breaks
+
+Frontier agent labs routinely post dramatic benchmark climbs from synthetic environment scaling, leaving two hard questions unanswered: *did the model learn transferable engineering skill or just that benchmark's quirks*, and *what happened to latency, tool-call count, and OOD tasks?*
+
+ZGCM-1.5-27B is unusually valuable because it releases the full stack—and explicitly stress-tests its own recipe against **cross-family teacher mismatch**, **OOD suites**, **tool-call UX inflation**, and an **unseen evaluator version upgrade**.
+
+---
+
+## Recipe: Environment–Task RSI, AI4AI SFT, and Selective MXFP4 QAT
+
+### Base model, data mixture, and training setup
+
+- **Base backbone:** `Qwen3.8-27B` (hybrid attention + Gated DeltaNet architecture; vision encoder and multimodal merger **frozen** during SFT).
+- **Training data:** Joint SFT mixture of **23,996 sequence windows** (`481.98M` supervised tokens, `1.08B` total tokens; max sequence length **262,144**). General data accounts for **64.0%** of examples but only **27.2%** of supervised tokens because multi-turn agent trajectories are much longer.
+- **Training strategy & compute:** 3-epoch FP8 mixed-precision FSDP SFT on **64 GPUs**, reduced from **40h 58m** to **12h 41m** (**3.23×**) by the autonomous AI4AI optimizer across 11 cumulative optimizations (B1–B11): precomputed vision features, LPT sequence load-balancing using quadratic cost $L + 4\times 10^{-6}L^2$, FlashAttention-3, TF32, selective FA3 output retention, FP8 GEMMs, host prefetch, and async CPU offload.
+
+### Environment–Task RSI with teacher compatibility screening
+
+1. **Failure analysis → atomic decomposition:** Inspect where `Qwen3.8-27B` fails and break gaps into atomic skills.
+2. **Executable task synthesis & decontamination:** Generate new runnable sandbox tasks and decontaminate against target evaluations.
+3. **Three trajectory sources (skills stripped before SFT):**
+   - *Direct teachers:* `DeepSeek-V4.1-Flash` and `Qwen3.8-Max`.
+   - *Skill-assisted teacher:* `Qwen3.8-Flash` paired with `SkillOpt-Lite`.
+   - *Skill-assisted self-distillation:* `Qwen3.8-27B` itself with skills, verified programmatically.
+   All skills are **removed from the prompt before SFT** (and omitted at evaluation) so behaviors must be internalized into weights.
+4. **Teacher-compatibility check:** Crucially, the team observed that trajectories from a *stronger* out-of-family teacher (`DeepSeek-V4.1-Flash`) sometimes *degraded* `Qwen3.8-27B` on synthetic tasks—requiring an explicit in-sample compatibility gate before mixing trajectories (the screen flags degradation empirically without isolating its exact cause).
+
+### Serving optimization: sensitivity-screened MXFP4 QAT
+
+Before fine-tuning, the authors ran a layer-wise sensitivity screen starting from round-to-nearest MXFP4 across all 400 decoder matrices on the frozen checkpoint using proxy metrics (not an all-4-bit agent benchmark run): restoring the **large projections in the final 2 decoder layers** improved WikiText-2 perplexity from `8.6709 → 8.5425`, and restoring the **Gated DeltaNet output projections** improved ARC-Easy choice NLL from `1.2099 → 1.1439`. Based on that screen, **60 decoder matrices plus the LM head (61 matrices total)** stay in `W8A16`, while the remaining **340 decoder matrices** use MXFP4 (`E2M1` weights + `E8M0` block-32 scales) with QAT and `W4A8` vLLM serving kernels:
+- **Footprint:** `50.22 GiB → 17.23 GiB` (**−65.7%**).
+- **Throughput:** **2.14–2.24×** on 1 GPU; **3.16×** on 2 GPUs (**5,302** vs **1,678 tok/s**).
+
+---
+
+## Verified benchmark results (Tables 4–8, author-reported)
+
+### 1. In-distribution & out-of-distribution agent scores (`Qwen3.8-27B` → `ZGCM-1.5-27B`)
+
+| Benchmark | Regime | `Qwen3.8-27B` (base) | `ZGCM-1.5-27B` | Delta |
+|---|---|---:|---:|---:|
+| **DeepSWE** | In-distribution | 42.20 | **57.50** | **+15.30** |
+| **Terminal-Bench 2.1** | In-distribution | 70.79 | **83.15** | **+12.36** |
+| **GDPval-AA v2** (Elo) | In-distribution | 1427 | **1602** | **+175 Elo** |
+| **FrontierFinance** | In-distribution | 48.37 | **59.02** | **+10.65** |
+| **SkillsBench** | In-distribution | 38.38 | **51.82** | **+13.44** |
+| **OfficeQA-Pro V2** | Out-of-distribution | 33.33 | **43.33** | **+10.00** |
+| **SWE-bench Pro** | Out-of-distribution | 53.60 | **59.10** | **+5.50** |
+| **HLE w/ Tools** | Out-of-distribution | 40.70 | **45.40** | **+4.70** |
+| **ALE** (pass rate) | Out-of-distribution | 17.14% | **21.50%** | **+4.36 pts** |
+| **TerminalWorld** | Out-of-distribution | **51.03** | 46.04 | **−4.99** |
+| **BankerToolBench** | Out-of-distribution | **20.00** | 16.00 | **−4.00** |
+
+*ZGCM-1.5-27B improves over `Qwen3.8-27B` across all 16 reported ID settings; selected headline benchmarks shown.*
+
+### 2. The limits of benchmaxxing: evaluator shift and UX bloat
+
+Two separate diagnostics in the report should be mandatory reading for any post-training team:
+
+1. **Evaluator shift (`APEX-Agents 1.0 → 1.1`, Table 8 — within-version deltas vs base `Qwen3.8-27B`):**
+
+| Model variant | APEX-Agents v1.0 ($\Delta$ mean / Pass@1) | APEX-Agents v1.1 ($\Delta$ mean / Pass@1) | Takeaway |
+|---|---:|---:|---|
+| **Domain Expert** (narrow specialist) | +5.73 / +4.10 | **−12.87 / −9.58** | Narrow specialist fails to transfer across v1.0 → v1.1 |
+| **DomainMix** (multi-domain) | — | **+8.56 / +10.00** | Broad task diversity preserves transfer |
+| **ZGCM-1.5-27B** (released mixture) | — | **+8.67 / +12.09** | Transfers cleanly across grader upgrade |
+
+*(The authors explicitly note that this version change alone is not definitive proof of rubric overfitting, though it clearly demonstrates brittle transfer for the narrow specialist.)*
+
+2. **Hidden UX / inference-cost blowup (separate FrontierFinance experiment):** Skill-assisted SFT boosted `R_all` from `48.37 → 58.15` (**+9.78**), but inflated average tool calls **2.6×** (**49.36 → 129.69 calls/task**). Similarly, `DomainMix` developed overthinking and repetitive tool loops that exhausted the context window—a classic failure of SFT without trajectory-length or tool-cost penalties.
+
+---
+
+## Connections
+
+- **[Environments map](/learning-stack/agents/environments/environments-map/):** ZGCM-1.5's Environment–Task RSI is an end-to-end industrial instantiation of failure-driven synthetic environment generation.
+- **[Defining reward hacking](/learning-stack/rl/reward-hacking/defining-reward-hacking/):** Narrow Domain Expert's collapse under APEX v1.0 → v1.1 is a textbook empirical demonstration of evaluator/rubric overfitting.
+- **[Forge V2](/learning-stack/rl/frontier/forge-v2/) & [RL infra](/learning-stack/rl/frontier/rl-infra/):** Complements AI4AI's quadratic LPT load-balancing and FP8 long-context SFT systems stack.
+- **[RSI-Exam 1.0](/learning-stack/evals/benchmarks/rsi-exam/):** Independent benchmark counterpart showing the same lesson from the evaluation side—visible-split gains often fail to survive hidden or shifted verification.
