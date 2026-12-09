@@ -1,0 +1,120 @@
+---
+title: 'Three routing objectives: prices, per-query caps and shared budgets'
+description: Cost-aware LLM routing becomes three different optimization problems; a good quality–cost frontier can still hide a miscalibrated operating-point policy.
+sidebar:
+  label: Cost-aware routing
+  order: 25
+paper:
+  kind: paper
+  authors: Guannan Lai, Gelin Bian, Jun-Peng Jiang and Han-Jia Ye
+  year: 2026
+  arxiv: '2612.07500'
+  links:
+    paper: https://arxiv.org/abs/2612.07500
+  track: decisions
+  tier: core
+  era: frontier
+  prereqs: [decisions/uses/routing-and-agents, decisions/foundations/calibration]
+  tags: [routing, budgets, knapsack, calibration, evaluation]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Three queries have cheap-model quality 0.2 each at cost 1 and expensive-model qualities 0.3,0.5,0.8 at cost 3. Find routes for utility quality−0.1×cost, individual caps (3,1,1), and a shared total budget 5; report mean quality and total cost.'
+    covers:
+      - 'Utility routing upgrades queries two and three: mean quality (0.2+0.5+0.8)/3=0.5, total cost 7.'
+      - 'Individual caps upgrade only query one: mean quality (0.3+0.2+0.2)/3≈0.2333, total cost 5.'
+      - 'The shared budget buys one upgrade; query three has the largest gain 0.6, giving mean quality (0.2+0.2+0.8)/3=0.4 at cost 5.'
+      - 'These solve different objectives; exceeding 5 in the first case is not an implementation bug because no shared cap was imposed.'
+  - type: mechanism
+    q: 'Why can shared-budget routing not generally be solved by applying the same per-query cap independently, and what makes the finite-query problem a multiple-choice knapsack?'
+    covers:
+      - 'Every query must choose exactly one model; its selected cost consumes a shared resource.'
+      - 'Unused capacity can move between queries, unlike individual caps; high marginal-quality opportunities compete for it.'
+      - 'Feasibility requires the sum of each query''s cheapest available model cost not exceed the budget.'
+  - type: ablation
+    q: 'Suppose a router replaces estimated costs c with a×c+d_i, where a is positive and d_i is constant across models for query i. What happens to utility routing at a fixed price λ, and how would you expose this in evaluation?'
+    covers:
+      - 'The query-specific offset cancels within the argmax; the scale changes the effective price from λ to aλ.'
+      - 'A complete swept frontier may remain the same with a reparameterized λ, while the requested operating-point route changes.'
+      - 'Compare policies at declared prices and actual hard budgets as well as a swept frontier; finite sweep ranges and tie-breaking need controls.'
+  - type: critique
+    q: 'A new router improves normalized area under a quality–cost frontier. Why does that not establish budget compliance or suitability for one production price, and what additional results would resolve the ambiguity?'
+    covers:
+      - 'Frontier summaries aggregate operating points and can hide a miscalibrated mapping from requested price to route.'
+      - 'Hard caps require feasibility checks using actual or conservatively bounded costs; a utility penalty is not a cap.'
+      - 'Report fixed-price regret, per-query and aggregate violations, realized costs and calibration on the deployment distribution.'
+  - type: design
+    q: 'You route a batch of research requests under a fixed daily spend, but output lengths are unknown. How would you use the paper''s objective distinctions without claiming a deterministic guarantee from expected costs?'
+    covers:
+      - 'Use a shared-budget formulation for offline allocation; include router overhead and explicit minimum feasible spend.'
+      - 'Reserve capacity or enforce output limits and online accounting; expected token cost alone cannot guarantee a realized hard cap.'
+      - 'Evaluate quality, spend overruns, latency and policy regret against independent caps and a fixed-price baseline under shifted request mixes.'
+---
+
+**Intuition.** “Save cost without losing quality” leaves out the decision rule. Paying a price for extra quality, capping each request, and sharing one daily budget can produce three different routes from exactly the same predictions.
+
+**Primary evidence:** [Three Types of Cost-Aware LLM Routing](https://arxiv.org/abs/2612.07500), submitted **December 4, 2026, 13:54 UTC / 19:24 IST**; [v1 full text](https://arxiv.org/html/2612.07500v1), especially Sections 3–4. This is a **delayed December 8 feed discovery**, not a December 9 publication.
+
+**First read:** the objective table and worked allocation. Skip leaderboard rankings initially.
+
+## Define quality and cost before choosing a router
+
+For query $i$ and model $j$, let $q_{ij}$ be estimated quality in $[0,1]$ and $c_{ij}$ nonnegative estimated cost. A route $r_i$ selects one model per query. Over $N$ queries,
+
+$$
+Q=\frac1N\sum_i q_{i,r_i},\qquad C=\sum_i c_{i,r_i}.
+$$
+
+| Formulation | Decision | Meaning |
+|---|---|---|
+| Marginal-cost routing, MCR | Independently maximize quality minus λ times cost | Price λ expresses willingness to pay; utility is Q−λC/N |
+| Individual-cost routing, ICR | Maximize each query's quality subject to its own cap | Leftover allowance cannot transfer |
+| Aggregate-cost routing, ACR | Jointly maximize mean quality with total cost at most B | Queries compete for a shared budget |
+
+MCR is separable:
+
+$$
+r_i=\arg\max_j(q_{ij}-\lambda c_{ij}).
+$$
+
+ICR is feasible only if each query has an affordable model. ACR requires $\sum_i\min_j c_{ij}\leq B$. Its discrete allocation is a **multiple-choice knapsack**: choose exactly one option per query while respecting one coupled constraint. A Lagrangian price can help search allocations, but discrete costs do not guarantee that any chosen price exactly fills a hard budget.
+
+## Worked example: the same inputs, three correct answers
+
+This is an **illustrative allocation adapted from the paper's Figure 1 toy example**, not an empirical benchmark result. Each cheap call costs 1 and scores .2; each expensive call costs 3.
+
+| Query | Cheap quality | Expensive quality | Gain for two extra cost units |
+|---|---|---|---|
+| One | .2 | .3 | .1 |
+| Two | .2 | .5 | .3 |
+| Three | .2 | .8 | .6 |
+
+At **λ=.1**, upgrades for queries two and three improve utility: mean quality **.5**, total cost **7**. Individual caps **(3,1,1)** permit upgrading only query one: mean quality **.2333**, cost **5**. A shared budget **B=5** instead upgrades query three: mean quality **.4**, cost **5**.
+
+No router is contradictory here. The objectives differ. Applying identical local limits discards the flexibility that makes aggregate allocation valuable.
+
+## A frontier can hide a bad price-to-policy map
+
+Suppose estimated costs change to $c'_{ij}=a c_{ij}+d_i$, with $a>0$ and $d_i$ independent of model choice. Then
+
+$$
+\arg\max_j(q_{ij}-\lambda c'_{ij})
+=\arg\max_j(q_{ij}-a\lambda c_{ij}).
+$$
+
+The offset cancels, but scaling moves the operating point. For example, doubling costs at requested λ=.1 acts like λ=.2 in the original predictions.
+
+A complete price sweep can preserve the set of routes and its frontier under reparameterization. This requires an appropriate sweep domain, consistent ties and evaluation using the **same true costs/qualities**. It does **not** make a fixed requested price correct, preserve a finite sampled frontier automatically, or prove hard-budget compliance. Normalized area under the frontier is therefore insufficient by itself.
+
+## Evaluation and deployment boundaries
+
+The paper compares eight methods with financial costs and **estimated energy costs**. Energy estimates are not universal direct power measurements. Quality and output-token costs must themselves be predicted before generation, and distribution shift can break both.
+
+For deployment, state the objective first. Report realized spend and violations, fixed-price utility/regret, and complete router overhead. For hard spend limits, use explicit accounting, reservations or output limits; expected costs alone cannot promise deterministic compliance.
+
+## Connections
+
+- [Routing and agents](/learning-stack/decisions/uses/routing-and-agents/): good judgment need not create a good intervention policy.
+- [Calibration](/learning-stack/decisions/foundations/calibration/): cost scale and operating-point calibration matter beyond rank quality.
+- [Thresholds and metrics](/learning-stack/decisions/evaluation/thresholds-and-metrics/): optimize the actual decision cost, not a convenient summary statistic.

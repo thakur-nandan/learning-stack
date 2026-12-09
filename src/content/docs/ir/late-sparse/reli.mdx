@@ -1,0 +1,114 @@
+---
+title: 'ReLI: reconstruct only the visual documents you retrieve'
+description: Separate sparse access codes, recoverable token codes and candidate depth to compress visual late interaction without changing its final MaxSim objective.
+sidebar:
+  label: ReLI
+  order: 91
+paper:
+  kind: paper
+  authors: Song-Liang Pan, Chun Yang, Chao Dong, Da-Han Wang, Xiaobin Zhu and Xu-Cheng Yin
+  year: 2026
+  arxiv: '2612.10866'
+  links:
+    paper: https://arxiv.org/abs/2612.10866
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colpali, ir/late-sparse/plaid]
+  tags: [visual-retrieval, maxsim, sparse-autoencoders, compression]
+  minutes: 35
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For a two-token query, the query-to-page similarity rows are (0.9, 0.2) and (0.1, 0.8). Reconstruction changes them to (0.85, 0.25) and (0.15, 0.7). Compute both MaxSim scores and explain why better reconstruction cannot rescue a relevant page omitted by candidate access.'
+    covers:
+      - 'Original MaxSim is 0.9+0.8=1.7; reconstructed MaxSim is 0.85+0.7=1.55, a decrease of 0.15.'
+      - 'The maximum is taken separately for each query token, not over the entire matrix.'
+      - 'Only candidate pages are reconstructed and scored; access misses lie outside the reranking pool.'
+  - type: mechanism
+    q: 'Why does ReLI keep original dense query tokens for final ranking while using sparse pooled codes for access and token-level sparse codes for recovery? Trace what is stored, fetched and decoded.'
+    covers:
+      - 'A Top-K sparse autoencoder learns recoverable codes over a frozen visual-retrieval encoder.'
+      - 'Sum-pooled log(1+activation) access codes support an inverted index; token-level recovery coordinates and values replace dense page-token storage.'
+      - 'Only candidate page tokens are decoded and L2-normalized; dense query tokens preserve the original MaxSim query representation.'
+  - type: ablation
+    q: 'How would you distinguish access loss from reconstruction loss in ReLI, and what should happen when candidate depth rises while the recovery-code budget stays fixed?'
+    covers:
+      - 'Compare original dense retrieval, Stored-Dense reranking on the same sparse-access pool, and reconstructed reranking on that pool.'
+      - 'Stored-Dense isolates access errors; the additional reconstructed-versus-Stored-Dense gap isolates recovery effects conditional on access.'
+      - 'Larger candidate pools should improve access recall but increase decode/rerank work; the stored recovery index is unchanged.'
+      - 'The paper also controls evidence weighting against uniformly adding reconstruction loss, rather than attributing all gains to a larger loss budget.'
+  - type: critique
+    q: 'ReLI times warm batch-one retrieval from precomputed query tokens, and its MIRACL-VISION dense baseline exceeds available host RAM. What conclusions survive, and which deployment comparison would expose an overstated speedup?'
+    covers:
+      - 'Timing excludes neural query encoding, index construction and one-time loading.'
+      - 'The large-corpus dense baseline has a capacity-related latency penalty; its ratio is not a pure compute-efficiency comparison.'
+      - 'Compare quality-matched systems fitting the same memory tier and include encoder latency, concurrency, cold starts and tail latency.'
+  - type: design
+    q: 'You must serve visual search over a growing corpus with a fixed memory budget and a relevance-recall target. How would you tune access sparsity, recovery sparsity and candidate depth without treating them as interchangeable knobs?'
+    covers:
+      - 'Access sparsity controls index postings and first-stage recall; recovery sparsity controls stored token-code payload and approximation error.'
+      - 'Candidate depth trades online reconstruction/reranking work against missed pages without changing the saved recovery codes.'
+      - 'Measure relevance and access recall, full serving-artifact memory, and end-to-end p95 on held-out corpus scales.'
+---
+
+**Intuition.** A visual retriever can store hundreds of vectors per page. ReLI saves a sparse recipe for reconstructing each vector, but does not reconstruct the whole corpus for every query. A cheap sparse index chooses pages first; only those pages regain dense token vectors.
+
+**Primary evidence:** [paper](https://arxiv.org/abs/2612.10866), submitted **December 7, 2026, 11:27 UTC / 16:57 IST**; mechanisms and tables checked against [v1 full text](https://arxiv.org/html/2612.10866v1). Results below are **author-reported**.
+
+**First read:** the three budgets and the Stored-Dense control. Skip the sparsity curriculum initially.
+
+## One objective, two representations of a page
+
+For query-token vectors $q_i$ and page-token vectors $x_j$, late interaction scores
+
+$$
+s(Q,D)=\sum_{i=1}^{m}\max_j q_i^\top x_j,
+$$
+
+where $m$ is the query-token count. Every query token gets its own best page match. In a toy two-row similarity matrix with rows $(.9,.2)$ and $(.1,.8)$, the score is **1.7**. Reconstructed similarities $(.85,.25)$ and $(.15,.7)$ score **1.55**. Compression can alter a ranking even though its mathematical objective is unchanged.
+
+ReLI freezes the visual-document encoder and trains a **Top-K sparse autoencoder** on its token embeddings. The nonzero latent coordinates and values are a compressed representation; a shared decoder reconstructs dense vectors. From the same ranked activations it keeps different truncations for different jobs:
+
+| Budget | Representation / job | Failure or cost |
+|---|---|---|
+| Access sparsity, Ka | Pool sparse codes into one vector per page/query using elementwise sum of log(1+activation); use a BM25 inverted index | Missed candidates cannot be rescued later |
+| Recovery sparsity, Kr | Store sparse coordinates/values separately for each page token | Fewer codes save storage but can distort similarities |
+| Candidate count, M | Decode only these pages; L2-normalize their reconstructed tokens | More candidates cost online decoding and MaxSim work |
+
+Final scoring uses **original dense query tokens**, not reconstructed queries. Defaults include **Ka=8**, **M=100**, and **Kr=16 for ColQwen2.5 / 32 for the other tested backbones**. These are experimental settings, not corpus-independent recommendations.
+
+## Train for retrieval evidence, not only average reconstruction
+
+A vector with small average reconstruction error can still lose the token match that decides relevance. ReLI adds evidence-guided reconstruction signals from winning/high-similarity tokens in **training queries and relevance labels**, alongside a boundary-adaptive sparsity schedule. This is training supervision, not access to test-query labels during serving.
+
+Its uniform-extra-reconstruction control asks whether evidence weighting helps beyond simply adding more reconstruction pressure. The serving pipeline is still:
+
+```text
+dense query -> sparse access -> M candidate IDs
+                            -> fetch sparse page-token codes
+                            -> decode + normalize -> original-query MaxSim
+```
+
+## Separate access errors from recovery errors
+
+The paper's **Stored-Dense** diagnostic reranks access candidates with their original dense page tokens. **For identical candidate lists**, its difference from ReLI isolates recovery effects conditional on access. Table S8(b) explicitly omits this reconstruction delta for **Nemotron-8B**, whose reported runs used different shortlists. Do not treat every reported Stored-Dense/ReLI pair as a matched control.
+
+An access miss means a relevant page is absent from the **candidate IDs**, not merely outside the final top five. A candidate can rank below five in both dense and reconstructed reranking. Inspect shortlist membership before attributing an error to access.
+
+On ViDoRe V1/V2 across four backbones, the paper reports **3.35–38.87× compression**, **4.99–36.10× latency speedups**, and quality within **1.24 nDCG@5 points** of the dense baselines. Scores use a 0–100 scale and equal dataset weighting; the **main table** uses one SAE training run per backbone, not a seed average. Appendix B.5 adds two Nemotron-4B retrainings at M=100: the three-run ranges are **0.18 points on V1 and 0.11 on V2**. Memory counts method-specific serving artifacts but excludes the shared frozen vision-language encoder.
+
+Timing is **warm, batch one, from precomputed dense query tokens to host Top-5**, usually on one A800 80GB. It excludes query encoding, index building and one-time loading.
+
+The larger MIRACL-VISION English experiment makes the candidate trade-off concrete: ReLI's nDCG@5 rises from **62.45 at M=100** to **66.68 at M=1,500**, against dense **66.92**. At M=1,500 it reports **4.78GB / 243.71ms**. The dense baseline's **175.57GB** index exceeds the machine's **120GB host RAM**, inflating its latency; its enormous latency ratio is therefore not a clean compute-only speedup. Candidate depth changes online work, not the saved recovery index.
+
+## Limitations and a useful experiment
+
+Compression, access recall and service latency are different axes. Test corpus growth with fixed Ka/Kr, sweep M, and report relevant-page recall **before** reranking as well as final nDCG. Include all representation artifacts, query encoding and realistic concurrency. Extend the paper's limited seed check to other backbones and budget settings before claiming a stable quality frontier.
+
+## Connections
+
+- [ColPali](/learning-stack/ir/late-sparse/colpali/): why visual pages need multi-vector retrieval.
+- [PLAID](/learning-stack/ir/late-sparse/plaid/): candidate generation and compressed late interaction are already distinct stages.
+- [ColPiPNN](/learning-stack/ir/late-sparse/colpipnn/): graph navigation is a different access mechanism; approximate candidate recall is not relevance recall.
+- [SAEs for retrieval](/learning-stack/interp/ir/dense-retrieval-saes/): here sparse latents serve storage/access, not automatically human-interpretable explanations.

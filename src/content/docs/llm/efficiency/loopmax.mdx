@@ -1,0 +1,127 @@
+---
+title: 'LoopMax: shallow lookahead, full-depth commitment'
+description: Speculative decoding for looped transformers separates shallow extension scheduling from full-depth checks; stochastic losslessness remains an author claim requiring selection-aware justification.
+sidebar:
+  label: LoopMax
+  order: 92
+paper:
+  kind: paper
+  authors: Haiquan Lu, Zigeng Chen and Xinchao Wang
+  year: 2026
+  arxiv: '2612.11533'
+  links:
+    paper: https://arxiv.org/abs/2612.11533
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [llm/efficiency/speculative-decoding, pretraining/architecture/looped-transformers]
+  tags: [speculative-decoding, looped-transformers, exact-sampling, inference]
+  minutes: 40
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'For two speculative blocks, target depth R=4 and shallow depth d=1, compare separate loop launches nR with resumed launches nd+(R−d). Repeat for R=32,d=8. Explain why neither ratio is a predicted FLOP or wall-time speedup.'
+    covers:
+      - 'With n=2, separate versus resumed launch counts are 8 versus 5 and 64 versus 40.'
+      - 'Both count ratios are 1.6, but the joint remaining-depth pass spans more token positions.'
+      - 'Drafting, rejected suffix work, KV handling and kernel shape are omitted; measure actual accepted tokens per second.'
+  - type: mechanism
+    q: 'How does LoopMax separate shallow extension scheduling from full-depth checking, and why does knowing whether a token came from the drafter or shallow model not alone prove stochastic exactness after filtering?'
+    covers:
+      - 'Shallow agreement controls scheduling, not final commitment; saved intermediate states resume through remaining target loops.'
+      - 'The paper checks retained draft tokens against q and shallow anchors against s; all tentative tokens require full-depth checking and rejected suffix rollback.'
+      - 'Shallow acceptance filters tokens before final verification, so their conditional distribution need not equal the original generating distribution.'
+      - 'Ordinary rejection correction proves the one-stage result; the authors assert multi-block losslessness, which needs a selection-aware proof or implementation audit rather than benchmark-score agreement.'
+  - type: ablation
+    q: 'LoopMax Table 6 finds ungated extension can increase acceptance length while reducing speed. What does that isolate, and what additional control would separate shallow-state reuse from draft quality?'
+    covers:
+      - 'Section 5.4.4 Table 6 reports longer acceptance on all three benchmarks with ungated extension, but BBH speedup falls from 9.31× direct to 7.70× ungated.'
+      - 'Without reuse, verification recomputes already executed loops and loses the resumed-execution saving.'
+      - 'Unconditional extension may increase accepted length but also rejected tentative work; speed need not rise.'
+      - 'Hold target, draft training data, draft size and sampling fixed; cross extension policy with state reuse and measure rollback work.'
+  - type: critique
+    q: 'LoopMax reports 9.90× average greedy speedup in batch-one Transformers experiments. Why is that insufficient to predict an RL rollout farm''s gain, and what serving measurements are needed?'
+    covers:
+      - 'The headline averages three target models and seven benchmarks on H200 with at most 2,048 output tokens.'
+      - 'Nucleus sampling has a separate reported 7.67× average; greedy agreement is not sampling acceptance.'
+      - 'Concurrency can move execution toward compute saturation; use the actual serving engine, output lengths and policy-update frequency.'
+  - type: design
+    q: 'You are deploying a looped search agent with stochastic decoding and frequent tool boundaries. How would you check both exactness and useful latency gains before enabling aggressive multi-block extension?'
+    covers:
+      - 'Audit proposal distributions, full-depth checks, cache rollback and tool-boundary invalidation; test empirical distributions on a tiny controlled vocabulary.'
+      - 'Measure accepted tokens, draft cost, exposed loop launches, tool wait time and p95 at production concurrency.'
+      - 'Compare shallow depths and extension thresholds under matched output quality; do not infer exactness from an unchanged benchmark average.'
+---
+
+**Intuition.** A looped transformer reuses a block of weights repeatedly. Speculative verification therefore has an extra cost: every verification round launches those loops again. LoopMax uses a shallow check to decide whether to draft another block, then completes the remaining loops across the combined tentative sequence.
+
+**Primary evidence:** [paper](https://arxiv.org/abs/2612.11533), submitted **December 7, 2026, 17:23 UTC / 22:53 IST**; [v1 full text](https://arxiv.org/html/2612.11533v1). All speed measurements are **author-reported**.
+
+**First read:** scheduling versus commitment, then the launch-count example. Skip drafter-loss weighting on the first pass.
+
+## Three models of a token's future
+
+The **drafter** shares the frozen target's embeddings, feed-forward layers, norms and output head, while training copied attention projections. It attends to same-layer **final-loop prefix KV** from the target. Sharing does not remove the target's per-loop caches.
+
+Drafting uses bidirectional **16-position blocks: one known anchor plus 15 masked positions**. It is shallow, but not universally one pass: Huginn's best reported drafter uses **two core passes**.
+
+The **shallow target** executes only $d$ out of $R$ target loops. Agreement over consecutive positions suggests another block may be worth drafting; the default threshold is **eight agreements**. The **full-depth target** alone decides which tokens are committed.
+
+```text
+draft block -> shallow target check -> extend or stop
+                    saved states  -> remaining loops over combined blocks
+                                  -> full-depth accept/reject -> rollback suffix
+```
+
+Ouro uses **d=1, R=4**; Huginn uses **d=8, R=32**. This is early *scheduling*, not approximate early-exit generation.
+
+## Ordinary correction versus a filtered proposal
+
+Let $p$ be the full-depth target distribution and $q$ the distribution that actually proposed token $y$. Keep the token with probability
+
+$$
+\min(1,p(y)/q(y)).
+$$
+
+On rejection, draw from the normalized positive part of $p-q$. For an ordinary, unfiltered draw from $q$, this restores the target's missing probability mass. LoopMax Section 4.2 says final checks use the drafter distribution $q$ for retained draft tokens and the shallow distribution $s$ for shallow-produced anchors.
+
+For the illustrative **one-stage** binary case $p=(.7,.3)$ and $q=(.4,.6)$, the second token is kept half the time. Rejected probability mass is .3 and goes entirely to the first token: final probabilities are $(.4+.3,.3)=(.7,.3)$.
+
+That calculation **does not prove the gated multi-block algorithm lossless**. The shallow test filters retained tokens and supplies correction/bonus anchors before the final test. Their distribution conditional on those decisions is not established merely by naming the model that generated them. The authors assert stochastic losslessness; this note has not independently established it through a selection-aware derivation or implementation audit. Greedy longest-prefix matching is a separate, simpler correctness claim. Do not rely on the stochastic claim for on-policy RL without resolving this boundary.
+
+## What resumed verification saves
+
+For $n$ blocks verified separately, the simplified target-loop launch count is $nR$. Saving shallow states and finishing jointly gives
+
+$$
+nd+(R-d).
+$$
+
+For **n=2**, Ouro gives **8 versus 5** launches; Huginn gives **64 versus 40**. Both ratios are **1.6×**, but these are **not FLOP or wall-time predictions**. The joint remaining-depth pass processes more positions, and drafting, rejected work and memory operations still cost time.
+
+The drafter mixes cross-entropy with an L1 distance between draft and target distributions, using CE weight **0.1** and stronger weighting for earlier masked positions. Improving agreement helps only if the resulting drafter and verification work remain cheap.
+
+**Published control:** Section 5.4.4, Table 6 finds that ungated extension increases acceptance length on all three tested benchmarks, yet reduces BBH speedup from **9.31× direct verification to 7.70×**. Longer accepted sequences alone do not establish lower latency. A separate state-reuse ablation would further isolate launch amortization.
+
+## Read the speed boundary
+
+Table 1 reports averages across **three target models × seven benchmarks**, on **H200**, with **Transformers, batch one and maximum 2,048 output tokens**:
+
+| Setting | Average speedup over autoregressive decoding |
+|---|---|
+| Greedy | 9.90×; 16.3 committed tokens per pass |
+| Nucleus sampling, temperature 1 and top-p .7 | 7.67× |
+
+DFlash is compared using regenerated matched training data, roughly **1.4M conversations per target**, and comparable draft size. Separate SGLang experiments cover concurrency **1–16**; gains decline with concurrency. The batch-one headline is not a throughput guarantee for a saturated service.
+
+## Limitations and deployment test
+
+Target weights are shared; cache/state management is not free. A stronger draft can reduce rejections while becoming too costly. Long prompts, short answers, tool waits and training-policy drift change amortization.
+
+For an RL rollout service, first resolve the selection-aware sampling question, then measure distributions under stochastic decoding, accepted-token throughput at real concurrency, and cost across successive policy checkpoints. Correctness tests should exercise shallow filtering, rejection of shallow anchors and partial-block rollback, not only all-accepted drafts.
+
+## Connections
+
+- [Speculative decoding](/learning-stack/llm/efficiency/speculative-decoding/): the ordinary correction needs the actual proposal law; a filtered multi-stage procedure needs additional justification.
+- [Looped transformers](/learning-stack/pretraining/architecture/looped-transformers/): shared parameters do not imply one-pass execution or one cache.
+- [Recurloop](/learning-stack/pretraining/architecture/recurloop/): training-aligned parallel decoding is a different route from full-depth speculative correction.

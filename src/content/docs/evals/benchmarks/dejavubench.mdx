@@ -1,0 +1,110 @@
+---
+title: 'DejaVuBench: memory is not automatically learning'
+description: Ultra-long agent evaluations separate cross-task memory, repeated attempts, feedback and persistent artifacts, with large path dependence and explicit accounting limits.
+sidebar:
+  label: DejaVuBench
+  order: 93
+paper:
+  kind: paper
+  authors: Dongyang Fan, Alex Gronskiy, JP Vasseur and Besmira Nushi
+  year: 2026
+  arxiv: '2612.10884'
+  links:
+    paper: https://arxiv.org/abs/2612.10884
+  track: evals
+  tier: core
+  era: frontier
+  prereqs: [agents/memory/structured-memory, evals/methods/trajectory-cost-eval]
+  tags: [agent-memory, long-horizon, feedback, benchmark]
+  minutes: 40
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'In an illustrative independent-retry model, each attempt succeeds with probability 0.2. Compute success within ten attempts, then explain why this is not the expected success rate for an agent carrying memory and feedback between attempts.'
+    covers:
+      - 'All ten fail with probability 0.8 to the power 10, approximately 0.1074.'
+      - 'At least one succeeds with probability 1−0.8^10, approximately 0.8926 or 89.3%.'
+      - 'Memory makes trials dependent and can change the policy; shared blind spots, feedback and persistent artifacts invalidate the identical-independent-trial model.'
+  - type: mechanism
+    q: 'Why can an agent repeat less exploration yet solve fewer tasks after receiving memory, and how would you distinguish stale scope from failed memory retrieval?'
+    covers:
+      - 'Retrieved advice can anchor the policy to an obsolete API, policy or failed strategy even when the memory is successfully delivered.'
+      - 'Compare memory contents, delivered snippets and actions; delivery is distinct from validity and useful application.'
+      - 'Use oracle-current versus stale memories and replay the same tasks without memory; inspect task success rather than token savings alone.'
+  - type: ablation
+    q: 'DejaVuBench includes fresh runs, compacted history, writable files and one append-only Mem0 configuration. What would an update-capable memory ablation isolate, and what claim cannot be made from the tested Mem0 arm alone?'
+    covers:
+      - 'Hold extractor, retrieval count, solver and token budget fixed while permitting revision/deletion of contradicted memories.'
+      - 'Measure stale-memory persistence, retrieval precision, task success and all memory-management cost.'
+      - 'Results characterize the chosen append-only harness, not all Mem0 configurations or every external-memory system.'
+  - type: critique
+    q: 'SWE-Marathon compares binary and detailed feedback with file-store memory, while EdgeBench separately varies submission sessions. What does each experiment identify, and how do reset workspaces complicate claims about abstract lesson transfer?'
+    covers:
+      - 'SWE-Marathon varies feedback richness with file-store memory; its fifteen tasks give coarse and uncertain rates, not a memory-versus-no-memory effect.'
+      - 'Separately, EdgeBench contrasts ten single-submission attempts with five two-hour sessions permitting unlimited submissions; time, feedback frequency and candidate count differ.'
+      - 'Although workspaces reset, memory can restore code or other artifacts, so persistence need not mean a reusable conceptual lesson.'
+  - type: research
+    q: 'Design a small policy-change benchmark that can falsify the hypothesis that scoped, revisable memories improve long-horizon success more reliably than accumulating more notes.'
+    covers:
+      - 'Introduce timestamped rule changes and interruptions with held-out task sequences, randomizing sequence and memory treatment.'
+      - 'Compare append-only, revisable scoped memory, oracle-current memory and fresh runs under equal total cost including extraction.'
+      - 'Pre-register stale-action rate and success; no improvement across seeds despite verified delivery would falsify the proposed advantage.'
+---
+
+**Intuition.** An experienced agent has more information, but also more opportunities to remember the wrong thing. DejaVuBench asks whether experience improves behavior over runs that greatly exceed one context window, rather than whether a memory system can retrieve an old fact.
+
+**Primary evidence:** [paper](https://arxiv.org/abs/2612.10884), submitted **December 7, 2026, 11:44 UTC / 17:14 IST**; [v1 full text](https://arxiv.org/html/2612.10884v1). Results are **author-reported**. The arXiv **comments** say code/tasks **will be released**; this note does not assert an available reproducible artifact.
+
+**First read:** cross-task versus cross-attempt evaluation and the feedback controls. Skip individual model rankings initially.
+
+## Two meanings of learning from experience
+
+The study evaluates **nine models overall**, across six suites and runs consuming **6–35M fresh tokens** against a **1M-token context window**. This is inference-time experience, not weight training. Not every model appears in every experimental arm.
+
+| Setting | Suites / scale | What can persist? |
+|---|---|---|
+| Cross-task | DABStep 447 tasks; PolicyDesk 1,000; APIArch 500 | Advice and prior observations across different tasks, including interruptions and rule changes |
+| Cross-attempt | SBV-Hard 45; EdgeBench-Lite 10; SWE-Marathon 15 | Earlier attempts, feedback, and potentially reusable artifacts |
+
+DABStep excludes three tasks with empty answers. PolicyDesk contains **900 core tasks + 100 interruptions**; APIArch contains **400 core + 100 noise tasks**. The small cross-attempt suites are not broad deployment samples.
+
+## Four persistence mechanisms, not four interchangeable capacities
+
+- **Fresh control:** tasks are independent, with no inherited memory.
+- **In-context history:** compact at 75% of the context window using the solver model as summarizer.
+- **Agent-managed files:** the solver chooses what to save and read.
+- **Harness-driven memory:** a specific **append-only Mem0 setup**, with a GPT-6 Luna extractor and top-ten retrieved memories injected into context.
+
+An append-only memory can retain outdated rules. A file can contain a locally plausible but overscoped lesson. A summary can erase the exception that mattered. These are different failure mechanisms; a bad result in one Mem0 harness does not establish that the framework cannot update memories.
+
+## Delivery is not useful learning
+
+Table 2 reports **three-seed means and sample standard deviations**. For GPT-6.1 Sol on APIArch, the fresh control is **72.2% (SD 1.1)** versus file memory **32.4% (SD 41.0)**. The enormous spread matters: one mean does not characterize a stable intervention.
+
+The paper's memory audits use an **Opus 5.5 LLM judge**, not independent human gold. Its examples distinguish less repeated exploration from more successful execution. A confidently retrieved stale instruction can make the agent faster at the wrong procedure.
+
+Figure 3's token counts **exclude the Mem0 extractor's cost**. A fair system comparison needs extraction, summarization, retrieval, writes, reads, solver tokens and latency—not just shorter solver traces.
+
+## Retries need a stronger null model
+
+With independent success probability $p$ per attempt, success within $n$ attempts is
+
+$$
+1-(1-p)^n.
+$$
+
+For the **illustrative**, non-paper setting $p=.2,n=10$, this is **89.3%**. That is a useful baseline intuition, not a prediction for correlated agents. Repeated attempts can share blind spots, while feedback changes future attempts. Compare memory with **Best-of-10** under matched budgets rather than crediting every retry gain to learning.
+
+On SWE-Marathon's **15 tasks**, **file-store memory with binary versus detailed verifier feedback** changes reported success from **46.7% to 80.0%** for GPT-6 Astra and **60.0% to 93.3%** for Opus 5.5. These small-suite contrasts show the importance of feedback under that memory treatment, not a memory-versus-no-memory effect. EdgeBench's nominal binary feedback always says the previous attempt failed because the underlying score is continuous; it is not an ordinary observed success/failure protocol.
+
+**Separately, on EdgeBench**, two protocols differ: **ten fresh attempts with one submission each** versus **five two-hour sessions with unlimited submissions**. Duration, feedback frequency and candidate count are confounded in that comparison; it uses different models and an average-max-reward outcome, not the SWE-Marathon success contrast above. Reset workspaces do not eliminate artifact transfer if persistent memory can restore code.
+
+## What a convincing follow-up measures
+
+Randomize task order and rule-change points, repeat seeds, and separate memory delivery from factual currency and action utility. Cross memory type with feedback richness under equal complete cost. Report per-task outcomes and failure categories, not only an aggregate improvement curve.
+
+## Connections
+
+- [A-MEM versus Mem0](/learning-stack/agents/memory/structured-memory/): memory-update semantics belong in the experimental treatment.
+- [EchoMem](/learning-stack/evals/benchmarks/echomem/): storage, delivery and utilization are distinct; DejaVuBench adds repeated experience and stale-policy costs.
+- [Trajectory and cost](/learning-stack/evals/methods/trajectory-cost-eval/): memory maintenance and repeated verification belong inside the budget.
