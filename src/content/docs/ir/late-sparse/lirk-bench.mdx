@@ -1,0 +1,148 @@
+---
+title: 'LIRK-Bench: MaxSim contracts before CPU speed'
+description: Normalization, clamping, padding, quantization and approximate token selection can change both scores and rankings; correctness and retrieval-quality checks must precede speed claims.
+sidebar:
+  label: LIRK-Bench (MaxSim contracts)
+paper:
+  kind: paper
+  authors: Marko Sladojevic, Marko Arsenovic
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.13986'
+  links:
+    paper: https://arxiv.org/abs/2612.13986
+    code: https://github.com/mrsladoje/sweet-search
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colbert, ir/late-sparse/colbertv2]
+  tags: [maxsim, late-interaction, cpu, quantization, benchmarking, correctness]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In an illustrative two-query-token MaxSim call, document A has per-token maxima −0.4 and 0.8, while B has 0.1 and 0.4. Compute each mean score before and after clamping each maximum to zero. Explain why averaging instead of summing preserves order for this fixed query, while clamping does not.'
+    covers:
+      - 'Unclamped means are A = 0.2 and B = 0.25, so B wins.'
+      - 'Clamped means are A = 0.4 and B = 0.25, so A wins.'
+      - 'Dividing both sums by the same positive query-token count preserves their ordering.'
+      - 'Clamping removes unequal negative contributions and is not one shared linear rescaling.'
+  - type: mechanism
+    q: 'Why can two implementations that both claim cosine-based MaxSim disagree after int4 decoding, and how can zero padding introduce a second scoring change for ragged documents?'
+    covers:
+      - 'Contract S divides decoded dot products by stored pre-quantization document norms; contract C normalizes the received decoded vectors.'
+      - 'Decoded norms need not equal original norms, so removing versus retaining norm error can change close candidate scores.'
+      - 'Unmasked zero padding can beat all negative real-token similarities, implicitly clamping shorter documents.'
+      - 'A genuine implementation bug must be measured against the library''s own intended contract, not assumed from cross-contract disagreement.'
+  - type: ablation
+    q: 'Design a comparison that separates scoring-contract effects, input rounding, kernel defects and approximate token selection, without attributing every difference from original float32 ColBERT to a coding bug.'
+    covers:
+      - 'Compare float64 references of distinct contracts computed from the same raw int4 bytes to isolate contract effects.'
+      - 'Compare a contract on actual scaled/cast inputs with its high-precision decoded reference to isolate input rounding.'
+      - 'Compare implementation outputs with the reference for their own actual-input contract, using precision-appropriate tolerances.'
+      - 'Evaluate approximate token selection separately and measure final nDCG against original float32 vectors.'
+  - type: critique
+    q: 'Why do the paper''s ColBERTv2 non-inferiority result and warm-call speedups fail to establish a universally quality-preserving faster late-interaction engine?'
+    covers:
+      - 'The quality test is at BM25 candidate depth 100 on SciFact and NFCorpus with an absolute 0.01 nDCG@10 margin.'
+      - 'The same int4 rule loses up to 21% relative nDCG@10 on answerai-colbert-small.'
+      - 'Warm kernel calls exclude engine storage, networking and query planning; competitors receive decoded/prepared inputs outside the timer.'
+      - 'Intel, one-thread, busy-gap and parallel-caller regimes can favor other libraries.'
+  - type: design
+    q: 'You are replacing a CPU MaxSim scorer for a multilingual model with close top-document scores. Specify a release gate under memory and tail-latency constraints, using LIRK-Bench''s lessons without assuming its two-model results transfer.'
+    covers:
+      - 'Declare normalization, epsilon, clamping, padding and sum-versus-mean behavior, then create independent reference fixtures.'
+      - 'Test negative matches, zero vectors, ragged lengths and unsupported dimensions on each target instruction set.'
+      - 'Compare original-vector and quantized ranking quality on representative relevance labels with a predeclared margin.'
+      - 'Benchmark actual call shapes, idle gaps, concurrent callers, p99 latency and storage overhead; reject invalid-score configurations.'
+---
+
+**TL;DR.** A faster MaxSim scorer may be computing a different function. **LIRK-Bench** separates the **scoring contract**, numeric implementation and retrieval consequences before interpreting CPU timings. The tested int4 scoring rule preserves ColBERTv2 quality within the declared margin but hurts answerai-colbert-small; renormalizing decoded vectors removes most of that loss. Padding is a separate correctness issue, not an established cause of the measured quality loss.
+
+**Primary evidence:** [arXiv v1](https://arxiv.org/html/2612.13986v1), submitted **December 8, 2026 at 21:15 UTC / December 9 at 02:45 IST**, and linked [code and replay harness](https://github.com/mrsladoje/sweet-search). Curated **December 10 IST**. Findings are **author-reported**; the authors develop the sweet-maxsim kernel being compared.
+
+**First pass:** read the ranking-flip example and error decomposition. Skip CPU-specific assembly details until the scoring contract is explicit.
+
+## Intuition: a name is not a function specification
+
+ColBERT sums each query token's best document-token match. This benchmark uses the **mean** of those maxima. For one fixed query, division by its token count preserves document order, although raw score calibration changes.
+
+Other operations do not preserve order. Consider these **illustrative per-token maxima**:
+
+| Document | Token 1 | Token 2 | Mean, unclamped | Mean, clamp each maximum to zero |
+|---|---:|---:|---:|---:|
+| A | −0.4 | 0.8 | 0.20 | **0.40** |
+| B | 0.1 | 0.4 | **0.25** | 0.25 |
+
+Clamping changes the winner. A benchmark comparing these two rules is not measuring pure implementation speed.
+
+## Four contracts and two references
+
+Let $q_i$ be a query vector, $\hat d_j$ a decoded int4 document vector, $n_j$ its stored **pre-quantization** norm, and $\epsilon=10^{-8}$. Contract S uses
+
+$$
+S(q,d)=\frac{1}{m}\sum_{i=1}^{m}
+\max\left(0,\max_j
+\frac{\langle q_i,\hat d_j\rangle}{\|q_i\|n_j+\epsilon}\right).
+$$
+
+The paper distinguishes:
+
+| Contract | Important behavior |
+|---|---|
+| S | Stored original norms; always clamps each maximum |
+| S-pre | Scales inputs in float32 before scoring; clamp depends on configuration |
+| S-pre-pad0 | Shorter documents can receive an implicit zero clamp from padding |
+| C | Cosine on received vectors; no epsilon or clamp; zero-vector cosine defined as zero |
+
+Decoded int4 vectors need not remain unit length. Dividing by the decoded norm removes a length change that dividing by the original norm retains. Close scores can therefore change order without either implementation having a bug.
+
+The benchmark computes a reference on each library's **actual scaled and cast inputs**, plus a high-precision reference decoded from raw nibbles:
+
+```text
+original float32 vectors -> quantized bytes -> decoded reference
+                                                   |
+                         contract choice + input scaling/casting
+                                                   |
+                                      actual-input reference
+                                                   |
+                                        implementation score
+```
+
+Compare implementation with its own actual-input contract for implementation error; compare references before and after input rounding for rounding effects; compare different contract references for contract effects. Separately compare final ranking quality with original float32 vectors.
+
+For an approximate library, error against its exact contract also includes approximation. In NumKong's tested path, an int8 screen chooses one document token for higher-precision refinement; it need not choose the true maximizing token. That is distinct from invalid arithmetic outputs.
+
+## Workloads and what the timer means
+
+The paper replays coding-agent and code-search calls, synthetic call-shape sweeps using real embeddings, and **SciFact/NFCorpus** reranking with ColBERTv2 and answerai-colbert-small-v1. The BEIR candidates come from BM25 at several depths.
+
+The authors' sweet-maxsim computes S directly on int4 storage. Competing float32-input libraries receive **decoded, normalized and packed data outside the timer**. Thus "float32 library" in the timing comparison does not mean original unquantized document storage. Input preparation is deliberately excluded for those competitors.
+
+The int4 layout stores $\lceil d/2\rceil+12$ bytes per token: **76 bytes at dimension 128**, versus **512** for raw float32, about **6.7× fewer token-storage bytes**. This is not a full-index memory measurement.
+
+## Findings and caveats
+
+| Finding | Reported evidence | Do not infer |
+|---|---|---|
+| Correctness problems exist | Two new library defects and one known defect in tested builds | All cross-library disagreement is a defect |
+| Model choice changes quantization tolerance | int4 rule loses **3.9% relative nDCG@10 on SciFact and 21% on NFCorpus** for answerai-colbert-small | ColBERTv2 tolerance transfers to every model |
+| ColBERTv2 quality survives the declared test | At BM25 depth **100**, non-inferior to float32 with **0.01 absolute nDCG@10 margin** on both datasets | Exact score identity or zero quality loss |
+| Warm-call speed advantage | **1.4–3.3× versus the fastest exact float32-input library** on previously examined coding-agent calls across five CPUs, using the same prepared decoded data | Fresh blind-test evidence for those already examined calls |
+| Fresh BEIR warm calls | sweet-maxsim beats the fastest exact float32-input library on four CPUs on the same prepared decoded data; **PyTorch faster on Intel** | Universal fastest library; approximate NumKong is faster on Graviton4 |
+
+The paper marks invalid-score rows rather than treating them as valid speed results. Its broader tests also expose regimes where other implementations win: one thread, busy gaps, concurrent callers and particular call shapes. A five-millisecond busy gap probes worker-pool behavior; it is not a cold-start or cold-cache test.
+
+Non-inferiority here concerns ranking quality under a stated model, dataset, candidate depth and margin. It does not erase the difference in mathematical contracts.
+
+## A release gate worth copying
+
+Before replacing a scorer, define its function, independently implement fixtures, check every target CPU, then assess original-versus-compressed ranking quality. Only after those pass should latency decide. Include negative similarities, zero vectors, ragged lengths and unusual dimensions; test concurrency and tail latency under the actual engine.
+
+This study benchmarks **kernels**, not vector-database servers. Storage, query encoding, first-stage candidate generation and networking need their own accounting.
+
+## Connections
+
+- [ColBERT](/learning-stack/ir/late-sparse/colbert/) and [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/): start from the intended late-interaction score.
+- [Fixed-quality ANN evaluation](/learning-stack/ir/eval/fixed-quality-ann/): dev qualification and held-out relevance constraints complement exact-function checks.
+- [ReLI](/learning-stack/ir/late-sparse/reli/): distinguish sparse candidate access and reconstruction from the final scoring kernel.

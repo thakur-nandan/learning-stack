@@ -1,0 +1,139 @@
+---
+title: 'Fixed-quality ANN evaluation: select on dev, test again held out'
+description: Relevance-based quality constraints, frozen operating points and separate latency and non-inferiority tests expose what ANN speedups do and do not establish.
+sidebar:
+  label: ANN at fixed retrieval quality
+paper:
+  kind: paper
+  authors: Marko Sladojevic, Marko Arsenovic
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.14076'
+  links:
+    paper: https://arxiv.org/abs/2612.14076
+    code: https://github.com/mrsladoje/sweet-search
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/eval/retrieval-gain-noise, ir/embeddings/matryoshka]
+  tags: [ann, evaluation, cpu, non-inferiority, reproducibility]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In an illustrative ANN comparison, mean exact nDCG@10 is 0.500 and mean system nDCG@10 is 0.497. Compute the retained-quality ratio and mean difference d = Q_system − 0.99 Q_exact. If the bootstrap lower bound on mean d is −0.001, decide whether the paper''s dev selection constraint passes and explain why.'
+    covers:
+      - 'The ratio is 0.497/0.500 = 0.994, or 99.4%.'
+      - 'Mean d is 0.497 − 0.495 = 0.002.'
+      - 'The constraint fails because its lower bound is negative despite a positive point estimate.'
+      - 'The bound concerns average paired relevance quality, not 99% success on every query or a new-query guarantee.'
+  - type: mechanism
+    q: 'Two approximate top-ten lists both overlap the exact top ten in nine documents. With one relevant document ranked first by exact search, explain how the two approximate lists can have very different reciprocal ranks and why a later rescorer cannot repair every failure.'
+    covers:
+      - 'One list may retain the relevant document at rank one while omitting an irrelevant neighbor; its reciprocal rank remains one.'
+      - 'The other may omit the relevant document entirely; its reciprocal rank is zero although neighbor recall is also 0.9.'
+      - 'Relevance-based metrics distinguish these cases while exact-neighbor overlap does not.'
+      - 'If stage one never admits the relevant document, later scoring and pruning cannot add it back.'
+  - type: critique
+    q: 'The replication reports six of six latency wins but only three of six joint faster-and-non-inferior outcomes. Explain why this cannot be summarized as six quality-preserving speedups, distinguishing the 99% exact-quality target from the library-relative non-inferiority test.'
+    covers:
+      - 'The dev gate selects configurations; held-out quality can still fail, as on CQADupStack.'
+      - 'The replication separately tests ours versus library quality with a margin of 0.005 times exact quality.'
+      - 'Passing the library-relative test and retaining 99% of exact quality answer different questions.'
+      - 'The three joint outcomes are all MS MARCO; report the CQADupStack failures alongside latency results.'
+  - type: ablation
+    q: 'How would you distinguish a faster binary graph implementation from gains due to different candidate counts, rescoring or a favorable parameter grid? Ground the design in the paper''s generator and full-pipeline comparisons.'
+    covers:
+      - 'For generator attribution, hold binary codes, graph-construction parameters and downstream int8/float16 stages fixed.'
+      - 'Record distance counts and work admitted, not only wall time.'
+      - 'For deployment comparison, let each whole library pipeline use its frozen dev-selected point under the same quality target.'
+      - 'Inspect effort-grid floors; post hoc lower-effort sweeps reduced two reported CQADupStack advantages by about 1.2×.'
+  - type: design
+    q: 'Your service uses one CPU core for a million-document corpus but has strict p99 latency and rapidly changing queries. How would you adapt this study''s dev-freeze-test protocol without claiming its median single-query results establish your service SLO?'
+    covers:
+      - 'Use representative time-separated dev and test queries, relevance labels and paired quality constraints.'
+      - 'Freeze index builds, search settings, embedding model and parameter grids before held-out runs.'
+      - 'Measure p99, concurrency, memory residency, page faults and indexing costs in the actual serving path.'
+      - 'Repeat across machine instances and future query periods; report latency and quality failures separately.'
+---
+
+**TL;DR.** ANN neighbor recall measures agreement with exact vector search, not whether relevant documents rank well. This paper selects each library's fastest **dev-qualified relevance-quality operating point**, freezes it, then tests held out. Its own results show why passing dev cannot guarantee held-out quality: **six latency wins become only three joint latency/non-inferiority wins**.
+
+**Primary evidence:** [arXiv v1](https://arxiv.org/html/2612.14076v1), submitted **December 8, 2026 at 23:10 UTC / December 9 at 04:40 IST**, and the linked [sweet-search repository](https://github.com/mrsladoje/sweet-search). Curated **December 10 IST**. Results are **author-reported**; the authors also develop the tested sweet-ANN system.
+
+**First pass:** read the toy counterexample, selection constraint and replication caveats. Skip machine-specific kernel analyses until you know which quality claim is being tested.
+
+## Intuition: missing the wrong neighbor matters
+
+Suppose exact top ten contains one relevant document at rank one. An approximate list misses one irrelevant neighbor but retains the relevant document first: neighbor recall is **0.9**, reciprocal rank **1**. Another misses the relevant document and keeps the other nine: recall is again **0.9**, reciprocal rank **0**.
+
+These are illustrative lists, not measured paper outcomes. They show why equal vector-neighbor recall need not mean equal application quality. Exact vector search is itself an embedding-dependent baseline, not an oracle of relevance.
+
+## The protocol
+
+```text
+declared configuration grids
+             |
+dev relevance labels + dev latency
+             |
+fastest point passing quality lower bound
+             |
+freeze code, configurations and hashes
+             |
+held-out latency test + held-out quality tests
+```
+
+For query $q$, let $Q_{\mathrm{sys},q}$ and $Q_{\mathrm{exact},q}$ be MRR@10 or nDCG@10 under system and exact float32 search. For retained fraction $f=0.99$:
+
+$$
+d_q=Q_{\mathrm{sys},q}-fQ_{\mathrm{exact},q}.
+$$
+
+A configuration qualifies when the **one-sided 97.5% cluster-bootstrap lower bound** on mean $d_q$ is nonnegative, using 10,000 resamples. Among qualifying configurations, choose the fastest on dev. Queries are split **60% dev / 40% held out**, and settings are frozen before held-out runs (§3.1).
+
+**Illustrative worked example:** exact mean 0.500 and system mean 0.497 retain **99.4%** by point estimate, with mean $d=0.002$. A lower bound of **−0.001** still fails the constraint. Neither a positive dev bound nor a 99.4% ratio is a guarantee for unseen queries.
+
+This is a dev-selection rule, not a simultaneous confidence guarantee after searching an arbitrarily large configuration grid. Held-out rechecking is essential.
+
+## The tested cascade and admission ceiling
+
+sweet-ANN first searches **512-bit sign codes** from the first 512 embedding dimensions. It scans codes exactly up to 150,000 vectors and uses an HNSW walk above that size. An int8 screen then reduces candidates before full **768-dimensional float16** rescoring.
+
+If $A_q$ is the document set admitted by stage one, every final result is still drawn from $A_q$. Hence
+
+$$
+Q_{\mathrm{sys},q}\leq Q_q^\star(A_q),
+$$
+
+where $Q_q^\star$ is the best possible ranking quality using only admitted documents. A rescorer can fix ordering, not retrieve a document absent from the pool.
+
+The paper explicitly calls the cascade **engineering, not a new algorithm**. Its 512-dimension truncation is a product choice: the tested embedding model papers/cards do not establish Matryoshka training. Do not infer safe nested-dimension truncation merely from a shorter code.
+
+## Results with the correct conjunction
+
+The main study compares six libraries—FAISS, USearch, hnswlib, ScaNN, DiskANN and Intel SVS—across five CPUs. It is exploratory; some code queries had already informed production tuning.
+
+The pre-registered replication uses two fresh corpora, roughly **0.5M and 1M vectors**, **one embedding model**, three cloud CPU types and six fresh instances per type. The setting is **one query at a time on one core**, not a concurrent service benchmark.
+
+| Claim | Reported replication outcome | Boundary |
+|---|---|---|
+| Latency versus dev-fastest library | **6/6 wins; 1.45–2.83×** | Frozen grids and declared page-fault rule |
+| Faster **and** library-relative quality non-inferiority | **3/6**, all MS MARCO | Not established on CQADupStack |
+| Held-out 99% exact-quality bound | Fails for both sweet-ANN and selected libraries on CQADupStack | Dev qualification did not transfer |
+| Index-preloaded timing | Faster again in all six | **Post hoc** robustness rerun |
+
+Two quality questions must remain separate. The 99% constraint compares a system to **exact search**. The confirmatory non-inferiority test compares **sweet-ANN to the selected library**, allowing a margin of **0.005 times exact quality** (§5.1). Joint success requires both the latency and library-relative tests, with the reported multiple-test correction.
+
+The paper also discloses a grid-floor effect: lower library effort still qualified on two CQADupStack CPU comparisons. Adjusting descriptively reduced those advantages by about **1.2×**. The frozen tests are not silently replaced by the post hoc numbers.
+
+## What to reuse, what not to extrapolate
+
+Reuse the declared grids, dev-only selection, frozen artifacts, independent held-out assessment and separate uncertainty units for queries and machine instances. Distinguish generator comparisons with fixed downstream stages from full-pipeline comparisons.
+
+Do not extrapolate median in-process latency to p99 service latency, multi-tenant concurrency, networked vector databases, embedding time or billion-vector corpora. The timer begins with a query vector in memory and ends with retained vectors; document mapping and quality computation occur afterward. Small code corpora also favor other implementations, so the paper does not establish a universal winner.
+
+## Connections
+
+- [Retrieval gain versus noise](/learning-stack/ir/eval/retrieval-gain-noise/): clustering changes quality uncertainty; training variance and machine variance remain separate.
+- [LIRK-Bench](/learning-stack/ir/late-sparse/lirk-bench/): matching a quality target is insufficient if scorers implement different mathematical contracts.
+- [recall-eval](/learning-stack/evals/benchmarks/recall-eval/): a missing answer cannot be recovered by reordering the same candidate messages.

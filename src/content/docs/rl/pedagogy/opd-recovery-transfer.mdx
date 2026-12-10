@@ -1,0 +1,151 @@
+---
+title: 'OPD recovery, transfer and forgetting: measure different domains'
+description: A controlled teacher-student study separates recovering trained skills, transferring unprompted expertise and retaining capabilities outside both training stages.
+sidebar:
+  label: OPD recovery & transfer
+paper:
+  kind: paper
+  authors: Ashutosh Adhikari, Florian Strub, Tom Hosking
+  year: 2026
+  venue: arXiv / Cohere
+  arxiv: '2612.13544'
+  links:
+    paper: https://arxiv.org/abs/2612.13544
+    blog: https://cohere.com/research/papers/recovery-transfer-and-forgetting-with-on-policy-distillation-2026-12-08
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/pedagogy/opd-map, rl/pedagogy/mopd]
+  tags: [on-policy-distillation, transfer, forgetting, controlled-experiments, post-training]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For an illustrative domain, the base score is 40, the mean score of the two domain experts is 60 and the student score is 59.4. Compute the paper''s normalized gain G = 100 × (student − base)/(expert mean − base). Recompute it for a student score of 38, and explain why 97% recovery is not 97% task accuracy.'
+    covers:
+      - 'The first gain is 100 × 19.4/20 = 97%; the second is 100 × (−2)/20 = −10%.'
+      - 'The normalization measures recovered improvement above initialization, not the fraction of all questions solved.'
+      - 'The denominator is the mean of the two experts in the evaluated domain, not necessarily the particular teacher used for this student.'
+      - 'A small expert-minus-base gap makes this ratio unstable; inspect absolute scores as well.'
+  - type: mechanism
+    q: 'A teacher is trained on domains A and B, while its student receives only A prompts. Why can on-policy token-level distillation transfer B expertise, and what matched-teacher control distinguishes this from generic benefits of the A prompts?'
+    covers:
+      - 'Teacher next-token distributions encode more than the explicit domain label of a prompt; student-generated prefixes receive dense distributional supervision.'
+      - 'Compare A+B and A+C teachers on the same A distillation prompts, then evaluate both students on B.'
+      - 'The paper finds stronger transfer from the teacher with the evaluated expertise in 13 of 14 matched pairs.'
+      - 'This supports a teacher-expertise effect without proving which internal representation carries it.'
+  - type: critique
+    q: 'The main study reports 97% mean recovery with a 95% interval of 84–110%, and 29% of held-out-domain checkpoint points below initialization despite no systematic mean forgetting. What deployment claims do these statistics fail to justify?'
+    covers:
+      - 'A non-significant difference from experts is not a formal equivalence or non-inferiority result.'
+      - 'Mean retention does not exclude regressions for particular checkpoints, domains or sensitive behaviors.'
+      - 'Checkpoints from one run are related observations, not independent replications of a whole training recipe.'
+      - 'Pre-register per-domain regression margins, repeat training seeds and evaluate deployment-specific skills and safety separately.'
+  - type: ablation
+    q: 'Why should the headline recovery result not be copied to SFT teachers or smaller students? Use the paper''s matched NMC comparison and its 30B-to-4B experiment to separate changes in teacher recipe, capacity and normalization.'
+    covers:
+      - 'At steps 100–200, NMC students recover 75% from SFT teachers versus 96% from RL teachers, and transfer 28% versus 61%.'
+      - 'Those matched-subset values differ from the main pooled 97% and 55% statistics.'
+      - 'The smaller Qwen3-4B student recovers 39% and transfers 18% of the domain-expert gain under the reported normalization.'
+      - 'Teacher recipe and student capacity are different interventions; compare absolute scores and initializations before attributing changes.'
+  - type: design
+    q: 'You can afford 3,000 prompts per domain to consolidate agentic, STEM and translation experts. Design a pilot that decides whether to add domain coverage or train longer, without assuming the paper''s prompt threshold transfers unchanged.'
+    covers:
+      - 'Evaluate recovery on distilled domains, transfer on teacher-only domains and retention on a fourth uncovered capability.'
+      - 'Sweep prompt coverage and training steps separately, logging both tokens and prompts.'
+      - 'Use shared-origin teachers where possible and keep teacher training costs outside neither the budget nor the report.'
+      - 'Select on held-out per-domain constraints, not only mean normalized gain; test SFT-teacher and capacity changes separately.'
+---
+
+**TL;DR.** A student can imitate a teacher well on its training prompts yet inherit only part of the teacher's other expertise. This study makes **recovery, transfer and forgetting separate measurements**. Its strong headline result applies mainly to matched-capacity RL teachers; smaller students and SFT teachers recover substantially less.
+
+**Primary evidence:** [arXiv v1](https://arxiv.org/html/2612.13544v1), submitted **December 8, 2026 at 17:20 UTC / 22:50 IST**, and Cohere's **December 8** [summary](https://cohere.com/research/papers/recovery-transfer-and-forgetting-with-on-policy-distillation-2026-12-08). Curated **December 10 IST**. All empirical results are **author-reported**.
+
+**First pass:** read the three-domain design, normalization and exceptions table. Skip the prompt-mixture sweeps until the distinction between absolute score and recovered gain is clear.
+
+## Intuition: use three different exams
+
+Imagine a teacher trained in tool use and STEM. Distill it using tool-use prompts only. Test its student on:
+
+| Exam | Teacher trained on it? | Student distilled on it? | Question answered |
+|---|---|---|---|
+| A: tool use | Yes | Yes | Recovery of explicitly distilled expertise |
+| B: STEM | Yes | No | Transfer of other teacher expertise |
+| C: translation | No | No | Retention outside both training stages |
+
+The actual study rotates **agentic, STEM and machine translation** through these roles. Teachers are trained on each pair of domains, and two students per teacher are distilled on one domain each.
+
+```text
+shared base -> teacher trained on A+B -> token distributions
+     |                                       |
+     +------> student, rollouts on A only <----+
+                         |
+               evaluate A, B and C separately
+```
+
+Shared initialization limits confounding by model origin and capacity. The main models are **Qwen3-30B-A3B-Thinking-2507** and proprietary **NMC-Base**, both 30B MoEs with about 3B active parameters. Some training data and one evaluation are proprietary, limiting independent reproduction.
+
+## Objective and the denominator that matters
+
+OPD samples responses from the student and compares student and frozen-teacher distributions at those prefixes. Writing $p_t$ and $t_t$ for the student and teacher next-token distributions, the paper's objective is
+
+$$
+\mathcal L_{\mathrm{OPD}}
+=\mathbb E_{x\sim\mathcal X_A,\;y\sim\pi_\theta(\cdot\mid x)}
+\left[\frac{1}{|y|}\sum_t D_{\mathrm{KL}}(p_t\|t_t)\right].
+$$
+
+Here $\mathcal X_A$ is the chosen domain-A prompt distribution; only responses are sampled from the student. Student rollouts expose the teacher to states the student actually visits; this is not ordinary imitation of teacher-generated text. The formula specifies the objective, not every estimator or gradient-through-sampling choice.
+
+For domain $d$, the reported normalized gain is
+
+$$
+G_d(\pi)=100\,
+\frac{S_d(\pi)-S_d(\pi_0)}
+{\bar S_d-S_d(\pi_0)}.
+$$
+
+$S_d$ is the domain score, $\pi_0$ the initialization, and $\bar S_d$ the **mean score of the two domain experts**. Zero matches the base; 100 matches that expert mean. Negative values mean degradation below base.
+
+**Illustrative example:** base 40, expert mean 60 and student 59.4 give **97% recovered gain**, although the student's raw score is 59.4, not 97. A score of 38 gives **−10%**. When the denominator is small, absolute-score checks are essential.
+
+## Results: strong means with important exceptions
+
+From **§4**, pooling the main RL-teacher student checkpoints from step 100 onward:
+
+| Measurement | Reported result | Correct interpretation |
+|---|---|---|
+| Recovery | **97%**, 95% CI **84–110%** | Mean fraction of domain-expert gain, not task accuracy or proven equivalence |
+| Transfer | **55%**, CI **32–80%** | Partial other-domain gain without that domain's prompts |
+| Uncovered-domain gain | **18%**, CI **3–36%** | No systematic mean forgetting; **29% of points are below base** |
+
+The matched control holds distillation prompts fixed but changes whether the teacher has the evaluated expertise. Transfer is stronger with the expert teacher in **13 of 14 pairs** (§4.2). This supports an expertise-dependent effect, not merely a generic benefit from the prompt set. It does not identify a unique internal transfer mechanism.
+
+**Do not generalize the headline across settings:**
+
+| Setting | Recovery | Transfer | Scope |
+|---|---:|---:|---|
+| NMC, RL teachers | 96% | 61% | Matched comparison at steps 100–200, §7.2 |
+| NMC, SFT teachers | 75% | 28% | Same comparison subset, not the main pooled statistic |
+| Qwen3 30B teacher to 4B student | 39% | 18% | Different-capacity extension, §7.3 |
+| NMC two-teacher MOPD | 94% | 71% | Distilled domains versus shared unprompted skill, §7.1 |
+
+For MOPD, the separate uncovered TruthfulQA check changes by **+0.2 absolute points** on average. It is not a 0.2% normalized recovery score.
+
+## Prompt coverage versus training duration
+
+The main recovery curve plateaus early, while transfer can continue improving with more training. In the mixture study (§6.1), about **3,000 in-domain prompts** are associated with **93–98% mean recovery**. This is an empirical result for these teachers and domains, not a universal data requirement.
+
+Adding coverage and adding steps answer different questions: a domain with little prompt exposure may need more examples, while an already-recovered domain may gain little from further updates. Track prompts, tokens and per-domain outcomes rather than adopting a single global step count.
+
+## Limits and research direction
+
+"No systematic forgetting" is not "no checkpoint ever regresses," a safety guarantee or an arbitrarily-long-training theorem. Aggregating correlated checkpoints also differs from estimating variability across independently repeated training runs. Failure to reject a teacher-student difference does not prove equivalence.
+
+A useful follow-up would freeze a practically meaningful per-domain non-inferiority margin, repeat full training seeds, and test a fourth capability outside teacher training and distillation. Compare expert teachers with non-expert controls at matched prompt and compute budgets. Report absolute scores beside normalized gains, including the cost of making the teachers.
+
+## Connections
+
+- [OPD map](/learning-stack/rl/pedagogy/opd-map/) and [MOPD](/learning-stack/rl/pedagogy/mopd/): objectives and expert consolidation; this study adds controlled domain separation.
+- [ECOS](/learning-stack/rl/pedagogy/ecos/): forward-KL privileged self-distillation dynamics, not evidence that all reverse-KL expert distillation is stable.
+- [Endogenous forgetting](/learning-stack/rl/reasoning/endogenous-forgetting/): retention depends on the training regime; positive results here do not invalidate forgetting elsewhere.

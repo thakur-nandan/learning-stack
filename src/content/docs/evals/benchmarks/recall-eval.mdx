@@ -1,0 +1,126 @@
+---
+title: 'recall-eval: finding answers in coding-agent memory'
+description: Message-level provenance, candidate ceilings and reply budgets separate retrieving a past answer from merely returning a relevant discussion.
+sidebar:
+  label: recall-eval (coding memory)
+paper:
+  kind: blog
+  authors: David Corvoysier
+  year: 2026
+  venue: Hugging Face Blog
+  links:
+    blog: https://huggingface.co/blog/recall-eval
+    code: https://huggingface.co/datasets/huggingface/recall-eval
+  track: evals
+  tier: core
+  era: frontier
+  prereqs: [agents/memory/raw-rag, evals/methods/trajectory-cost-eval]
+  tags: [memory, coding-agents, retrieval-evaluation, provenance, candidate-recall]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In an illustrative four-question recall-eval run, the first hit showing a gold message has rank 1, rank 4, rank 8 and no rank within eight, respectively. Compute hit@1, hit@5, found@8 and MRR. Explain why adding adjacent messages to each hit could change all four without changing the order of the matched passages.'
+    covers:
+      - 'The counts are 1, 2 and 3 out of four questions, or 25%, 50% and 75%.'
+      - 'MRR is (1 + 1/4 + 1/8 + 0)/4 = 0.34375; missing answers contribute zero.'
+      - 'A hit is a group of actually shown message references, and any gold message in that group counts.'
+      - 'Context expansion may expose a previously absent answer; report reply characters and compare at matched budgets.'
+  - type: mechanism
+    q: 'Why can reranking BM25 candidates fail on coding-agent transcripts even when the discussion containing the right subject was retrieved, and how do hybrid search, exchange framing and per-block-type pool shares address different parts of that failure?'
+    covers:
+      - 'The answer can be a short verdict or user choice separated from subject words by intervening tool traffic.'
+      - 'Hybrid semantic and lexical search changes which passages enter the candidate pool; a reranker alone cannot recover an absent answer.'
+      - 'Exchange framing adds the opening prompt, assistant closing message and next prompt, potentially exposing the gold message beside a matched passage.'
+      - 'Block-type shares keep abundant tool-result chunks from occupying the whole pool before reranking.'
+  - type: ablation
+    q: 'The release reports that exchange framing adds 15–30 found@8 points on coding transcripts but at most one point on its ShareGPT controls. Design an ablation that distinguishes useful exchange structure from simply showing more text.'
+    covers:
+      - 'Freeze corpus revisions, queries, hybrid candidates and reranking; change only the displayed context.'
+      - 'Compare matched-character adjacent windows, exchange-aware windows and single-message hits.'
+      - 'Measure gold-message exposure, first-hit ranks and reply-size distributions separately on coding and chat sets.'
+      - 'Keep the paired English/Chinese ShareGPT histories together when splitting data; they are not independent replications.'
+  - type: critique
+    q: 'Why do funes results on recall-eval not establish superiority on unseen developers or successful downstream coding, even though the hits have exact message provenance? Propose a stronger evaluation.'
+    covers:
+      - 'The author explicitly says funes was tuned on this dataset, so its reported gains are in-distribution development evidence.'
+      - 'Gold-message matching checks answer exposure, not whether the agent interprets the answer correctly or finishes a task.'
+      - 'Hold out developers, repositories and future sessions, keeping translations and related sessions in the same split.'
+      - 'Audit missing gold restatements, enforce equal output budgets and add downstream answer or task scoring.'
+  - type: design
+    q: 'You must evaluate memory over a tool-heavy repository history under a 16,000-character reply cap. How would you map chunk and summary hits to recall-eval evidence without giving a system credit for messages the agent never sees?'
+    covers:
+      - 'Ingest exactly the pinned session list and preserve original session IDs and zero-based message positions.'
+      - 'Map each hit only to source messages it actually displays, not every message in the surrounding session.'
+      - 'For synthesized summaries, audit the mapping to exposed evidence rather than assigning whole-session credit.'
+      - 'Record the complete reply length, enforce the cap, and report found@8, MRR and size together.'
+---
+
+**TL;DR.** Retrieving a conversation about a decision is not the same as retrieving its answer. **recall-eval** evaluates whether a memory tool actually shows an answer-bearing message from past coding-agent sessions. Its most useful lesson is to separate **candidate admission, ranking and context expansion**, while charging for how much text reaches the agent.
+
+**Primary evidence:** David Corvoysier's [December 9, 2026 release](https://huggingface.co/blog/recall-eval), the [dataset](https://huggingface.co/datasets/huggingface/recall-eval), and its [scorer](https://huggingface.co/datasets/huggingface/recall-eval/blob/main/score.py). Curated **December 10 IST**. Results below are **release-author-reported**, not independently reproduced.
+
+**First pass:** read the scoring contract and candidate-ceiling example. Skip installation details and leaderboard tuning until you have a held-out developer split.
+
+## Why coding histories are different
+
+A chat answer often repeats the question's vocabulary. A coding agent may instead read files, run checks and finally write a short verdict many messages later. The subject words and answer then live in different places.
+
+The dataset has **676 questions across six sets**: 240 funes-memory, 100 thomasmustier-pi-sessions, 100 Chinese SWE-chat, 36 Portuguese SWE-chat, and 100 each in English and Chinese ShareGPT. The two ShareGPT sets pair the same underlying chats and questions across languages; they are controls, not two independent corpora.
+
+Coding questions target decisions, investigations and verdicts. The release's wording rule disallows a shared run of four words, or six Chinese characters, with the answer message. This reduces exact phrase matching; it does not prove absence of all lexical cues.
+
+## Scoring contract: the text actually shown
+
+```text
+pinned transcripts -> candidate passages -> ranked hits -> exposed messages
+                                                           |
+                                            gold-message intersection
+                                            + full reply characters
+```
+
+Each gold reference identifies a **session ID and zero-based message position**. A returned hit can show several messages. It succeeds if any displayed reference matches any listed gold answer or restatement.
+
+For question $i$, let $r_i$ be the one-based rank of its first successful hit among the first eight. Its reciprocal rank $\mathrm{RR}_i$ is $1/r_i$ for a hit and zero for a miss. Then
+
+$$
+\mathrm{found@8\ rate}=\frac{1}{N}\sum_i \mathbf{1}[\text{a successful hit exists for }i],
+\qquad
+\mathrm{MRR}=\frac{1}{N}\sum_i \mathrm{RR}_i.
+$$
+
+`hit@1`, `hit@5` and `found@8` are **question counts in the scorer's printed table**; divide by question count for rates. The displayed found@8 equation is that normalized rate, not the printed count.
+
+**Illustrative worked example:** ranks 1, 4, 8 and missing produce counts 1, 2 and 3, with MRR **0.34375**. A wider hit might expose a gold closing verdict without moving the original matched passage. That is valid under this contract, but it uses more context.
+
+The scorer reports **median reply characters** when provided. Characters are not model tokens, and a median hides long-tail dumps. For a deployment decision, add a hard character or token budget and report tail sizes too.
+
+## What the baseline diagnoses
+
+The single-message baseline compares BM25 top eight with a cross-encoder reranking BM25's top 30 into eight hits. On coding transcripts, the release reports that BM25's top 30 lacks an answer for **19–33% of questions**. No reordering of those same messages can repair that admission failure.
+
+The funes system changes more than the reranker:
+
+| Component | What it changes | What it cannot establish alone |
+|---|---|---|
+| Hybrid semantic + keyword search over chunks | Candidate admission under vocabulary mismatch | Correct answer use |
+| Equal pool shares across text, thinking, tool-use and tool-result blocks | Candidate competition before reranking | Optimal shares on a new workload |
+| Cross-encoder reranking | Ordering of admitted candidates | Recovery of an absent message |
+| Exchange framing | Messages shown beside a matched passage | Cost-free recall improvement |
+
+Exchange framing attaches the exchange-opening prompt, assistant closing message and next prompt. The reported ablation adds **15–30 found@8 percentage points** on coding sets versus at most one on ShareGPT. This is evidence that display structure matters, not that the reranker independently learned to locate those extra messages.
+
+The release reports **82–92% found@8** for funes 1.14.0 on the four coding sets and **98–99%** on ShareGPT. It explicitly discloses **tuning funes on this dataset**. Do not treat these as blind-test rankings of general memory systems.
+
+## Limits and a useful experiment
+
+Exact provenance makes scoring inspectable, but incomplete gold annotations can penalize valid unlisted restatements. Conversely, exposing a gold message does not establish a correct generated answer, correct temporal interpretation or improved coding outcomes.
+
+For a clean replication, freeze transcript revisions and query wording, hold out developers and future sessions, and compare equal-budget single-message, fixed-window and exchange-aware hits. Report candidate answer coverage before reranking, displayed answer coverage after framing, rank metrics and reply-size tails. Add a separate answer-use test rather than calling retrieval success end-to-end memory success.
+
+## Connections
+
+- [Raw-RAG](/learning-stack/agents/memory/raw-rag/): retrieval over history rather than committing early to lossy summaries.
+- [EchoMem](/learning-stack/evals/benchmarks/echomem/): whether an implicit request triggers and uses memory, a different unit from answer-message exposure.
+- [DejaVuBench](/learning-stack/evals/benchmarks/dejavubench/): memory delivery is not automatically learning.
+- [Fixed-quality ANN evaluation](/learning-stack/ir/eval/fixed-quality-ann/): reranking cannot overcome a candidate-admission ceiling.
