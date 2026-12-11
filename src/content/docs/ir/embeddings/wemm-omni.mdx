@@ -1,0 +1,121 @@
+---
+title: 'WeMM-Embedding-Omni: one vector for text, sound and video'
+description: Tencent releases five omnimodal embedders; learn the soundtrack, pooling, dimension and evaluation contracts before interpreting their aggregate scores.
+sidebar:
+  label: WeMM-Embedding-Omni
+paper:
+  kind: paper
+  authors: Junjie Zhou, Ke Mei, Lei Li, Tianyi Wang, Qijie Wei, Guanyou He, Jinjing Huang, Chen Ling, Rihong Qiu, Feng Lin, Fengyun Rao, Jing Lyu
+  year: 2026
+  arxiv: '2612.15097'
+  links:
+    paper: https://arxiv.org/abs/2612.15097
+    code: https://github.com/Tencent/WeMM-Embedding
+    site: https://huggingface.co/tencent/WeMM-Embedding-Omni-9B
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/matryoshka, ir/eval/mteb-mmteb]
+  tags: [omnimodal-embeddings, audio-video, matryoshka, bi-encoders, decision-models]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For ten million documents, compute raw float32 storage for the 9B model''s 4096-dimensional vectors and a supported 256-dimensional prefix. Explain what must remain matched between query and index and which costs this saving excludes.'
+    covers:
+      - 'Full vectors require 10,000,000 times 4096 times 4 = 163.84 GB in decimal units.'
+      - '256-dimensional vectors require 10.24 GB, a 16-fold raw storage reduction.'
+      - 'Use matching dimensions and normalized embeddings on both sides; do not assume separately trained family members share coordinates.'
+      - 'ANN structures, metadata, media preprocessing and encoder weights are excluded; shorter vectors do not imply 16-fold faster encoding.'
+  - type: mechanism
+    q: 'Trace how the released interface embeds a silent video, a video with its original soundtrack and an image with a caption. Why can these produce different rankings even when the video frames or image pixels are unchanged?'
+    covers:
+      - 'The video example uses frames by default; original soundtrack inclusion requires use_audio_in_video=True.'
+      - 'An external audio input can accompany video, and text can accompany image input.'
+      - 'A dedicated embedding token pools the joint input into one normalized vector; conditioning changes that representation.'
+      - 'Averaging independently computed audio and visual vectors is not the documented joint-encoding operation.'
+  - type: ablation
+    q: 'Design a soundtrack ablation for retrieving instructional videos that separates useful audio semantics from extra input compute, speech transcription shortcuts and accidental answer leakage.'
+    covers:
+      - 'Keep frames and candidates fixed; compare visual-only, original soundtrack, mismatched soundtrack and transcript-only conditions.'
+      - 'Stratify speech-dependent, sound-event-dependent and visually sufficient queries.'
+      - 'Report retrieval quality, input duration, token/frame budgets and latency rather than only an all-task aggregate.'
+      - 'Audit transcripts and metadata for near-duplicate query wording and reserve unseen sources.'
+  - type: critique
+    q: 'The 35B-A3B model has the highest overall MMEB-v3 score, but the 9B model scores higher in several modality groups. Explain why neither the overall mean nor active parameter count identifies the best deployment model.'
+    covers:
+      - 'MMEB-v3 averages 190 task scores, not six equally weighted modality means.'
+      - 'The reported 9B audio score is 57.0 versus 54.1 for 35B-A3B; image and document scores also slightly favor 9B.'
+      - 'Active MoE parameters do not equal resident weight memory or measured latency.'
+      - 'BF16 results do not establish the quality of FP8/GGUF variants, and task settings and media budgets matter.'
+  - type: design
+    q: 'A search product has 10M mixed documents and videos, a 16 GB raw-vector budget and queries sometimes requiring sound. Propose a WeMM deployment experiment without assuming cross-size embedding compatibility.'
+    covers:
+      - 'A 256-dimensional float32 index uses 10.24 GB before ANN overhead; test whether the complete index actually fits.'
+      - 'Encode both sides with one checkpoint and one dimension; rebuild when changing the encoder unless compatibility is independently demonstrated.'
+      - 'Choose a documented soundtrack policy and compare modality-specific recall, long-input truncation and end-to-end latency.'
+      - 'Compare 9B with smaller checkpoints under matched hardware and quantization; reserve a human-labeled multimodal test set.'
+---
+
+**Intuition.** A cooking clip's soundtrack can distinguish identical-looking actions, but a text-only query still needs to find that clip. WeMM-Embedding-Omni puts text, images, visual documents, audio and audiovisual video into a shared embedding space, including interleaved inputs.
+
+**Dates and evidence:** the [official repository](https://github.com/Tencent/WeMM-Embedding) dates the Omni release **December 8, 2026**; the [paper abstract](https://arxiv.org/abs/2612.15097) was submitted **December 9, 14:53 UTC / 20:23 IST**. December 10's HF Papers appearance is discovery, not publication. Implementation and numerical details below come from the [9B model card](https://huggingface.co/tencent/WeMM-Embedding-Omni-9B) and [released evaluation instructions](https://github.com/Tencent/WeMM-Embedding/blob/main/mmeb_v3_eval/README.md). Results are **Tencent-reported**, not independently reproduced here.
+
+**First read:** input contract and evaluation caveats. Skip serving setup initially. The accessible arXiv HTML returned references rather than the report body; the three-stage training description below is **abstract-level**, not a verified reconstruction of its training equations or ablations.
+
+## One joint input, one vector
+
+```text
+text / image / document / audio / video + optional soundtrack
+                         |
+                 multimodal encoder
+                         |
+             dedicated embedding-token state
+                         |
+             requested dimension + normalization
+                         |
+                cosine candidate ranking
+```
+
+The 9B card uses the final-layer hidden state of a dedicated `<embedding>` token, placed at the end by default, and L2-normalizes the representation. The released template adds the token; callers should not insert it manually.
+
+For normalized query $q$ and candidate $d$, cosine ranking is simply $s(q,d)=q^\top d$. The output bottleneck is still one vector, even when the input includes several modalities.
+
+The paper abstract describes **large-scale omnimodal alignment**, **curated multi-teacher distillation**, and **joint training including closed-set decision tasks**. The report's deeper loss design is not inferred here. Closed-set candidate scoring is not evidence that the model can autonomously execute an agent task.
+
+## Input and dimension contracts
+
+The example's plain `video=` input uses frames. To include its original soundtrack, set `use_audio_in_video=True`; an explicit `audio=` can instead supply an external soundtrack. For a captioned image, provide both `text=` and `image=`.
+
+The 9B card supports **64, 128, 256, 512, 1024, 2048 and 4096 dimensions**. Its native `dimension=256` path performs the model's pooling/normalization, while Sentence Transformers' `truncate_dim` slices an already-computed vector. Do not equate arbitrary slicing with the documented native path without checking normalization.
+
+**Illustrative storage:** ten million float32 vectors need **163.84 GB** at 4096 dimensions or **10.24 GB** at 256, a **16-fold** reduction before ANN and metadata overhead. This changes vector cost, not the amount of media the encoder must read. Matching dimension alone does not establish coordinate compatibility across separately trained checkpoints.
+
+## Model choices and scores
+
+The official repository lists these BF16 results:
+
+| Model | Full dimension | MMEB-v3 overall | MVEB with audio |
+|---|---:|---:|---:|
+| 0.9B | 1024 | 58.1 | 63.2 |
+| 3B | 2048 | 61.8 | 67.8 |
+| 5B | 2560 | 63.8 | 70.1 |
+| 9B | 4096 | 64.7 | 70.4 |
+| 35B-A3B | 2048 | 65.4 | 71.3 |
+
+**35B-A3B activates about 3B parameters per token**, not 3B total resident parameters. The 9B card reports the MMEB-v3 mean over **190 tasks**: 37 image, 18 video, 24 visual-document, 11 audio, 53 text and 47 agent tasks. Thus the overall score is not a simple average of six group means.
+
+Larger is not uniformly better: **9B vs 35B-A3B** gives **57.0 vs 54.1** on the audio group, **81.1 vs 80.8** on images, and **82.9 vs 82.7** on visual documents. These small differences lack uncertainty estimates here.
+
+## Reproducibility and limitations
+
+The repository pins its upstream evaluation pipeline, documents dataset-specific instructions and notes **64 video frames versus eight in the upstream default**. Its Omni configuration also permits **262,144-token maximum inputs for text, GUI and Tool-REX**. Record the exact checkpoint, runtime, task settings, frame budget and truncation rules before comparing tables; do not assume an equal-resource leaderboard.
+
+The card's numerical table uses **BF16**. It does not validate equivalent quality for released FP8 or GGUF variants. The release includes weights and inference/evaluation code, but this note does not claim that all training data or training code is public. Tencent weights and Tencent-authored code use Apache-2.0; listed third-party components retain their own licenses.
+
+## Connections
+
+- [Matryoshka](/learning-stack/ir/embeddings/matryoshka/): nested output dimensions are a storage-quality knob.
+- [Embedding recipes](/learning-stack/ir/embeddings/recipes/): distinguish pooling, supervision and inference contracts.
+- [SpreadRAG](/learning-stack/ir/eval/spreadrag/): supporting many input modalities does not remove a single-vector coverage bottleneck.
+- [Decision-model landscape](/learning-stack/decisions/models/landscape/): selecting a candidate differs from executing an action.

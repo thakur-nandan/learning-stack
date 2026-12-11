@@ -1,0 +1,126 @@
+---
+title: 'WISE-GRPO: reward evidence that a weak reader can recover'
+description: Answer-masked prefix continuation supplies process rewards for multimodal relevance, but recovery accuracy is a proxy rather than a proof of faithful reasoning.
+sidebar:
+  label: WISE-GRPO
+paper:
+  kind: paper
+  authors: Hongjie Zheng, Jiahao Chao, Zhiqiang Liu, Yan Shao, Jilong Wang, Shi Qiu, Yang Luo, Ping Yi
+  year: 2026
+  arxiv: '2612.16666'
+  links:
+    paper: https://arxiv.org/abs/2612.16666
+    site: https://arxiv.org/html/2612.16666v1
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo, rl/rewards/outcome-vs-process]
+  tags: [process-rewards, multimodal-relevance, evidence-recovery, weak-supervision]
+  minutes: 35
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In a toy trace, at prefixes one, two and three respectively, one, two and three of the three evaluators recover the gold label. Use step weights 1, 2 and 3 to compute the process sum. Compare it with the sum of changes from a no-prefix recovery rate of one third.'
+    covers:
+      - 'Prefix recovery rates are 1/3, 2/3 and 1; the weighted sum is 1/3 + 4/3 + 3 = 14/3.'
+      - 'Unweighted changes from the previous prefix are 0, 1/3 and 1/3, summing to 2/3.'
+      - 'WISE-GRPO aggregates weighted prefix levels, not those marginal changes; the toy weights are not reported hyperparameters.'
+      - 'Outcome and format terms, and their coefficients, are separate from this process component.'
+  - type: mechanism
+    q: 'Why does WISE-GRPO put the policy answer before its explanation but ask evaluators to reason before answering? Explain exactly what is masked and why evaluator strength must be matched to the task.'
+    covers:
+      - 'The policy emits a label first; the evaluator receives the original input and a truncated reasoning prefix, without that upfront label.'
+      - 'Evaluator continuation must infer a label rather than copy the policy answer.'
+      - 'A strong input-only solver has little recovery headroom; an inadequately adapted weak evaluator can respond erratically to prefixes.'
+      - 'Members start from the policy base model and receive SFT on disjoint easy-data subsets; separate training is not guaranteed error independence.'
+  - type: ablation
+    q: 'Design a test separating useful evidence in a prefix from fluent wording, task priors and implicit answer hints. Explain which controls the paper provides and which stronger leakage control remains necessary.'
+    covers:
+      - 'Section 4 compares intact, unrelated template-matched and no-prefix inputs on class-balanced probes.'
+      - 'Compare intact recovery with the input-only baseline, not just with random text that could actively distract the reader.'
+      - 'Mask the explicit answer and additionally remove paraphrased labels or decision-revealing phrases while preserving evidence.'
+      - 'Keep the evaluator fixed and report per-prefix recovery; aggregate accuracy alone cannot establish causal faithfulness.'
+  - type: critique
+    q: 'Explain why annotation-free process rewards and improved recovery do not establish label-free training or faithful reasoning by the policy. What limits the empirical generalization claim?'
+    covers:
+      - 'Gold outcome labels, oracle-generated traces and SFT are still used; only step-level human training labels are avoided.'
+      - 'The policy chooses its answer before writing the explanation, so recovery can measure communicability of a post-hoc rationale.'
+      - 'Three industrial datasets are private, the label spaces are small and the experiments are single-seed.'
+      - 'Forced-association measurements use an LLM judge, and the diagnostic error corpus includes human verification.'
+  - type: design
+    q: 'You have a four-class product-relevance task and a fixed training GPU budget. Design a comparison of outcome GRPO, supervised PRM training and WISE-GRPO that tests whether its extra prefix evaluation is worth paying for.'
+    covers:
+      - 'Match policy initialization, data, total training compute and checkpoint-selection budget, including committee training and continuation calls.'
+      - 'Use multiple seeds and held-out catalog/time slices; measure class-wise accuracy and independently audited evidence quality.'
+      - 'Track input-only recovery, prefix headroom and label-hint leakage as the policy changes.'
+      - 'Evaluate deployment latency separately: the committee is a training-time cost, while inference uses the policy alone.'
+---
+
+**Intuition.** A correct product-relevance label does not mean the explanation used the image and text correctly. Ask a reader who cannot see the policy's answer to continue its explanation. If that reader can recover the gold label, the prefix may contain useful evidence.
+
+**Primary evidence:** [Let the Weak Judge, v1](https://arxiv.org/html/2612.16666v1), submitted **December 10, 2026, 12:41 UTC / 18:11 IST**. Empirical findings are author-reported. **First read:** the information flow, reward and proxy limitations; skip the detailed training-data templates initially.
+
+## What sees the answer?
+
+```text
+input -> policy: answer, then structured explanation
+                          |
+                 remove upfront answer
+                          |
+input + explanation prefix -> weak readers continue -> compare labels with gold
+                          |
+                 weighted recovery reward -> GRPO
+```
+
+The policy uses **answer-first** output, called Post-CoT in the paper. Each evaluator uses **reason-first** continuation, called Pre-CoT. Its input contains the original multimodal example and the first few reasoning steps, not the policy's upfront answer. Masking prevents direct copying of that answer; it does not prove that the remaining words contain no implicit label hint.
+
+The three committee members are separately SFT-trained on disjoint subsets of easy examples, starting from the same base model as the policy. Easy-data adaptation aims to make them evidence-sensitive without making them so strong that they solve everything from the original input. Disjoint data can diversify errors, but does not guarantee independent errors.
+
+## Recovery levels, not marginal progress
+
+Let $K$ count explanation steps, $M$ evaluators, $y^\star$ the gold outcome and $\hat y_{k,j}$ reader $j$'s answer after prefix $k$. Equation 1 defines
+
+$$
+R_k=\frac{1}{M}\sum_{j=1}^{M}\mathbf{1}[\hat y_{k,j}=y^\star].
+$$
+
+This is the **fraction of correct committee continuations**, not a majority-vote correctness bit. Equation 2 combines it with outcome and format rewards:
+
+$$
+R=\lambda_{\mathrm{acc}}R_{\mathrm{acc}}
+ +\lambda_{\mathrm{fmt}}R_{\mathrm{fmt}}
+ +\lambda_{\mathrm{proc}}\sum_{k=1}^{K}\alpha_kR_k,
+\qquad 0<\alpha_1\leq\cdots\leq\alpha_K.
+$$
+
+Later template steps integrate evidence and apply the decision rule, motivating larger weights. This does **not** require every empirical recovery curve to increase monotonically. Nor does the reward subtract the previous prefix's score.
+
+**Toy calculation, not paper hyperparameters:** three readers yield recovery rates $1/3,2/3,1$; weights $1,2,3$ give a process sum $14/3$. With no-prefix recovery $1/3$, the unweighted incremental gains instead sum to $2/3$. These are different objectives with different scales. GRPO compares the resulting total rewards within a rollout group.
+
+## Evidence and evaluation boundary
+
+Section 5 evaluates **four benchmarks with two multimodal backbones**: public Amazon ESCI and industrial QGR, CGI and NSM. Learned methods share a cold-start SFT checkpoint and an approximately 90K-example RL pool. The authors report the highest accuracy in all eight settings, **1.5–4.8 accuracy points above outcome-only GRPO**. Results are **single-seed**, not uncertainty-qualified population gains.
+
+Useful diagnostics go beyond final accuracy:
+
+| Test | What it probes | What it cannot establish alone |
+|---|---|---|
+| Intact vs unrelated template-matched prefixes | Relevant content versus surface fluency | That all implicit answer hints are absent |
+| No-prefix recovery | How much the reader can solve without the explanation | The causal role of each explanation step |
+| Progressive vs uniform weights | Whether later-step emphasis helps this template | A universal optimal schedule |
+| Forced-association rate/density | Judge-detected unsupported rhetorical bridges | Complete human-validated faithfulness |
+
+Section 4's class-balanced probes contain **4,000 examples per task**. A separate diagnostic uses human-verified error-free traces. Thus **annotation-free** means no human step labels for the proposed process-reward training signal, not no gold labels, no oracle assistance or no human analysis.
+
+## What to be careful about
+
+The answer precedes the explanation. A recoverable explanation can therefore be a good **post-hoc justification**, not evidence that these words caused the policy's decision. Input-only priors, reasoning-template shortcuts and committee-policy shared biases remain possible confounds.
+
+Three private datasets limit independent replication. Prefix continuations add training compute, although committee members can run concurrently and inference uses only the policy. Transfer to open-ended search answers is a research question: a small verified label space is doing important work here.
+
+## Connections
+
+- [Outcome vs process rewards](/learning-stack/rl/rewards/outcome-vs-process/): dense feedback needs a valid target, not merely more scores.
+- [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/): differences within a group drive updates.
+- [Credit Without Context](/learning-stack/ir/eval/credit-without-context/): input-only and evidence-conditioned success must be separated.
+- [CoT faithfulness](/learning-stack/rl/reward-hacking/cot-faithfulness/): a convincing explanation is not a causal account.

@@ -1,0 +1,130 @@
+---
+title: 'SpreadRAG: dispersed evidence and a fixed retrieval budget'
+description: Minimum enclosing spherical caps diagnose multi-evidence retrieval difficulty, but distractor competition determines whether geometric spread actually causes missing evidence.
+sidebar:
+  label: SpreadRAG
+paper:
+  kind: paper
+  authors: Sahngmin Yoo, Sehyun Kwon
+  year: 2026
+  arxiv: '2612.14861'
+  links:
+    paper: https://arxiv.org/abs/2612.14861
+    site: https://arxiv.org/html/2612.14861v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/reasoning/embedding-limits, agents/foundations/ircot]
+  tags: [multi-evidence-retrieval, embedding-geometry, query-decomposition, rag-evaluation]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Two unit gold vectors are 60 degrees apart. Find their minimum enclosing cap radius. Then take three gold passages, top-5 retrieval and no ties: how many distractors may outrank the weakest gold while preserving complete recall?'
+    covers:
+      - 'The bisector is 30 degrees from both vectors; a smaller cap cannot contain both, so spread is 30 degrees.'
+      - 'For three gold passages, complete recall requires at most K minus m = 5 minus 3 = two distractors ahead of the weakest gold.'
+      - 'With three such distractors, the weakest gold ranks sixth and complete top-5 recall fails.'
+      - 'The cap depends only on gold geometry; actual retrieval also depends on query direction and distractors.'
+  - type: mechanism
+    q: 'Why can fine-tuning halve gold-set angular spread yet produce only a small recall gain, and why can a powerful reranker fail to repair this kind of retrieval error?'
+    covers:
+      - 'Gold contraction helps only if gold passages improve relative to competing distractors.'
+      - 'The cap center minimizes worst gold distance, not the number of distractors outranking gold.'
+      - 'A reranker cannot recover passages absent from its first-stage candidate pool.'
+      - 'Reranking can improve mean ordering while reducing high-spread set coverage.'
+  - type: ablation
+    q: 'Design a corpus-growth experiment that isolates distractor competition from changes in the queries, gold set or ANN approximation. Explain how to keep evidence count from confounding the result.'
+    covers:
+      - 'Hold all queries and gold passages fixed; grow the corpus by sampling only distractors.'
+      - 'Use exact scoring, fixed top-K and one encoder so ANN recall is not a moving variable.'
+      - 'Analyze spread within each fixed gold-evidence count and repeat distractor samples.'
+      - 'The paper uses this design; deployment should additionally test approximate indexes at matched quality.'
+  - type: critique
+    q: 'Explain why SpreadRAG''s construction supports a stress-test claim rather than proving that high-spread evidence is common in natural queries or that spread is an encoder-independent property.'
+    covers:
+      - 'Evidence sets are selected geometrically before synthetic questions are generated, deliberately enriching the high-spread tail.'
+      - 'Qwen3-Embedding-4B defines construction geometry; new encoders need their own spread measurement.'
+      - 'Within-count comparisons and other-encoder percentile bins reduce confounds but do not make spread intrinsic to the text.'
+      - 'Two-sided model-based audits reduce label errors without proving complete gold evidence or eliminating generation artifacts.'
+  - type: design
+    q: 'With a total top-20 context budget, compare one dense query plus reranking against adaptive query decomposition. Specify fair resource accounting and a routing signal usable when gold passages are unavailable.'
+    covers:
+      - 'Match final context size and separately budget generation, full-corpus searches and reranking; the paper''s query-decomposition comparisons are not compute-matched.'
+      - 'Train a routing proxy from observable query structure or retrieved-result disagreement on disjoint data.'
+      - 'Do not route with gold-set spread at inference; it is an oracle diagnostic.'
+      - 'Report low- and high-dispersion slices, complete-set recall, answer coverage and latency alongside the average.'
+---
+
+**Intuition.** A query can require three individually relevant passages that live in different neighborhoods. One query vector must reach all three before distractors consume its top-K budget. A better reranker cannot reorder a passage that was never retrieved.
+
+**Primary evidence:** [SpreadRAG, v1](https://arxiv.org/html/2612.14861v1), submitted **December 9, 2026, 12:07 UTC / 17:37 IST**. All results are author-reported. **First read:** the cap, rank condition and decomposition trade-off; skip the cap solver and generation analysis initially.
+
+## Geometry is a burden, not a failure certificate
+
+For normalized gold passage vectors $v_1,\ldots,v_m$, **evidence spread** is the smallest angular radius of a spherical cap containing them:
+
+$$
+\rho=\min_{\|u\|_2=1}\max_i\arccos(u^\top v_i).
+$$
+
+The learned query vector may be worse than this best possible center. Its maximum gold angle $r_q$ satisfies $r_q\geq\rho$. Neither radius alone says how many irrelevant passages lie closer.
+
+**Toy example:** two gold vectors separated by 60 degrees have a minimum cap of 30 degrees, centered on their bisector. That does not imply failure: with no nearby distractors, both can still rank first.
+
+Let $C_q$ count non-gold passages ranked ahead of the **least similar gold passage**. Ignoring ties, its rank is $m+C_q$, so Equation 7 gives
+
+$$
+\mathrm{Recall@}K=1
+\quad\Longleftrightarrow\quad C_q\leq K-m.
+$$
+
+With **three gold passages and top-5**, at most two distractors may outrank the weakest gold. A third sends it to sixth. Average passage recall can still look good while complete evidence coverage fails.
+
+```text
+gold-set spread + actual query direction + distractor positions
+                              |
+                  rank of least-accessible gold
+                              |
+                     fixed top-K coverage
+```
+
+The paper computes a minimum-norm convex-hull point for the open-hemisphere case; near-zero solutions require direct sphere optimization. Do not normalize a zero vector or assume the convex-hull construction solves every spherical configuration.
+
+## How the stress test is made
+
+The benchmark contains **31,089 audited queries** over **369,281 Wikipedia passages**, requiring **two to seven** gold passages from distinct articles. Qwen3-Embedding-4B selects evidence sets with broad spread variation before Qwen3.5-27B generates coherent questions for those fixed sets.
+
+Two-sided auditing checks for both plausible unlabeled alternatives and invalid labeled passages. Rejected queries are discarded rather than repaired, preserving the selected evidence geometry. This is model-based auditing, not a claim of exhaustive human gold annotation.
+
+The construction intentionally enriches dispersed evidence; it does not estimate its natural frequency. Spread and evidence count remain correlated (**0.54**), motivating comparisons **within each evidence count**. Spread is encoder-dependent; cross-encoder comparisons use percentile bins, and the dense-versus-sparse analysis bins each dense model using other encoders' geometry.
+
+## What the interventions show
+
+Exact full-corpus scoring removes ANN approximation as an explanation. The main interface experiment fixes Qwen3-Embedding-4B and final Recall@20:
+
+| Interface | Mean | Low spread | High spread |
+|---|---:|---:|---:|
+| One dense query | 0.632 | 0.938 | 0.236 |
+| Dense + rerank top-100 | 0.629 | 0.934 | 0.246 |
+| Seven decomposed queries, max-score fusion | 0.675 | 0.818 | 0.628 |
+| Seven queries + rerank fused top-100 | 0.699 | 0.891 | 0.554 |
+
+Low/high are the bottom/top **two spread deciles**. Decomposition substantially helps the dispersed tail but hurts compact cases; reranking improves the decomposed mean while **reducing high-spread recall**. Set coverage is not identical to pointwise ranking quality.
+
+**These are not compute-matched comparisons:** seven subqueries entail seven corpus searches plus query generation. The result supports a richer retrieval interface, not a free efficiency gain.
+
+Holding gold fixed and growing only distractors from 20K to the full corpus produces much greater relative Recall@10 loss in high-spread than low-spread cases. Fine-tuning also is not a complete remedy: full tuning reduces average cap radius **44.0 to 22.2 degrees**, while mean Recall@10 moves only **0.527 to 0.560**. Gold contraction must beat distractor competition.
+
+## Research and deployment boundary
+
+Gold-set spread is an **oracle diagnostic**, not directly available for routing an unseen query. An adaptive system needs an observable proxy, validated on disjoint queries without leaking gold evidence.
+
+Synthetic questions and model-based audits can introduce selection artifacts. Other-encoder replications and natural-benchmark trends strengthen the account but do not make the stress-test distribution representative. For deployment, measure complete evidence coverage, downstream answer omissions, search cost and ANN errors separately.
+
+## Connections
+
+- [Embedding limits](/learning-stack/ir/reasoning/embedding-limits/): worst-case representational capacity differs from per-query evidence geometry.
+- [IRCoT](/learning-stack/agents/foundations/ircot/): multiple evidence-conditioned searches change the interface.
+- [Grounded-bridge reranking](/learning-stack/ir/rerankers/grounded-bridge/): evidence chaining inside a fixed candidate pool still depends on admission.
+- [Retrieval vs reasoning](/learning-stack/evals/methods/retrieval-vs-reasoning/): oracle context helps locate a coverage bottleneck.
