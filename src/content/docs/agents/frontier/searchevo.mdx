@@ -1,0 +1,134 @@
+---
+title: 'SearchEvo: repair evidence flow before rewriting the research prompt'
+description: Frozen-weight search-harness evolution separates editable execution layers from locked evaluation infrastructure and distinguishes rejected edits from invalid runs.
+sidebar:
+  label: SearchEvo
+paper:
+  kind: paper
+  authors: Xikai Liu, Chunyang Li, Yingxin Li, Kaiyu Jiang, Bin Wen, Tingting Gao
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.15230'
+  links:
+    paper: https://arxiv.org/abs/2612.15230
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/frontier/recursive-harness-improvement, evals/benchmarks/researchrubrics-draco]
+  tags: [search-agents, harness-evolution, fixed-weights, evidence-memory, evaluation]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In the paper''s Figure 4 ladder, DeepSeek''s DRACO score moves from 66.2 to 77.2, and its unchanged harness transfers from 62.2 to 74.8 on the 76-task ResearchRubrics slice. Compute both gains. What can and cannot be inferred about transfer and recursive improvement?'
+    covers:
+      - 'DRACO improves by 11.0 points; the ResearchRubrics slice improves by 12.6 points.'
+      - 'ResearchRubrics was not used for harness evolution, supporting cross-benchmark transfer in this setup.'
+      - 'The 76-task curve is not the full 101-task OOD aggregate used elsewhere in the paper.'
+      - 'Better harness checkpoints do not establish that the outer optimizer itself becomes increasingly capable.'
+  - type: mechanism
+    q: 'Why does SearchEvo diagnose retrieval tools before evidence memory, loop control and research planning? Give two different lower-layer faults that could masquerade as weak high-level reasoning.'
+    covers:
+      - 'Truncated extraction can remove decisive evidence before planning or synthesis sees it.'
+      - 'Compaction can discard already retrieved facts, causing repeated searches and apparent failure to reason.'
+      - 'Behavioral telemetry complements final judge scores when localizing a fault.'
+      - 'The ordering is an engineering diagnostic heuristic, not a proof that planning cannot influence retrieval.'
+  - type: ablation
+    q: 'In the standalone 9B case study, a synthesis instruction with a 25,000-character floor regresses, while removing the floor improves the score. Explain the mechanism suggested by this comparison and the causal claim it does not establish.'
+    covers:
+      - 'The length-floor candidate scores 53.58 versus the prior 54.94; synthesis without the floor reaches 56.11.'
+      - 'Forcing length can increase breadth or depth while introducing unsupported content or weakening factual accuracy.'
+      - 'It is one sequential candidate comparison, not a replicated randomized estimate of all length constraints.'
+      - 'It does not establish that shorter reports are always better or that length alone explains every changed rubric dimension.'
+  - type: critique
+    q: 'Why must infrastructure invalidation be distinguished from rejecting an ineffective edit, and how could an overly permissive invalidation rule bias a harness-evolution result?'
+    covers:
+      - 'An upstream outage is not evidence that the candidate harness is worse.'
+      - 'The gate repairs and re-evaluates invalid runs rather than promoting or penalizing the candidate.'
+      - 'Reclassifying candidate-induced empty outputs or timeouts as infrastructure faults would selectively remove real failures.'
+      - 'Pre-register fault criteria, retain logs and report retry counts; ordinary missing outputs are scored zero.'
+  - type: research
+    q: 'Design a matched-budget test of whether bottom-up single-primary-layer editing beats unrestricted multi-component editing on live-web search. Include controls for drift, judge noise and adaptive overfitting.'
+    covers:
+      - 'Use the same frozen backbone, seed harness, practice tasks and total candidate-rollout budget.'
+      - 'Interleave or replay source access, fix judge versions and repeat stochastic evaluations.'
+      - 'Seal test feedback during optimization and evaluate multiple independent evolution seeds.'
+      - 'Measure held-out utility, fault rates and cost; count rejected and invalidated candidates in the optimization ledger.'
+---
+
+**TL;DR.** Before adding a smarter research prompt, check that the agent actually receives and retains the evidence. **SearchEvo** evolves a fixed-weight search agent's harness using bottom-up diagnosis, a persistent edit ledger and **Accept / Reject / Invalidate** decisions.
+
+**Primary evidence:** [arXiv v1](https://arxiv.org/html/2612.15230v1), submitted **December 9, 2026, 16:17 UTC / 21:47 IST**; curated **December 12 IST**. All results are **author-reported**, not an independent reproduction. **First pass:** read the layer table and gate; skip uncapped frontier rankings initially.
+
+## Separate the system being edited from the measuring instrument
+
+A harness controls the model's tools, context, memory and execution loop. SearchEvo keeps backbone **weights frozen** and separates four editable execution layers from three locked evaluation layers.
+
+| Layer | Editable responsibility | Example failure to diagnose |
+|---|---|---|
+| L4 · Retrieval tools | Schemas, search/fetch, extraction, deduplication | A page arrives but its decisive passage is truncated |
+| L3 · Evidence memory | Notes, source links, compaction and handoffs | A retrieved fact disappears before writing |
+| L2 · Loop control | Budgets, output recovery, bounded multi-pass execution | Research never produces a valid final artifact |
+| L1 · Research planning | Instructions, decomposition, synthesis requirements | Available evidence is poorly combined |
+| Locked floor | Sandbox, proxy gateway, version-pinned judge | An upstream outage corrupts the comparison |
+
+```text
+practice trajectories + telemetry + judge feedback + edit ledger
+                             |
+          diagnose L4 -> L3 -> L2 -> L1
+                             |
+          edit one primary layer -> run candidate
+                             |
+         Accept / Reject / Invalidate -> log outcome
+```
+
+An edit targets **one primary layer**, with small adjacent-interface changes allowed. Its expected behavioral and score effects are recorded before execution. This improves attribution relative to rewriting everything together, but it does not make the edit a perfectly isolated causal intervention.
+
+The bottom-up order follows evidence dependencies. It is not a universal causal graph: a planning rule can still change which queries are made. Diagnose with traces rather than assuming every poor answer starts at L4.
+
+## Three outcomes, not two
+
+The locked gateway disables cross-run caching, logs upstream failures and applies anti-leakage restrictions. The sandbox blocks direct internet bypasses; the judge version is fixed.
+
+| Verdict | Meaning | Next action |
+|---|---|---|
+| Accept | Operational checks pass and score improves, or score holds while anticipated improvements are confirmed | Promote candidate |
+| Reject | Candidate fails the acceptance rule | Restore incumbent |
+| Invalidate | Infrastructure fault or widespread missingness under the evaluation floor | Repair and re-evaluate |
+
+Ordinary missing, empty or timed-out outputs receive **zero**. Infrastructure invalidation is not permission to erase candidate-caused failures. The paper's “clear gain” language is an operational gate, not a universally specified statistical significance threshold.
+
+## Read the split and denominator before the gains
+
+Evolution uses practice tasks; test feedback is not supposed to return to the optimizer. The in-domain splits are **25/75 DRACO tasks** and **23/77 BrowseComp100 questions**. Thus “25% practice” is approximate, not an exact split for every benchmark.
+
+The paper reports diagnostic curves over retained checkpoints. In **Figure 4**, harnesses evolved only on DRACO transfer unchanged to ResearchRubrics:
+
+| Frozen backbone | Held-out DRACO, start → end | ResearchRubrics curve slice, start → end |
+|---|---|---|
+| DeepSeek-V4.1-Flash-1017 | 66.2 → 77.2 | 62.2 → 74.8 |
+| Qwen3.8-27B | 61.1 → 72.7 | 59.0 → 70.7 |
+| Qwen3.5-9B | 37.2 → 53.1 | 39.0 → 54.9 |
+
+**Worked calculation:** DeepSeek gains **11.0 points** on held-out DRACO and **12.6 points** on the ResearchRubrics curve. The latter uses **76 tasks**, whereas the paper separately reports full **101-task** OOD aggregates. Do not mix those denominators or combine these curves with separately uncapped evolution results.
+
+The declared practice-only boundary supports a transfer interpretation. Published checkpoint curves do not independently prove that no human selection used held-out feedback; a reproduction should seal that access and record selection decisions.
+
+## One useful failed edit
+
+The standalone 9B case study is **separate from Figure 4**. It tries eight candidate updates, accepting four and rolling back four.
+
+After evidence extraction and memory fixes, score reaches **54.94**. Adding synthesis requirements **plus a 25,000-character floor** lowers it to **53.58**. Reverting, then keeping synthesis without the floor, reaches **56.11**. This suggests that demanding more output can hurt factual quality even when analytical depth improves.
+
+This is a sequential case study, not a replicated causal estimate of length penalties. Accepted-update count also hides search effort: four successful edits did not cost only four candidate evaluations.
+
+## What this does not demonstrate
+
+Improving retained harness checkpoints is not proof of an increasingly capable **improver**, nor accelerating capability growth. Test the optimizer separately on fixed unseen starting harnesses. Live-web drift, judge error, model-dependent edit effects and adaptive practice-set selection remain threats.
+
+## Connections
+
+- [Improving the improver](/learning-stack/agents/frontier/recursive-harness-improvement/): fixed-reference creator tests ask the stronger recursive-improvement question.
+- [Meta-Harness](/learning-stack/agents/frontier/meta-harness/): searching executable harnesses is not weight training.
+- [ResearchRubrics & DRACO](/learning-stack/evals/benchmarks/researchrubrics-draco/): report-level scores depend on rubric and judge.
+- [Search-Engine Bench](/learning-stack/evals/benchmarks/search-engine-bench/): engineering a retriever and evolving its agent harness are complementary tasks.
