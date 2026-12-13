@@ -1,0 +1,126 @@
+---
+title: 'Handoff reuse: query-aware summaries lose future evidence'
+description: A controlled QASPER study separates immediate usefulness from future-question utility, including delivered-length, answerer and repeated-handoff checks.
+sidebar:
+  label: Handoff information reuse
+paper:
+  kind: paper
+  authors: Fabio Zheng, Hang Li, Guido Zuccon, Bevan Koopman
+  year: 2026
+  arxiv: '2612.16320'
+  links:
+    paper: https://arxiv.org/abs/2612.16320
+    code: https://github.com/FabioZheng/handoff-information-reuse
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/essays/context-engineering, agents/memory/context-folding]
+  tags: [handoffs, context-compression, query-awareness, evidence-retention, qasper]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A hypothetical system targets retention R = 0.80 with no-summary token F1 C = 0.031 and full-source token F1 F = 0.326. Rearrange R = (U − C)/(F − C) to find the required aggregate summary F1 U, then explain why reaching this target does not establish 80% answer accuracy or fact preservation.'
+    covers:
+      - 'Rearrange to U = C + R × (F − C); the required improvement is 0.80 × 0.295 = 0.236, giving U = 0.267.'
+      - 'This normalizes an aggregate token-F1 improvement over a no-summary baseline; it is not binary correctness or direct evidence coverage.'
+      - 'Compute the ratio from aggregate scores, not an average of per-paper ratios.'
+      - 'If F is close to C the denominator is unstable; the formula is not intrinsically bounded between zero and one.'
+  - type: mechanism
+    q: 'Why can giving a query-aware summarizer more words improve its held-out answers while widening its deficit relative to a generic summarizer? Trace what the writer and reader can observe.'
+    covers:
+      - 'Both writers read the source, but only the query-aware writer sees the designated current question; neither sees held-out questions.'
+      - 'The reader gets only the summary and evaluation question, not the original paper or a source-reopening tool.'
+      - 'Extra capacity can preserve more current-query detail without preserving evidence outside that query''s scope.'
+      - 'Both curves can rise while the generic curve rises faster; this is a relative deficit, not a claim that longer summaries lower absolute utility.'
+  - type: ablation
+    q: 'The study matches summary lengths within 15% for 85% of query-aware summaries and switches the answerer from Mistral to Qwen. What alternative explanations do these checks weaken, and which explanations remain?'
+    covers:
+      - 'The matched-length Mistral gap is −0.070 F1, versus −0.082 in the main generated-summary comparison.'
+      - 'The Qwen generated-summary gap is −0.078 with the same Mistral-written summaries, weakening a same-family-reader explanation.'
+      - 'Available length matches exclude 15% of query-aware summaries and are not randomized equal-length interventions.'
+      - 'One corpus and one summarizer remain; these checks do not establish invariance across tasks, writers or source-access policies.'
+  - type: critique
+    q: 'Sentence selection has a much smaller query-awareness gap than generation. Explain why this does not establish a superior memory system, and design the comparison needed before recommending selection.'
+    covers:
+      - 'For Mistral, the mean selection gap is −0.007 with an interval spanning zero, but selection retention stays below 20%.'
+      - 'At 256 words, both selection conditions have lower held-out F1 than their generated counterparts.'
+      - 'Query-aware selection delivers a median 119 words against 256 for generic selection at that limit.'
+      - 'Compare absolute current and held-out utility at matched delivered length and total cost, including source-reopening options.'
+  - type: research
+    q: 'Design a 256-word handoff for a scientific assistant whose next question may change topic. Test whether a mixed task-specific and reusable-evidence summary with source pointers improves the trade-off rather than merely spending more.'
+    covers:
+      - 'Reserve a tunable share for immediate evidence and the rest for broader findings and provenance; keep the combined summary within 256 words.'
+      - 'Compare generic, query-aware and mixed summaries with the same writer, reader and document-level evaluation split.'
+      - 'Evaluate current and held-out questions separately, including questions that change across successive handoffs.'
+      - 'Cross summary policy with source access; charge reopening and navigation tokens and latency to the relevant condition.'
+      - 'Falsify the hypothesis if the mixed policy loses immediate utility without improving held-out utility at the same total budget.'
+---
+
+**Intuition.** A handoff written to answer “What improved accuracy?” may keep the best result and discard the hardware budget. A later agent asking “What did it cost?” then has fluent but insufficient context. A good answer to today's question need not be reusable memory.
+
+**Primary evidence:** [arXiv v1](https://arxiv.org/html/2612.16320v1), submitted **December 10, 2026, 08:14 UTC / 13:44 IST**; the abstract page reports acceptance as an **ECIR 2027 short paper**. Curated December 13. **First read:** the two information flows, retention and limitations; skip related-work details.
+
+## What is actually controlled?
+
+The study simulates a handoff, rather than evaluating an entire autonomous multi-agent system. Its main set contains **200 complete QASPER research papers and 780 answerable questions**, with 3–6 questions per paper. A separate **40-paper calibration set** determines six maximum word budgets: **96, 120, 144, 176, 208 and 256**.
+
+```text
+source paper -----------------> generic writer ------> summary
+source paper + current question -> query-aware writer -> summary
+                                                       |
+                     reader sees summary + one evaluation question
+                                  /                       \
+                         current question          held-out question
+```
+
+Each question takes a turn as the designated current question. One generic summary per paper, budget and method is reused across those turns; a distinct query-aware summary is written for each current question. **Neither writer sees the held-out questions.** The answerer cannot reopen the paper.
+
+**Mistral-Small-3.2-24B** is the main writer and reader. Methods either generate an abstractive summary or select source sentences verbatim. Maximum budgets are equal, but **delivered lengths need not be**. Short outputs are accepted, long outputs may be retried, and remaining excess is truncated; **3–13%** of summaries are truncated across budgets.
+
+## Measure retained improvement, not remembered facts
+
+The primary outcome is answer **token F1**. Held-out scores are averaged over the other questions, then current questions within a paper, then papers with equal weight. Questions from one paper share evidence and summaries, so uncertainty uses **2,000 paired paper-bootstrap resamples**, not independent-question resampling; budget-wise tests use Holm correction.
+
+The reader can sometimes answer without any handoff. Retention asks how much of the full paper's improvement over that baseline survives compression:
+
+$$
+R = \frac{U-C}{F-C}.
+$$
+
+Here $U$ is aggregate summary-conditioned F1, $C$ no-summary F1 and $F$ full-source F1, all evaluated on the same questions. The ratio is computed **after aggregation**, not averaged over per-paper ratios.
+
+**Worked example, illustrative:** with the source's baseline values $C=0.031$, $F=0.326$, and a hypothetical $U=0.208$, retention is $0.177/0.295=0.60$. That means 60% of the measured F1 improvement, **not** 60% of facts or questions retained. The denominator becomes unstable if the full paper barely helps, and the formula itself does not force results into the interval from zero to one.
+
+## What the results support
+
+All numbers below are **author-reported** from §§3–4. A gap means **query-aware minus generic**, on the 0–1 F1 scale.
+
+| Comparison | Reported result | Interpretation |
+|---|---|---|
+| Generated summaries, averaged over six budgets | Held-out gap **−0.082**, 95% paper-bootstrap interval **[−0.094, −0.069]** | An 8.2-point token-F1 deficit, not 8.2% fewer successful agents |
+| Generated summaries, 96 to 256 words | Gap widens **−0.052 to −0.108** | Both improve in absolute F1; generic summaries benefit more |
+| Baseline-normalized held-out retention | Generic **30% to 61%**; query-aware **12% to 25%** | Extra room does not close this reuse penalty in the tested range |
+| Delivered-length matching | Gap **−0.070 [−0.083, −0.057]** | Available matches cover 85% of query-aware summaries within 15% length |
+| Qwen3-32B answerer on Mistral summaries | Generated-summary gap **−0.078 [−0.088, −0.068]** | The pattern is not restricted to the primary reader |
+| Mistral sentence-selection summaries | Mean gap **−0.007 [−0.019, +0.006]** | Smaller gap, but lower absolute held-out F1 at 256 words and retention below 20% |
+
+Phi-4 provides a secondary semantic-equivalence judgment and corroborates the generated-summary pattern. Its judged accuracy is a different metric from token F1.
+
+**Where is evidence lost?** The authors measure lexical recall of content words in QASPER evidence passages. Pooling budgets, the held-out F1 gap is **+0.004** for evidence overlapping the current passage, versus **−0.100** for disjoint evidence within three paragraphs and **−0.104** for farther evidence. The overlapping interval spans zero. The deficit is not just about physically distant text: nearby but off-query evidence also gets lost. Lexical overlap is an imperfect proxy for semantic preservation, not a causal mediation proof.
+
+**Repeated handoffs:** on 50 papers, each new writer receives only the previous summary, with the current question and budget fixed. Across five handoffs at 96 and 256 words, the held-out gap stays negative. At 96 words it is **−0.043** initially and **−0.052 [−0.080, −0.022]** at the fifth handoff. This tests repeated compression with a **fixed** query, not changing goals or agents retrieving fresh evidence.
+
+## Design lesson and boundaries
+
+Separate a **task cache** optimized for one query from **reusable evidence** intended for future questions. A mixed summary or raw-source pointer is a plausible engineering response, **not a method shown to solve the problem by this paper**.
+
+The key boundary is source access: these readers cannot reopen original documents. The result does not show that a source-linked workspace with retrieval has the same deficit. Other limits are a single scientific-paper corpus, one main writer, restricted word budgets, model-dependent answerability and non-random delivered-length matching. Extractive summaries narrow the relative gap partly in a regime with low absolute utility; a small gap is not by itself a success.
+
+## Connections
+
+- [Context engineering](/learning-stack/agents/essays/context-engineering/): allocate attention without confusing a useful current context with a complete knowledge store.
+- [Context-Folding](/learning-stack/agents/memory/context-folding/): a short return message can serve one trajectory while failing future tasks.
+- [Librarian Agents](/learning-stack/agents/memory/librarian-agents/): query-agnostic corpus workspaces retain links to raw documents, a different access contract.
+- [Raw-RAG](/learning-stack/agents/memory/raw-rag/): preserving raw evidence makes later recovery possible but charges retrieval and reading cost.
+- [Agent evaluation](/learning-stack/agents/eval/): measure immediate utility and held-out reuse separately.

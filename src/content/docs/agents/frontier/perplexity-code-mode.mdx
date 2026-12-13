@@ -1,0 +1,99 @@
+---
+title: 'Perplexity Code Mode: separate model, execution and scheduling gains'
+description: Programmatic tool orchestration reduces model round trips, but a sequential vendor experiment is not one giant Code Mode effect or a completed-task rate.
+sidebar:
+  label: Perplexity Code Mode
+paper:
+  kind: blog
+  authors: Perplexity
+  year: 2026
+  links:
+    blog: https://www.perplexity.ai/hub/blog/introducing-code-mode-in-the-agent-api
+    site: https://www.perplexity.ai/hub/blog/wandr-benchmark-evaluating-research-agents-that-must-search-wide-and-deep
+  track: agents
+  tier: extended
+  era: frontier
+  prereqs: [agents/autonomy/codeact, evals/methods/trajectory-cost-eval]
+  tags: [programmatic-tool-calling, code-mode, scheduling, wandr, cost-evaluation]
+  minutes: 20
+  rubric: { F: 1, S: 2, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'The xhigh vendor sequence is 76.5% at USD 7.30, then 78.7% at USD 5.57 after a model upgrade, then 80.5% at USD 3.85 with Code Mode. Compute the execution-mode score and cost changes, and distinguish them from the total cost reduction.'
+    covers:
+      - 'At the upgraded model, Code Mode adds 1.8 percentage points of soft recall.'
+      - 'The incremental cost saving is USD 1.72 per task, or about 30.9% of USD 5.57.'
+      - 'The total reduction is USD 3.45 / USD 7.30, about 47.3%, combining model and execution changes.'
+      - 'Soft recall gives partial credit against requested volume; it is not the fraction of tasks fully completed.'
+  - type: mechanism
+    q: 'How can an embedded JavaScript tool interface reduce context and model turns without reducing the number of underlying searches? Explain where yielding changes the critical path and where it does not.'
+    covers:
+      - 'A script can fan out independent calls, branch, deduplicate and filter raw results before returning compact output to the model.'
+      - 'QuickJS WebAssembly runs orchestration in the agent loop; this is not the earlier Python search-library sandbox architecture.'
+      - 'Yielding lets the main agent work on independent branches while a script runs; dependent work must still wait for results.'
+      - 'Tool usage, model turns and wall-clock time are different accounting units; syntax errors and retries can erase savings.'
+  - type: critique
+    q: 'Design a replication of the claimed Code Mode benefit for your own research agent. Explain why the first-100-task WANDR result and the paired scheduling experiment need separate conclusions.'
+    covers:
+      - 'Fix model, prompts, harness, search backend, task snapshot, grading and resource limits; vary direct versus programmatic calling.'
+      - 'The release evaluates the first 100 of 500 WANDR tasks and reports soft recall; do not compare it directly with older full-suite soft F1.'
+      - 'The scheduling comparison is paired at identical spend, with median, p95 and maximum duration reported separately from the execution-mode cost table.'
+      - 'Repeat trials, audit evidence and uncertainty, and report end-to-end costs, failures and tail latency rather than extrapolating one observed maximum.'
+---
+
+**Intuition.** Asking the model what to do after every independent search wastes round trips. Let it write a short program that launches those searches together, removes duplicates and returns only useful fields. The searches still happen; the **orchestration and observation boundary** changes.
+
+**Primary evidence:** Perplexity's **December 3, 2026** [Code Mode release](https://www.perplexity.ai/hub/blog/introducing-code-mode-in-the-agent-api), backfilled in the December 13 curation. This is a **vendor-reported engineering experiment**, not an independent replication. **First read:** the controlled sequence and metric boundary; skip API setup.
+
+## Two changes to the loop
+
+```text
+direct:       model -> tool -> raw observation -> model -> next tool
+programmatic: model -> script -> parallel tools -> filter -> compact observation
+                                  |
+                      yield -> independent agent work -> collect later
+```
+
+Scripts execute as **JavaScript in an embedded QuickJS WebAssembly runtime**, calling enabled tools through a typed interface. This differs from June's Search as Code, which ran Python using `pplx_sdk` inside a Linux sandbox. A script can invoke search, fetch, finance, MCP and sandbox tools when authorized through `allowed_callers`; the embedded runtime does not make every possible tool automatically available.
+
+Filtering can keep large raw responses out of model context while preserving them in files for later inspection. It can also discard decisive evidence, so a compact output is not automatically a faithful one. Syntax mistakes, misunderstood schemas and recovery calls are real overheads; the vendor says earlier mid-tier models regressed with this approach.
+
+**Scheduling is another intervention.** The release says `exec` yields partial output after 10 seconds while a script continues. The agent can work on independent branches and later collect with `exec_wait`. A dependency still has to wait; this does not shorten every tool call.
+
+## Attribute each increment to the right change
+
+The vendor holds prompts, harness, search backend and grading fixed within each comparison, varying model generation, execution mode or scheduling separately. Its release table follows two sequential steps:
+
+| Effort | November 5 preset | New model, before Code Mode | Same new model + Code Mode |
+|---|---|---|---|
+| xhigh | **76.5%**, USD 7.30/task | Sol-6.2: **78.7%**, USD 5.57/task | **80.5%**, USD 3.85/task |
+| ultra | **85.9%**, USD 21.71/task | Opus 5.5 + 3 Sol-6.2: **88.5%**, USD 12.12/task | **89.4%**, USD 10.30/task |
+
+**Scores are soft recall**, not binary task completion. Evaluation covers the **first 100 of WANDR's 500 tasks**, using its public fetch, judge and scoring pipeline. Soft recall measures quality-adjusted delivery against requested volume: partially documented members can earn credit for their valid records, but individual record verdicts are binary and missing requested volume contributes zero.
+
+For xhigh, the incremental execution-mode gain is **1.8 score points** and **USD 1.72/task saved**, about **30.9%** of the new-model baseline cost. The headline roughly **47%** saving compares USD 3.85 with USD 7.30 and therefore **combines the model upgrade and Code Mode**. Ultra's execution increment is **0.9 points** and **USD 1.82/task saved**, about **15.0%** of USD 12.12; the roughly 53% headline again uses the older baseline.
+
+The [original WANDR release](https://www.perplexity.ai/hub/blog/wandr-benchmark-evaluating-research-agents-that-must-search-wide-and-deep) reports **soft F1 on all 500 tasks** for its main comparison. Those results are not directly comparable with this **soft-recall, 100-task** experiment.
+
+For a separate **paired scheduling comparison at identical spend**, the vendor reports:
+
+| Duration statistic | Synchronous to yielding | Reported reduction |
+|---|---|---|
+| Median | 28.9 to 25.3 minutes | 12.5% |
+| p95 | 97.3 to 57.5 minutes | 40.9% |
+| Observed maximum | 174.2 to 75.6 minutes | 56.6% |
+
+These are not the before/after costs in the table above. Identical spend does not establish identical answer quality or give an uncertainty interval; the observed maximum is not a production latency bound.
+
+## What to validate before adopting it
+
+Replicate on your own task distribution with a pinned model, equal tool permissions and budgets, and direct versus programmatic execution. Log **search calls, model turns, retained evidence, script failures, total cost and latency** separately. Include tasks with genuine dependencies, where fan-out cannot remove the critical path. The release does not provide sufficient uncertainty reporting here to treat small score gains as settled.
+
+The practical lesson is not “code always wins.” It is to distinguish **a better model**, **a better orchestration representation** and **better overlap of independent work**, then test each at a relevant operating point.
+
+## Connections
+
+- [CodeAct](/learning-stack/agents/autonomy/codeact/): executable actions are the earlier conceptual foundation; this release is a specific deployment and evaluation account.
+- [Perplexity browser API](/learning-stack/agents/frontier/perplexity-browser-api/): December 10 adds browser access; it changes accessible evidence, not just orchestration.
+- [Trajectory and cost](/learning-stack/evals/methods/trajectory-cost-eval/): fewer turns, lower spend and higher completion are different claims.
+- [Handoff reuse](/learning-stack/agents/memory/handoff-reuse/): both programmatic filtering and summaries decide which evidence a later model call can see.
