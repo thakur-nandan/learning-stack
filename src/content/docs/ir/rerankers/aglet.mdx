@@ -1,0 +1,133 @@
+---
+title: 'AGLET: candidate expansion can displace useful evidence'
+description: Anchor-relative GRPO rewards new evidence while penalizing lost or demoted shallow-pool evidence, without adding an inference-time anchor call.
+sidebar:
+  label: AGLET / expansion robustness
+paper:
+  kind: paper
+  authors: Jiacheng Zhu, Bing Li, Chenfeifei Zhu, Junda Lu, Wei Cui, Jiawei Du
+  year: 2026
+  arxiv: '2612.18476'
+  links:
+    paper: https://arxiv.org/abs/2612.18476
+    code: https://github.com/BdLI-group/AGLET
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/rankgpt, rl/reasoning/deepseekmath-grpo]
+  tags: [reranking, candidate-expansion, evidence-retention, grpo]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In a hypothetical 100-query valid paired evaluation, expansion changes 12 misses to hits and 9 hits to misses at top-5. Compute Net. Then compute the protected-evidence loss when the anchor''s only gold item moves from rank 1 to rank 5, ignoring epsilon.'
+    covers:
+      - 'Net = (12 − 9)/100 = 0.03, a 3-percentage-point change in Any@5 on these valid pairs.'
+      - 'The rank discounts are 1 and 1/log2(6) ≈ 0.3869; normalized protected loss is approximately 0.6131.'
+      - 'The item still hits top-5, so binary Harm is zero for this query despite its large demotion.'
+      - 'Net is not the change in nDCG; invalid rankings must also be reported rather than silently removed from full evaluation.'
+  - type: mechanism
+    q: 'Why are AGLET''s shallow ranking anchor and frozen KL reference different objects? Trace what the trainable policy sees and why neither adds an anchor reranking call at deployment.'
+    covers:
+      - 'The cached anchor is the frozen backbone''s output on the shallow C5 pool and is excluded from the expanded-list prompt.'
+      - 'Gold evidence and the anchor define reward comparisons for expanded C20 rollouts.'
+      - 'The frozen reference policy constrains distributional drift during GRPO; it is not the cached ranking.'
+      - 'Deployment uses the tuned policy and ordinary listwise format, without labels, anchor or reward computation.'
+  - type: ablation
+    q: 'What does removing all anchor-relative terms test, and why does the GRPO-versus-SFT ablation not isolate the value of group-relative advantage normalization?'
+    covers:
+      - 'The no-pairwise variant replaces anchor-relative terms with absolute expanded-list nDCG@5 under GRPO.'
+      - 'The paper reports a 2.78–3.76-point drop across the three benchmarks for that variant.'
+      - 'Replacing GRPO with SFT changes the overall training paradigm, not just the normalization operation.'
+      - 'A normalization-specific test would hold rollouts, rewards, optimizer budget and other regularization fixed.'
+  - type: critique
+    q: 'Explain why AGLET''s reported deeper-pool gains do not prove monotonic improvement with candidate depth or robustness for unconstrained first-stage web retrieval.'
+    covers:
+      - 'A tuned model can beat its untuned counterpart at each depth while its own absolute score still fluctuates with depth.'
+      - 'HotpotQA uses controlled pools containing qrel gold documents and lexical candidates.'
+      - 'LongMemEval-S uses different maximum depths for 7B and 4B groups because of context limits.'
+      - 'Residual query-level Harm remains; retrieval labels and output validity also constrain interpretation.'
+  - type: design
+    q: 'Your agent can rerank either 20 or 50 candidates per search. Design a budget-aware test of expansion-robust tuning that distinguishes newly available evidence from safer use of an unchanged pool.'
+    covers:
+      - 'Use nested candidate prefixes from one frozen retriever and compare tuned and untuned models at both depths.'
+      - 'Measure candidate evidence recall before reranking, plus full nDCG@5, valid-pair Gain/Harm and invalid-output rate.'
+      - 'Compare downstream answers at matched total cost or report an accuracy–cost frontier; longer lists are not free.'
+      - 'Include query-level losses and multi-evidence coverage, since positive aggregate Net can conceal damaged queries.'
+---
+
+**Intuition.** A larger shortlist can contain the missing evidence and still make a listwise reranker worse: new distractors may push useful old evidence out of the final top five. AGLET trains the reranker to exploit expansion without treating those losses as invisible.
+
+**Primary evidence:** [paper v1](https://arxiv.org/html/2612.18476v1), submitted **December 11, 2026, 13:17 UTC / 18:47 IST**; the [official repository](https://github.com/BdLI-group/AGLET) says it opened December 8. Curated December 14. These are different source events. **First read:** gain–harm states, protected evidence and caveats; skip detailed GRPO implementation initially.
+
+## Compare the same output cutoff
+
+The shallow candidate pool $C_s$ is nested within the expanded pool $C_K$. Both rankings are evaluated at the **same top-$s$ cutoff**; the default is **$s=5$**, expanded training depth **20**, and deeper evaluation depth **50**.
+
+Define a hit as at least one gold evidence item in the output top five. The four query-level transitions are:
+
+| Shallow hit | Expanded hit | State |
+|---|---|---|
+| No | Yes | Gain |
+| Yes | No | Harm |
+| Yes | Yes | Preserved |
+| No | No | Failed |
+
+On **valid paired outputs**, $\mathrm{Net}=(\#\mathrm{Gain}-\#\mathrm{Harm})/n$ equals the change in **Any@5**, not nDCG@5. Full nDCG evaluates invalid outputs as empty rankings, whereas transition diagnostics use valid pairs. Their denominators are not interchangeable.
+
+**Toy example:** 12 gains and 9 harms among 100 valid pairs give **+3 percentage points Net**. This aggregate can look positive while nine questions lose all top-five evidence.
+
+## Train against a shallow behavioral anchor
+
+```text
+frozen backbone + C5 -> cached shallow ranking B
+                              |
+trainable policy + C20 -> sampled rankings -> compare with B and gold
+                                                |
+                                 reward -> LoRA / GRPO update
+
+deployment: tuned policy + expanded pool -> ordinary ranking
+```
+
+The shallow ranking is **not part of the policy's prompt**. It is an output-level training reference. The frozen policy used for KL regularization is a different object, constraining distributional drift. Neither requires an extra shallow ranking at inference.
+
+For a valid rollout, the reward combines:
+
+$$
+\mathcal R =
+\alpha_+[\Delta]_+ - \alpha_-[-\Delta]_+
++ \beta g-\lambda h-\mu\ell_{\mathrm{prot}},
+$$
+
+where $\Delta$ is expanded nDCG@5 minus anchor nDCG@5; $g,h$ are Gain and Harm indicators; and $[x]_+=\max(0,x)$. The paper uses $\alpha_+>\alpha_->0$ to encourage beneficial exploration. Invalid permutations receive a separate fixed negative reward.
+
+**Why another penalty?** Keeping one gold item is sufficient for a hit even if other gold items disappear. Let $P$ be gold evidence recovered in the anchor's top five, and $D_X(x)$ be its rank discount $1/\log_2(\mathrm{pos}_X(x)+1)$ inside the top five, zero outside:
+
+$$
+\ell_{\mathrm{prot}} =
+\frac{\sum_{x\in P}[D_B(x)-D_S(x)]_+}
+{\sum_{x\in P}D_B(x)+\epsilon}.
+$$
+
+Only gold anchor items are protected, not every shallow mistake. With no protected gold items the numerator is zero. In a **toy one-gold example**, demoting rank 1 to rank 5 gives loss approximately **0.6131** when epsilon is ignored, even though binary Harm is zero. Moving it outside the top five gives loss approximately one. This is a soft training penalty, **not a hard retention guarantee**.
+
+## What the experiments show
+
+The authors tune seven 4B/7B backbones and report three-seed results. **Table 3** improves macro-average nDCG@5 for all seven at depths 20 and 50. For example, **Qwen3-4B-Instruct** moves **46.67 to 52.01** at depth 20 and **45.46 to 51.75** at depth 50, averaged across LoCoMo, HotpotQA and ImplexConv. These are **author-reported ranking scores**, not downstream answer success.
+
+The macro trend has exceptions below the average: **REARank-7B on ImplexConv at depth 20 declines from 9.19 to 9.04**. Harm need not fall either: the paper reports cases where additional Gain outweighs an increase in Harm.
+
+The ablations remove all anchor-relative terms, remove dense nDCG-delta feedback, or replace GRPO with SFT. Removing anchoring while retaining absolute-nDCG GRPO loses **2.78–3.76 points** across the three benchmarks. The SFT comparison changes the training paradigm; it does not isolate group normalization.
+
+## Evaluation boundaries
+
+- **Controlled candidates:** BGE-M3 forms nested prefixes; HotpotQA pools are constructed using qrel gold documents and lexical candidates. This is not a first-stage full-corpus retrieval claim.
+- **Unseen depth is not monotonicity:** training at 20 transfers to 50, but the tuned model's absolute quality can still vary with depth.
+- **Context limits differ:** the zero-shot LongMemEval-S comparison expands 7B models only to 10 and 4B models to 50. The manuscript's earlier wording about the 7B limit is broad, while Table 3 explicitly reports in-domain 7B results at 20 and 50; do not apply the LongMemEval limit to every table.
+- **No universal guarantee:** a frozen anchor may be weak, labels may be incomplete, and residual per-query Harm persists. Report invalid-output rates and paired denominators alongside aggregate quality.
+
+## Connections
+
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/): candidate expansion adds a failure mode beyond within-list position bias.
+- [Rank-R1](/learning-stack/ir/rerankers/rank-r1/) and [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/): reward design differs from the optimization substrate.
+- [Recursive Dense Retrieval](/learning-stack/ir/reasoning/recursive-dense-retrieval/): improving candidate coverage does not ensure the final ranking preserves it.

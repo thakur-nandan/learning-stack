@@ -1,0 +1,134 @@
+---
+title: 'Recursive Dense Retrieval: learned updates and global readout'
+description: RDR separates learning the next dense query from aggregating evidence across a retrieval tree, with level-balanced scoring and matched-search controls.
+sidebar:
+  label: Recursive Dense Retrieval
+paper:
+  kind: paper
+  authors: Justus-Jonas Erker, Indraneil Paul, Nishchay Yadav, Nils Reimers, Goran Glavaš, Iryna Gurevych
+  year: 2026
+  arxiv: '2612.18472'
+  links:
+    paper: https://arxiv.org/abs/2612.18472
+    code: https://github.com/UKPLab/RecursiveDenseRetrieval
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/qwen3, ir/reasoning/iter]
+  tags: [recursive-retrieval, multi-hop, dense-retrieval, score-aggregation]
+  minutes: 40
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A hypothetical two-level RDR tree has one root assigning candidate d probability 0.6, and three children assigning 0.2, 0.1 and 0 because d is absent from the last child''s retained list. Compute its level-balanced score and its flat state mean. Then count the maximum states in a four-level tree with branching factor three.'
+    covers:
+      - 'The child-level mean is (0.2 + 0.1 + 0)/3 = 0.1; the level-balanced score is (0.6 + 0.1)/2 = 0.35.'
+      - 'The flat state mean is 0.9/4 = 0.225; it assigns three times as much total weight to the child level as to the root.'
+      - 'Four levels including the root contain at most 1 + 3 + 9 + 27 = 40 states; deepest states observe three documents.'
+      - 'Absence from a state''s top-K means zero contribution, not rescoring every corpus document densely at readout.'
+  - type: mechanism
+    q: 'Why can a document influence RDR''s final ranking without being selected to extend a branch? Trace the distinction between the branching factor, retained candidates and global readout.'
+    covers:
+      - 'The default retains K = 200 scored candidates per state but extends at most b = 3 child paths.'
+      - 'Each state encodes the instruction, original query and ordered observations; the document index stays fixed during search.'
+      - 'Global readout combines sparse state distributions over their retained candidates, rather than returning only selected paths.'
+      - 'Continuation and recovery change the requested contextual update; they do not generate textual subqueries.'
+  - type: ablation
+    q: 'RDR improves substantially over its root, but what do the same-tree initialization control and the fixed-encoder readout control each establish? Explain why neither alone isolates the training-data contribution.'
+    covers:
+      - 'Table 1: Qwen3 under the same tree moves MuSiQue Recall@5 from 63.16 to 62.68, while RDR moves from 58.51 to 80.14.'
+      - 'Table 3: on the same learned tree, global readout improves mean multi-hop Recall@5 over path product from 52.69 to 55.15.'
+      - 'The first control weakens a more-search-alone explanation; the second isolates aggregation under a fixed encoder and traversal.'
+      - 'RDR changes training data and learned parameters together; comparing with GRITHopper also changes backbone and objective.'
+  - type: critique
+    q: 'The recursive model has the best five-suite average but loses to its initialization on NanoBEIR. What deployment conclusions are defensible, and what additional tests are needed for a web-scale ANN index?'
+    covers:
+      - 'Table 2 reports NanoBEIR 68.13 for the RDR tree versus 71.74 for Qwen3; the mean does not imply per-suite dominance.'
+      - 'The five-suite mean excludes BRIGHT-Pro because its alpha-nDCG metric differs.'
+      - 'The paper uses exact search, limited multi-hop corpora and one RRW training run; ANN and multi-seed training remain open.'
+      - 'Measure deployed candidate recall, latency, context growth and downstream answer utility at matched total budgets.'
+  - type: research
+    q: 'Design an adaptive RDR policy for a service limited to 13 query-state encodings per request. Test whether allocating depth only to uncertain branches beats a fixed three-level, three-way tree.'
+    covers:
+      - 'The fixed comparator has 1 + 3 + 9 = 13 states; adaptive search must include its root within the same cap.'
+      - 'Use a development set to choose uncertainty or agreement signals and stopping thresholds, without test-label access.'
+      - 'Hold encoder, index, retained K and readout normalization fixed; log actual states, rounds, tokens and p95 latency.'
+      - 'Evaluate chained and complementary-evidence tasks separately and reject the hypothesis if gains require extra delivered compute.'
+---
+
+**Intuition.** A first document can tell a retriever what to seek next. RDR learns that update directly in embedding space rather than asking a separate generator to write a new query. Its second idea is equally important: keep scores from the whole search, not just the documents selected along a successful-looking path.
+
+**Primary evidence:** [paper v1](https://arxiv.org/html/2612.18472v1), submitted **December 11, 2026, 13:14 UTC / 18:44 IST**; curated December 14. The [official model card](https://huggingface.co/UKPLab/RDR-8B) is accessible, although the manuscript describes parts of the artifact release in future tense; do not infer complete RRW availability from the card. **First read:** §3, Tables 1–3 and limitations; skip the construction appendices initially.
+
+## Two decisions: where to search and how to rank
+
+The state contains an instruction, the original query and an ordered path of observed artifacts, serialized as text. The encoder maps that state to the next query vector. Corpus vectors are cached and **do not change during query-side search**.
+
+```text
+instruction + query + observed documents -> encoder -> dense lookup
+                                                        |
+                     retain top-200 scores; choose up to 3 children
+                                                        |
+                          append one observation per child and repeat
+                                                        |
+                          level-balanced aggregation -> output processing
+```
+
+**Continuation** seeks missing evidence; **recovery** steers back toward the original need despite distracting observations. The same learned operator supports both. The default tree has four levels **including the root**, branching factor three, at most **40 primary states**, and at most three ancestor documents in the deepest state. Forty states are not forty sequential rounds: siblings can batch, but levels remain dependent.
+
+## Readout: average levels, not paths
+
+For state $s$, let $\mathcal C_s$ be its retained top-$K$ candidates, and $\ell_s(d)$ the cosine score. RDR normalizes only over those candidates:
+
+$$
+p_s(d)=
+\frac{\mathbf 1[d\in\mathcal C_s]\exp(\ell_s(d)/\tau)}
+{\sum_{u\in\mathcal C_s}\exp(\ell_s(u)/\tau)},
+\qquad
+r(d)=\frac{1}{L}\sum_{h=1}^{L}\frac{1}{|F_h|}
+\sum_{s\in F_h}p_s(d).
+$$
+
+$F_h$ is the set of states at level $h$; $L$ counts nonempty levels. Defaults are **$K=200$ and $\tau=0.05$**. A document outside a state's retained list contributes zero there. This is sparse score fusion over the union of retained candidates, **not an extra full-corpus cross-encoder pass**.
+
+Each level has equal total weight, preventing the many deep branches from overwhelming the root. Selecting a document to extend a branch is separate from retaining its score for readout.
+
+**Corpus-dependent output processing (Appendix A):** single-hop corpora are document-level and use the level-mean scores directly, without a final support cap. Multi-hop views first retain the **top 200 aggregated chunks**, then give each document its **maximum retained chunk score**, without renormalizing. This final sparse-view cutoff is separate from each state's top-200 cutoff before softmax.
+
+**Toy calculation, not a reported experiment:** a root gives document $d$ probability 0.6; three children give 0.2, 0.1 and 0. The score is $(0.6+0.1)/2=0.35$, versus a flat state mean of $0.9/4=0.225$. In a four-level three-way tree, level balancing assigns the root one quarter of total mass rather than one fortieth.
+
+## What is learned?
+
+**Recursive Retrieval Worlds (RRW)** supplies **4.75 million samples** in an instruction–query–observations–target format. It combines existing retrieval and evidence-chain data with contextual transformations, constructed information worlds and misleading-observation recovery examples.
+
+The authors fully fine-tune **Qwen3-Embedding-8B** with a contrastive next-target objective, one hard negative and cross-device in-batch negatives. The **training temperature is 0.02**, distinct from readout temperature. This is supervised learning of individual updates, **not RL over whole retrieval trees**; recursion composes those updates at inference.
+
+## Results and attribution
+
+All numbers are **author-reported**; Recall@5 is retrieval evidence coverage, not answer accuracy.
+
+| Configuration, Table 1 | MuSiQue Recall@5 | BrowseComp+ Recall@5 |
+|---|---:|---:|
+| Qwen3 initialization, single-step | 63.16 | 14.70 |
+| Qwen3, same raw tree | 62.68 | 16.91 |
+| RDR, root only | 58.51 | 16.87 |
+| RDR, four-level tree | 80.14 | 25.28 |
+
+The same-tree comparison weakens the claim that extra inference alone explains the gain. Separately, **Table 3** holds the learned encoder and tree fixed: global readout gives **55.15** mean multi-hop Recall@5 versus **52.69** for path-product readout.
+
+On five single-hop suites, the tree reaches **59.34 mean nDCG@10**, versus **56.83** for RDR's own root and **55.79** for Qwen3. **BRIGHT-Pro is excluded from that mean** because it uses alpha-nDCG. There is no universal dominance: on NanoBEIR, RDR's tree scores **68.13**, below Qwen3's **71.74**.
+
+Optional recovery-view fusion and set-conditioned **Assembly** are separate from the primary tree. Assembly helps coverage tasks but hurts the two chained-evidence suites in Table 1; do not attach its gains to the default readout.
+
+## Boundaries and design lesson
+
+Keep **learned update, traversal and readout** separate in an ablation. A better final ranking does not establish that wider trees, deeper trees or a particular training-data component individually caused the gain.
+
+The paper uses exact search: multi-hop corpora have **11.7k–100k documents**, and TopiOCQA uses a shared **1M-passage** corpus. Full-Wikipedia ANN deployment and comparison with LLM-driven decomposition remain open. Training has one RRW run, and readout settings were not retuned for other encoders. More states also cost additional query encoding and longer observed contexts; matched state caps alone are not matched wall-clock or token budgets.
+
+## Connections
+
+- [ITER](/learning-stack/ir/reasoning/iter/) and [on-policy chain retrieval](/learning-stack/ir/reasoning/on-policy-chain-retrieval/): contextual state distribution matters, but RDR trains individual supervised updates rather than an on-policy search agent.
+- [Qwen3 Embedding](/learning-stack/ir/embeddings/qwen3/): initialization and a strong single-step control.
+- [SpreadRAG](/learning-stack/ir/eval/spreadrag/): collecting complementary evidence differs from finding one relevant document.
+- [AGLET](/learning-stack/ir/rerankers/aglet/): once a larger candidate union exists, reranking can still displace previously useful evidence.

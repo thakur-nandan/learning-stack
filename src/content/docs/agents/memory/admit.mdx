@@ -1,0 +1,127 @@
+---
+title: 'ADMIT: separate tentative answers from reusable memory'
+description: A strict lexical gate controls memory-write admission without forcing answer refusal; source presence is not semantic correctness.
+sidebar:
+  label: ADMIT / memory-write admission
+paper:
+  kind: paper
+  authors: Joongmin Shin, Gyuho Shim, Hyeonseok Moon, Jaehyung Seo
+  year: 2026
+  arxiv: '2612.18217'
+  links:
+    paper: https://arxiv.org/abs/2612.18217
+    code: https://github.com/ShinJM-maker/ADMIT
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/fundamentals/react, agents/memory/raw-rag]
+  tags: [memory-admission, provenance, document-qa, lexical-support]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Consider 100 proposed writes: 70 pass a lexical gate immediately, 30 receive one repair each, and 12 repairs pass. Compute admitted values, withheld writes and extra reader calls. Explain why the zero unsupported-admission rate does not measure final answer accuracy.'
+    covers:
+      - 'There are 82 admitted values, 18 withheld writes and 30 additional reader calls.'
+      - 'The extra reader-call rate is 0.30 per proposed write, not necessarily per overall QA task.'
+      - 'The strict gate admits only normalized substrings of the exact reader-visible packet; zero unsupported admission follows from that contract.'
+      - 'A wrong number or wrong entity can occur in the source and still pass; tentative outputs can also remain incorrect.'
+  - type: mechanism
+    q: 'Trace how ADMIT handles an unsupported candidate when its single repair also fails. Explain why returning the tentative answer need not contaminate later agent state.'
+    covers:
+      - 'Under the default strict policy, the answer surface retains the original fallback marked UNVERIFIED.'
+      - 'Memory records NO_COMMIT rather than a reusable factual value; downstream consumers ignore that status.'
+      - 'A successful repair must pass the same lexical check before admission.'
+      - 'If later steps read tentative outputs through another channel, the intended separation no longer holds.'
+  - type: critique
+    q: 'Why can a strict substring gate accept the wrong answer and reject the right one? Give a document-QA counterexample of each and design a semantic audit independent of the admission predicate.'
+    covers:
+      - 'A source may mention multiple dates or a negated claim; presence of the chosen value does not establish its relation to the question.'
+      - 'A correct paraphrase, computed total or normalized unit conversion may not appear verbatim.'
+      - 'Audit admitted and withheld values with question-conditioned human judgments or a separately calibrated semantic verifier.'
+      - 'Report source-presence precision, semantic accuracy, withheld correct values and final utility separately.'
+  - type: ablation
+    q: 'How do hard refusal, fail-open reuse and count-matched random withholding separate ADMIT''s proposed benefits? Explain what a positive controlled withholding result still does not establish.'
+    covers:
+      - 'Against strict ADMIT, hard refusal changes answer delivery while both withhold the failed value from factual reuse; fail-open preserves tentative delivery but also permits reuse.'
+      - 'Randomly withholding the same number of writes tests evidence-based selection beyond simply reducing memory size.'
+      - 'Released artifact documentation reports 3.50 pp over continued storage and 3.33 pp over random withholding, averaged equally over injection rates.'
+      - 'Controlled source-blocked injection is not a naturalistic semantic-error distribution, and score gains are not proof that every admitted fact is true.'
+  - type: design
+    q: 'Design a document assistant that permits tentative answers but forbids their automatic reuse, with at most one extra reader call per proposed memory write. Specify the state contract and the measurements needed before deployment.'
+    covers:
+      - 'Separate user-facing answer records from typed reusable factual memory and retain exact post-truncation evidence provenance.'
+      - 'Allow one same-question, same-packet repair and reapply the gate; exclude refusal and NO_COMMIT status records from reuse.'
+      - 'Audit every downstream input channel so tentative answers cannot re-enter through transcripts or summaries.'
+      - 'Measure final semantic QA accuracy, accepted-value precision, correct-value rejection, latency and additional reader calls.'
+---
+
+**Intuition.** An assistant can say “my tentative answer is 2019” without promoting 2019 into a fact that every later step trusts. ADMIT makes **answer delivery** and **memory admission** separate decisions.
+
+**Primary evidence and scope:** [arXiv abstract](https://arxiv.org/abs/2612.18217), submitted **December 11, 2026, 09:27 UTC / 14:57 IST**, plus the official [README](https://github.com/ShinJM-maker/ADMIT), [admission engine](https://github.com/ShinJM-maker/ADMIT/blob/main/code/admit_admission_engine.py) and [artifact documentation](https://github.com/ShinJM-maker/ADMIT/blob/main/docs/ARTIFACTS.md). Curated December 14. This is an **implementation-and-artifact review**: full paper HTML was unavailable, and the PDF was not text-extracted in this run. Numerical findings below are author-reported, not independently rerun. **First read:** the two output surfaces and semantic caveat; skip the artifact history initially.
+
+## The strict boundary
+
+The gate checks a structured `answer_value` against the **exact OCR/text packet the reader actually saw, after truncation**, not an earlier, longer source document.
+
+The reference normalization lowercases, strips edges and collapses whitespace. It does **not** make semantic equivalence, punctuation removal or numerical reasoning part of the guarantee. Empty values and values containing the implementation's refusal phrase are not admitted as facts.
+
+```text
+proposed answer_value -> supported normalized substring?
+                           | yes             | no
+                       COMMIT          one optional RepairRead
+                                             |
+                                  repaired value passes same gate?
+                                      | yes          | no
+                                   COMMIT       tentative answer shown
+                                                NO_COMMIT in memory
+```
+
+`RepairRead` uses the same question and evidence packet. A supported repaired value can replace the original answer and be admitted. If repair fails under the default policy, the output keeps the original fallback marked **UNVERIFIED**, while memory gets a **NO_COMMIT status record**. Initial refusals become non-reusable refusal records; retrying initial refusals is a separately evaluated extension.
+
+The code also supplies hard-refusal and diagnostic fail-open policies. **Fail-open is a control, not the strict guarantee:** it explicitly stores fallback values after failed admission.
+
+## Why zero lexical contamination is not zero hallucination
+
+Write $N$ for the reference normalization and $E$ for reader-visible text. The strict predicate for a factual value $v$ is:
+
+$$
+\operatorname{admit}(v,E)
+=\mathbf 1[\text{$v$ is non-refusal and }N(v)\text{ is a substring of }N(E)].
+$$
+
+If every reusable value passes that predicate, unsupported reusable values are absent **by construction under the same lexical metric**. That is a useful auditable contract, not an independent demonstration of semantic truth.
+
+| Illustrative source and proposed value | Lexical result | Semantic issue |
+|---|---|---|
+| Source lists a 2019 founding date and a 2021 acquisition; founding answer is “2021” | Can pass | The value has the wrong relation |
+| Source says revenue was “ten million”; answer is “10,000,000” | Can fail | A correct reformulation need not be a substring |
+| Source includes a quoted false claim | Can pass | Quotation is not endorsement |
+
+The memory guarantee also requires **typed consumers**: later steps must ignore refusal and NO_COMMIT records. If a later agent reads tentative answers from the user transcript, that alternate channel can bypass the intended boundary.
+
+## A small cost calculation
+
+**Hypothetical workload:** of 100 writes, 70 pass initially; all 30 others receive one repair, and 12 repairs pass. The result is **82 admitted values, 18 withheld writes and 30 extra reader calls**. That is 0.30 extra calls **per proposed write**, not per final task, which may contain many writes. Optional refusal retries are outside this base calculation.
+
+## What the released evidence supports
+
+The abstract reports lexical contamination falling **13.67% to zero** across three representative agent designs. Read this with the contract above: zero concerns **lexical memory contamination**, not semantic correctness of all answers.
+
+The artifact documentation reports the strict policy **5.56 percentage points above hard refusal**, but **0.67 points below fail-open**, in its substring-EM comparison. Separating delivery and reuse can retain useful tentative answers; it does not make the base policy the highest-scoring condition.
+
+For controlled **source-blocked injection** experiments, the released documentation reports mean gains of **3.50 points over continued storage** and **3.33 points over count-matched random withholding**. Aggregation pools selected cases within each injection rate, averages random seeds within records, and weights the three rates equally. These are **not a pooled average over all rate–question events** or a general deployment-accuracy improvement.
+
+Located source excerpts and retries after initial refusal are separate extensions. Do not combine their gains or attribute them to the value-only gate. The repository provides compact outcomes and recomputation scripts, but **does not redistribute document evidence or full trajectories**; recomputing saved metrics is different from reproducing reader generation.
+
+## Design lesson
+
+Store tentative outputs and reusable facts in different typed channels. Preserve evidence packets, not just a “verified” badge. Evaluate both false acceptance and **correct-value rejection**: conservative lexical admission can discard paraphrases and calculations even when they are right.
+
+A semantic verifier might address that trade-off, but it would introduce a new error model and would not inherit this exact substring guarantee. Source quality, OCR mistakes, negation and question–value binding remain separate problems.
+
+## Connections
+
+- [Raw-RAG](/learning-stack/agents/memory/raw-rag/): raw-source access supports later recovery; write admission controls what is automatically reused.
+- [Handoff reuse](/learning-stack/agents/memory/handoff-reuse/): a useful current answer or summary is not necessarily a safe reusable store.
+- [Agent evaluation](/learning-stack/agents/eval/): separate final utility, memory contamination and evidence-access contracts.
