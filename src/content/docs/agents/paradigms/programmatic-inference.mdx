@@ -1,0 +1,130 @@
+---
+title: 'Programmatic Inference: compile the request, checks and repair together'
+description: A trained generator writes bounded Mellea programs; local repair improves instruction following but cannot repair an omitted or mistaken requirement.
+sidebar:
+  label: Programmatic Inference
+paper:
+  kind: paper
+  authors: Shanmukha Guttula, Yi Zhou, Rohan Kulkarni, and colleagues (IBM Research)
+  year: 2026
+  arxiv: '2612.08326'
+  links:
+    paper: https://arxiv.org/abs/2612.08326
+    blog: https://huggingface.co/blog/ibm-research/programmatic-inference
+    code: https://github.com/generative-computing/mellea
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/autonomy/codeact, rl/reasoning/deepseekmath-grpo]
+  tags: [program-synthesis, verification, local-repair, instruction-following, grpo]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In a toy group of four programs, A, B and C pass while D fails. Their higher-is-better signal vectors are A=(2,2), B=(2,1), C=(1,2), D=(3,3). Using pass-priority, then Pareto dominance within a pass class, compute each reward (wins minus losses)/3 and explain the B–C comparison.'
+    covers:
+      - 'A beats B, C and D, so its reward is 1.'
+      - 'B and C each beat D and lose to A; neither dominates the other, giving both reward 0.'
+      - 'D loses all three comparisons despite its signal values, so its reward is -1; rewards sum to zero.'
+  - type: mechanism
+    q: 'Why can fixed generated checks localize a failure without proving that the full request was satisfied? Trace generation, execution, validation and retry for a constrained factual table.'
+    covers:
+      - 'The generator LoRA constructs Python and Mellea calls; the frozen base model answers the calls without the adapter.'
+      - 'Python can check row counts and word limits; a model judge assesses semantic requirements.'
+      - 'Retry changes the failed call output while keeping the program and checks fixed; omitted requirements remain invisible.'
+  - type: ablation
+    q: 'How would you isolate local repair from program synthesis, and why must the temperature-zero repair experiment not be added directly to the temperature-0.7 headline gain?'
+    covers:
+      - 'Execute identical generated programs with checks disabled versus enabled, retaining requirement descriptions in both prompts.'
+      - 'The reported instruction-following repair increments are 2.3 and 1.7 points for 3B and 8B at executor temperature zero.'
+      - 'Headline execution uses temperature 0.7; different decoding conditions prevent treating the increments as one additive decomposition.'
+  - type: critique
+    q: 'TreB exact match improves while model-judged scores decline slightly. Design an audit that distinguishes better formatting, better factual answers and evaluator disagreement.'
+    covers:
+      - 'Independently inspect reference-equivalent answers, numeric correctness and formatting errors on paired tasks.'
+      - 'The all-ten macro counts TreB once using its judge score, not both metrics.'
+      - 'Use blinded human adjudication and report uncertainty; a non-significant judge-score decrease is not established semantic regression.'
+  - type: design
+    q: 'For a bounded report endpoint handling strict formats and factual claims, how would you combine generated checks with application-owned checks under a fixed retry budget?'
+    covers:
+      - 'Keep schema, authorization and resource limits outside model control; generated Python belongs in a restricted runtime.'
+      - 'Use trusted deterministic checks where possible and independent evidence-based grading for factual claims.'
+      - 'Return unsatisfied requirements and execution failures explicitly; measure total tokens, latency and external task success.'
+---
+
+**Intuition.** Instead of asking a model to remember every constraint while writing an answer, ask it to write the procedure that produces and checks that answer. Counts and arithmetic go to Python; language tasks go to a model. A failed check can trigger a retry of the responsible call.
+
+**Primary dates:** the [paper](https://arxiv.org/abs/2612.08326) was submitted **December 4, 2026, 21:18 UTC / December 5, 02:48 IST**. IBM's [HF article](https://huggingface.co/blog/ibm-research/programmatic-inference) appeared **December 14**; this note was curated December 15. **First read:** the execution boundary, reward example and repair ablation. Skip deployment setup and the full baseline appendix initially.
+
+## What is actually learned?
+
+ProgInf trains a **program-generator LoRA** on frozen Granite 4.1 at 3B and 8B. At inference, the same base model **without that adapter** answers the program's model calls. Mellea supplies calls, requirements and retry strategies; it does not invent the request's decomposition for the generator.
+
+```text
+request -> generator adapter -> bounded Python/Mellea program
+                                    |
+                          call -> base executor -> checks
+                            ^                      |
+                            +---- failure feedback-+
+                                    |
+                          answer + program + trace
+```
+
+Each program handles **one bounded request**, not a persistent agent with its own ongoing goals. Its retry logic holds the program and checks fixed. In multi-call programs, completed work from other calls can remain; if a program has only one call, retrying that call still regenerates the whole deliverable. The paper reports that about **75% of instruction-following programs have one call site**; a call site can execute several times.
+
+For the blog's Moon-table example, Python checks headings, three rows, two columns and explanation lengths. A separate model judgment checks whether the explanations address daytime visibility. A header-only first answer fails; a second answer passes. **Passing these checks does not prove that the generator included every requested constraint or that the judge is correct.**
+
+## Train programs, not just answers
+
+Supervised training uses approximately **34K / 24K** filtered instruction–program pairs for 3B / 8B, synthesized with GPT-OSS-120B. GRPO then samples **eight programs per instruction**. Training judges evaluate execution, output quality and program construction; the executor and judges remain fixed.
+
+The reward compares programs without a weighted sum of their quality dimensions. **When both training pass statuses are available:**
+
+1. A passing program beats any failing program.
+2. With equal pass status, a program wins only through **Pareto dominance**: no worse on every signal and better on at least one.
+3. Incomparable or identical signal vectors give neither a win.
+
+**Missing status is not failure.** Appendix A specifies that, for general instructions, an unavailable direct-answer verdict or a failed judge/execution call during the pass test leaves the program **without a pass status**. Every comparison involving it uses **signal dominance alone**, even against a passing program. This differs from a program that crashes or returns empty output in its temperature-zero run, which receives a failed output pass test.
+
+“Pass” here is an **external training judgment**, not merely the generated program's own runtime checks. For general instructions, a separate execution needs a majority of three output-quality judgments; when the base model's direct answer fails its corresponding test, program-construction checks must also pass. Finance instructions have a separate accuracy-and-Python-correctness pass test. The known-status toy below does not exercise the missing-status rule.
+
+For group size $G$, the paper's reward is
+
+$$
+r_k = \frac{W_k-L_k}{G-1},
+$$
+
+where $W_k$ and $L_k$ count wins and losses against the other programs. Every win is another program's loss, so group rewards sum to zero.
+
+**Toy calculation, not an experiment:** let A, B and C pass with signals (2,2), (2,1), (1,2); D fails with (3,3). A wins all three comparisons. B and C each lose to A, beat D and tie by incomparability with each other. Rewards are **1, 0, 0, -1**. With known statuses, good individual signals do not override the fail status.
+
+## Results: distinguish the source and intervention
+
+The **December 14 blog's Table 2** reports these author-measured macro scores:
+
+| Evaluation | 3B direct → ProgInf | 8B direct → ProgInf |
+|---|---|---|
+| Seven instruction-following benchmarks | 37.4 → 42.1 | 41.0 → 46.3 |
+| All ten benchmarks | 42.8 → 47.2 | 48.4 → 53.4 |
+| TreB exact match | 13.4 → 18.5 | 0.1 → 19.0 |
+| TreB model judge | 47.3 → 47.0 | 60.8 → 58.4 |
+
+These are **macro-averaged native metrics**, not a single common task-success percentage. TreB counts once in the all-ten macro, using its judge score. The preprint's displayed table differs slightly from the later blog at some decimal values; the table here follows the **blog**, not a reconstructed blend. Neither small TreB judge-score decline is significant in the paper's paired analysis.
+
+The more informative causal comparison holds generated programs fixed. At **executor temperature 0**, enabling local repair adds **2.3 / 1.7 instruction-following points** for 3B / 8B. Its all-ten gains are **1.6 / 1.6 points** with about **188 / 175 extra generated tokens per task**, versus **495 / 631** for Best-of-N. These token counts include model-based validation and are increments over **execution without repair**, not total endpoint cost or latency.
+
+Do not add those ablation gains to the headline table: main ProgInf execution uses **temperature 0.7**, whereas direct generation and the fixed-program repair setting use temperature 0. Task-bootstrap intervals measure sampling uncertainty, **not training-run variation**.
+
+## Limitations and deployment boundary
+
+A trace records which checks ran, not whether the request was formalized correctly. Wrong requirements survive local repair; exhausted budgets can return unsatisfied checks. Generated code needs the runtime's sandbox and resource limits, not permission to define its own trust boundary.
+
+The **demo is available**, but the December 14 article says the **ProgInf adapter and endpoint toolkit are planned for later release**. Mellea's open-source repository is not evidence that the full trained ProgInf system is already reproducible. Main comparisons also combine trained program construction with extra inference; matched-compute, matched-temperature tests remain important.
+
+## Connections
+
+- [CodeAct](/learning-stack/agents/autonomy/codeact/): executable actions versus compiling an entire bounded request and its checks.
+- [DSPy](/learning-stack/agents/optimization/dspy/): developer-defined programs and optimization versus request-specific synthesized control flow.
+- [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/): the group update consumes a pass-prioritized comparison reward here.
+- [Perplexity Code Mode](/learning-stack/agents/frontier/perplexity-code-mode/): orchestration savings are distinct from learning validators and repair.
+- [Collaboration versus routing](/learning-stack/agents/multi-agent/collaboration-routing/): a separate choice is which model should execute each subtask.

@@ -1,0 +1,122 @@
+---
+title: 'Collaboration versus routing: hold out the luck, scope the handoff'
+description: Perplexity separates noisy oracle headroom from model delegation, exposing workload, handoff-format and cache-price effects.
+sidebar:
+  label: Collaboration vs routing
+paper:
+  kind: blog
+  authors: Perplexity Frontier Research
+  year: 2026
+  links:
+    blog: https://www.perplexity.ai/hub/blog/collaboration-beats-routing
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/frontier/perplexity-code-mode, evals/methods/trajectory-cost-eval]
+  tags: [heterogeneous-agents, routing, oracle-bias, cross-fitting, delegation, caching]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Two models each independently solve a fixed task with probability 0.5. Compute success when one is selected before execution and when a one-run look-ahead oracle grades the same runs it selects from. Why does independent held-out grading change the conclusion?'
+    covers:
+      - 'Advance selection succeeds with probability 0.5; same-run look-ahead succeeds with probability 1 - 0.5 × 0.5 = 0.75.'
+      - 'The apparent 25-point gain is outcome-selection bias, not learnable prompt-based routing headroom.'
+      - 'On independent held-out runs either chosen model still has success probability 0.5; correlation across models changes the 0.75 calculation.'
+  - type: mechanism
+    q: 'Why can a lead model delegate useful work that a prompt-only router cannot identify in advance? Distinguish a scoped subtask from switching models at a turn boundary.'
+    covers:
+      - 'Intermediate tool results reveal task structure, letting the lead choose work after seeing evidence.'
+      - 'The partner has a brief, its own tool loop and a shared directory; it returns a report for the lead to check.'
+      - 'A turn-level switch inherits the conversation without necessarily receiving a scoped deliverable or an explicit return boundary.'
+  - type: critique
+    q: 'The vendor reports 53.1% at USD 3.32 for a pair versus 53.0% at USD 6.32 for its lead alone. What controls and uncertainty are missing before calling these systems equivalent?'
+    covers:
+      - 'The 158-task comparison weights three benchmarks equally; it is not raw pooled pass accuracy.'
+      - 'Single models and oracles use eight runs, while pairs and hosted routers use one; repeat paired trials and compare intervals.'
+      - 'WANDR includes a 40-task internal v1.1 subset; disclose tasks, grading, tool budgets and pricing for replication.'
+  - type: ablation
+    q: 'A stronger delegation prompt cuts science-task cost from USD 4.00 to USD 2.26 but success from 63.5% to 38.1%. What does this reveal, and how would you test whether the problem is partner capability or the handoff policy?'
+    covers:
+      - 'Cheaper trajectories are not necessarily more efficient at producing successful work; the drop is 25.4 percentage points.'
+      - 'The vendor observes 14 time/step-limit failures versus none, with one run per task per instruction.'
+      - 'Hold task and budgets fixed; vary partner capability, scope size and escalation checks independently, reporting failures and cost per success.'
+  - type: design
+    q: 'For a research agent with an expensive lead and cheap partner, design a handoff and accounting policy that remains valid when provider cache behavior changes.'
+    covers:
+      - 'Compare scoped notes and full history for each direction rather than assuming compression always helps.'
+      - 'Log cache hits, writes, reads, partner work and replay overhead separately; include a no-replay control.'
+      - 'Require evidence-backed deliverables and stopping/escalation rules; optimize validated completion and tail cost, not delegation rate.'
+---
+
+**Intuition.** Choosing one model for a whole task commits before the difficult parts are visible. A capable lead can instead discover the task's structure, delegate routine pieces and check what returns. But an “oracle router” that picks after seeing successful outcomes gets credit for luck.
+
+**Primary source:** Perplexity's **December 14, 2026** [research article](https://www.perplexity.ai/hub/blog/collaboration-beats-routing), curated December 15. These are **vendor-run experiments**, not an independent replication or a universal result against every router. First read the oracle example and failure case; skip provider-specific cache tuning initially.
+
+## First remove outcome-selection bias
+
+Suppose two independent models each solve a task with probability **0.5**. Choosing either before execution succeeds with probability **0.5**. Running both and grading whichever succeeded gives
+
+$$
+P(\text{at least one success})=1-(1-0.5)^2=0.75.
+$$
+
+The extra **25 points** are not evidence that a deployable router can choose better from the prompt. They reward observing the same random outcomes used for evaluation.
+
+For a fixed task $i$, let $\mu_{i,m}$ be model $m$'s expected score and $\bar Y_{i,m}^{(k)}$ its mean over $k$ runs. The relevant expected-score comparison is
+
+$$
+\mathbb E[Y_{i,\hat m_i}^{\mathrm{heldout}}]
+\;\leq\; \max_m\mu_{i,m}
+\;\leq\; \mathbb E\!\left[\max_m\bar Y_{i,m}^{(k)}\right].
+$$
+
+The left side chooses $\hat m_i$ on **other independent runs** and grades it on a fresh run: cross-fitting. The right side selects and grades on the same runs: look-ahead. The inequalities concern **expectations under stationary, independent held-out evaluation**, not guaranteed bounds on one finite observed dataset. The oracle also gets earlier runs of the **same test task**, information an ordinary prompt-only deployment does not have.
+
+Across **398 tasks, four equally weighted benchmarks, eight models and eight runs per model**, the vendor reports **78.2%** for one-run look-ahead but **57.9%** when those choices are graded fresh. Its seven-run cross-fit score is **69.1%**, versus **60.5%** for the best single model. That is estimated headroom, not the demonstrated performance of a learned router.
+
+The article's **no-choice frontier** includes repeated attempts with best-result selection, or pass@k, plus random mixtures. This is a useful compute reference, but “keep the better answer” may itself require a verifier unavailable in deployment. Do not equate oracle outcome selection with executable answer selection.
+
+## A handoff is not a turn switch
+
+```text
+lead -> inspect evidence -> bounded brief -> partner's tool loop
+  ^                                            |
+  +--------- inspect report + shared files ----+
+```
+
+The lead remains responsible for the answer. Both models share a directory; the partner can write artifacts and returns a report. A hosted router may switch models each turn but hand the next model the entire conversation without an explicit subtask/return contract. The comparison therefore changes **coordination structure**, not just the model label.
+
+The main collaboration experiment uses **158 tasks**: **40 internal WANDR v1.1 research tasks**, **55 TerminalBench 4.1 tasks**, and **63 TerminalBench Science 0.1 tasks**. The three benchmarks receive equal weight. Do not merge this with the earlier **398-task, four-benchmark** oracle analysis.
+
+| Vendor result, three-benchmark average | Score | Mean cost/task |
+|---|---|---|
+| Gemini 4 Neon leading DeepSeek-V4.1-Flash | 53.1% | USD 3.32 |
+| Gemini 4 Neon alone | 53.0% | USD 6.32 |
+| Auto Router, same two-model pool | 41.4% | USD 7.06 |
+| Jev Router, same two-model pool | 40.9% | USD 6.94 |
+
+**Single models and oracles use eight runs; pairs and hosted routers use one.** A 0.1-point observed difference is not an equivalence test. Scores average different benchmark metrics and are not a raw pooled completed-task fraction. The pair's roughly half-cost result comes mostly from research tasks; on TerminalBench Science it costs **more** than the lead alone.
+
+## Three mechanisms and one counterexample
+
+**Who leads matters.** Reversing Gemini/DeepSeek roles reduces the three-benchmark score from **53.1 to 33.5**. Recognizing what to delegate and checking the return are capabilities themselves, not free orchestration.
+
+**More delegation can fail.** On science tasks, forcing Gemini to delegate more cuts cost **USD 4.00 → 2.26**, but success falls **63.5% → 38.1%**. Fourteen tasks hit time/step limits versus none with the default prompt. This is one run per task per instruction, not a stable optimal-policy estimate.
+
+**Compression is directional.** When the cheap model leads and sends work to expensive Opus, written notes preserve the observed WANDR score at **43% of full-history cost**. When Opus leads the cheap partner, notes yield no consistent savings and lower the observed WANDR score by **7.4 points**. Saving context can also remove useful information.
+
+**Cache prices change the economics.** In an Opus-led WANDR experiment, periodic replays cost **USD 0.12/task**, reduce cache-miss request cost **USD 1.61 → 0.18**, and reduce total cost **36% including replay overhead**, with no measurable score change. This depends on provider support; the article reports unsuccessful replay/cache behavior with other providers. It is not a general latency optimization or a guarantee of persistence.
+
+## What would make the conclusion transferable?
+
+Pin models, handoff prompts, budgets, tool access, task snapshots and prices. Repeat the pair and router runs, grade evidence independently, and report successful outcomes alongside total and tail costs. Audit shared-directory mistakes and context omissions. Compare a competent deployable router, not only a noisy oracle or two hosted services.
+
+The minimal research question is **when can the lead recognize a safely delegable subtask?** Post-training that judgment is proposed future work here; these experiments do not establish that a new collaborative RL policy was trained.
+
+## Connections
+
+- [Perplexity Code Mode](/learning-stack/agents/frontier/perplexity-code-mode/): fewer orchestration round trips is a different intervention from using a cheaper partner.
+- [Handoff reuse](/learning-stack/agents/memory/handoff-reuse/): compression must preserve evidence for the receiver's actual task.
+- [Programmatic Inference](/learning-stack/agents/paradigms/programmatic-inference/): generated checks and local repair offer another execution boundary.
+- [Trajectory and cost evaluation](/learning-stack/evals/methods/trajectory-cost-eval/): measure task outcomes, retries and money at the same boundary.

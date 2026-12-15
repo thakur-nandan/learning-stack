@@ -1,0 +1,128 @@
+---
+title: 'ImpliRead: joint memory retrieval with write-once KV states'
+description: Separate request-conditioned screening from precise joint reading, and account for synthetic-data shortcuts, repeated requests and the large KV storage bill.
+sidebar:
+  label: ImpliRead & ImpliMem
+paper:
+  kind: paper
+  authors: Zitong Shi, Yixuan Tang, Anthony Kum Hoe Tung
+  year: 2026
+  arxiv: '2612.20088'
+  links:
+    paper: https://arxiv.org/abs/2612.20088
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [agents/memory/memgpt, ir/late-sparse/colbert]
+  tags: [implicit-memory, joint-computation, kv-cache, reranking, synthetic-data]
+  minutes: 35
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Using 36 layers, 8 KV heads, head width 128, two tensors K and V, and 2 bytes per scalar, compute cached bytes per token and the storage for 1,000 memories of 20 tokens each. What does this omit from a serving budget?'
+    covers:
+      - '36 × 8 × 128 × 2 × 2 = 147,456 bytes/token, or 144 KiB.'
+      - '20 tokens cost 2,949,120 bytes per memory; 1,000 such memories cost about 2.95 GB decimal or 2.75 GiB.'
+      - 'This excludes model weights, query activations, cache metadata, allocator overhead and any extra stored header.'
+  - type: mechanism
+    q: 'Why can frozen, request-independent memory KV states still support joint relevance computation, and where does the list-read filter irreversibly constrain the second stage?'
+    covers:
+      - 'Request-side hidden states attend to cached memory states through model depth using trained adapters; joint computation need not update both sides.'
+      - 'The list read scores blocks of up to 32 memories, retains 128 globally, and the joint read ranks those candidates for top-five delivery.'
+      - 'A memory absent from the 128 survivors cannot be recovered by the second stage; top-one list ranking is not the same as screening recall.'
+  - type: ablation
+    q: 'How do request replacement and same-style hard banks test different shortcuts? Explain what a low score with another user''s request still fails to establish.'
+    covers:
+      - 'Request replacement holds the bank fixed and tests request dependence; same-style cue banks attack stylistic identification of the gold line.'
+      - 'The real-request minus replaced-request MRR is a diagnostic difference, not a causal estimate of reasoning or a chance-normalized metric.'
+      - 'A request-sensitive model can still exploit generator artifacts or benchmark-specific relations; natural logs and counterfactual requests are needed.'
+  - type: critique
+    q: 'The paper pools 927 implicit cases and reports 70.66% answer accuracy. How would you assess independence, training-data effects and uncertainty before concluding that joint reads generalize?'
+    covers:
+      - '401 LoCoMo-Plus requests appear twice under different banks, plus 125 InMind implicit requests; these are not 927 unique independent requests.'
+      - 'Compare with baselines retrained on ImpliMem, including the 68.39% fine-tuned reranker rather than only 44.34% off-the-shelf.'
+      - 'Use request- or conversation-clustered uncertainty and repeated training runs; the paper reports one training run per method.'
+      - 'Synthetic filtering uses benchmark requests and preserves their cue–trigger format; describe transfer without benchmark text, not unrestricted zero-shot.'
+  - type: research
+    q: 'Design a memory-retrieval test where a reply needs two individually insufficient memories. How would you expose the limitations of independent candidate scoring without conflating them with first-stage misses?'
+    covers:
+      - 'Construct paired facts with individually unhelpful lines and a request that needs their conjunction, with matched distractors.'
+      - 'Measure top-128 set coverage separately from top-five evidence coverage and final answer accuracy.'
+      - 'Compare independent joint scores against a set-aware selector at equal online and storage budgets, including stale-fact and deletion tests.'
+---
+
+**Intuition.** “Find a climbing class” may require remembering a user's recent knee surgery, even if the two utterances share few words. Similarity is not the same as **whether knowing a fact should change the reply**. ImpliRead lets a request read cached memory states inside a model instead of comparing only separately computed final embeddings.
+
+**Primary source:** [arXiv v1](https://arxiv.org/html/2612.20088v1), submitted **December 12, 2026, 16:11 UTC / 21:41 IST**; curated December 15. Read **§4.2–4.5, §5.1 and §6** first. Skip the long baseline table until the candidate and cost boundaries are clear.
+
+## Write once, read twice
+
+The frozen **Qwen3-8B** backbone encodes each memory independently with a fixed instruction header. It stores that memory's keys and values at **every layer**. Two separately trained, request-side LoRA adapters then perform retrieval; thinking is disabled, and neither read generates an intermediate reasoning trace.
+
+```text
+memory lines -> frozen encoder -> per-layer KV bank
+                                      |
+request -> list read, blocks up to 32 -> top 128
+                                      |
+                  joint read per surviving candidate
+                                      |
+                               top 5 text lines
+                                      |
+                           separate answer reader
+```
+
+In the **list read**, memories cannot attend to one another; the request can attend to the header, all memories in a block and its own earlier tokens. Cached keys receive RoPE position adjustments so each memory ends at the same position; values do not change. The score aggregates **log-mean-exp attention logits**, with learned head weights and temperature. It is not simply a normalized attention probability. Length normalization removes the raw token-count advantage in that score, not every possible length-related bias.
+
+The **joint read** processes each surviving memory separately as a cached prefix. It asks whether that note should change or improve the reply. Its score is
+
+$$
+s_{\mathrm{rel}}(q,m)=\tau_{\mathrm{rel}}
+  \bigl(z_{\mathrm{Yes}}(q,m)-z_{\mathrm{No}}(q,m)\bigr).
+$$
+
+Here $z$ denotes answer logits and $\tau_{\mathrm{rel}}$ a learned scale. The memory remains frozen, but the **request representation depends on the memory at every layer**. That is joint computation even without bidirectional updating.
+
+The list read must preserve useful candidates, not rank the gold first. On **InMind implicit**, its author-reported MRR is **33.64**, but top-128 gold recall is **94.40%**. The second stage raises MRR to **72.90**. It cannot retrieve anything the filter discarded.
+
+## Data: remove a shortcut before improving the model
+
+The authors find that a **request-blind classifier** can place the inserted LoCoMo-Plus cue in the top four for **95%** of requests: polished synthetic cue lines differ from surrounding human chat. This result is **not retriever Recall@4** and does not prove the classifier understood the request.
+
+**ImpliMem** contains about **9.4K synthetic requests**, same-style personal facts and same-kind hard negatives. “Twin” facts can concern the same person but matter to different narrow requests. Both adapters train on shared contrastive pools; judge-rated useful lines are excluded from negatives. That masking helps with false negatives but imports judge assumptions.
+
+For overlap control, synthetic facts/requests too close to **benchmark requests** by Qwen3 embedding similarity are filtered (threshold about **0.78**). Appendix A.2 explicitly calls this **training without benchmark data**, not unrestricted zero-shot transfer: the synthetic cue–trigger format still follows LoCoMo-Plus.
+
+## Online compute is not the storage bill
+
+For $N$ memories, screening takes $\lceil N/32\rceil$ request-side passes; precise scoring takes up to **128** further passes. The paper approximates the request-token processing as
+
+$$
+\bigl(\lceil N/32\rceil+128\bigr)\,|\tilde q|,
+$$
+
+where $\tilde q$ includes the request and scoring question. **Attention over cached memory tokens still costs work**; this expression is not an all-in FLOP formula or an ANN index with sublinear bank access. Offline encoding, storage and cache movement also matter.
+
+**Worked storage example, using §4.5's architecture:** 36 layers × 8 KV heads × width 128 × K and V × 2 BF16 bytes = **147,456 bytes/token = 144 KiB/token**. A 20-token memory costs **2,949,120 bytes**, about 2.95 MB. Just 1,000 such memories require **2.95 GB decimal**, excluding weights, activations, metadata and additional header storage. A few-kilobyte dense embedding has a very different scaling envelope.
+
+## Read the experimental denominator
+
+Table 1 uses a **Qwen3-4B-Instruct-2507 answer reader**, top-five retrieved lines and a **DeepSeek V4.1 Flash judge**. Reported “accuracy” is judged answer correctness, not exact-match memory recall.
+
+| Implicit cases, author-reported | Answer accuracy | Relative retrieval latency / FLOPs |
+|---|---|---|
+| Qwen3-Reranker-8B, off the shelf | 44.34% | 1.00× / 1.00× |
+| Same reranker trained on ImpliMem | 68.39% | 1.00× / 1.00× |
+| ImpliRead trained on ImpliMem | 70.66% | 0.36× / 0.10× |
+
+The meaningful same-data answer gain is **2.27 points**, not the entire 26.32-point gap against the off-the-shelf baseline. The comparison scores the **whole memory pool** with the baseline reranker; the cost ratios are online retrieval measurements, not end-to-end assistant speedups or storage-adjusted costs.
+
+The **927 cases** comprise **401 LoCoMo-Plus requests in two bank conditions**, plus **125 InMind implicit requests**. There are only **526 unique requests** in that pooled count; repeated conditions are not independent samples. Direct LoCoMo QA is separate: answer accuracy is **70.58 versus 70.25**, while overall retrieval MRR is **74.47 versus 75.57** for ImpliRead and the fine-tuned reranker. Better answer accuracy does not imply better ranking on every dataset or slice.
+
+Replacing the request with another user's request drops pooled implicit MRR from **74.44 to 8.05**. This supports request dependence, not a proof of causal reasoning. The paper reports **one training run per method**, one backbone, synthetic training, and single-fact implicit cases. Natural multi-fact requests, updates/deletions and very large banks remain open. Cached KV states also contain personal information: deletion must cover them, not only the source text.
+
+## Connections
+
+- [ColBERT](/learning-stack/ir/late-sparse/colbert/): token-level late interaction still encodes both sides independently; ImpliRead moves interaction into request-side model depth.
+- [MemGPT](/learning-stack/agents/memory/memgpt/): memory management and memory selection are separate decisions.
+- [ADMIT](/learning-stack/agents/memory/admit/): admission quality does not ensure the right admitted fact will be found.
+- [Handoff reuse](/learning-stack/agents/memory/handoff-reuse/): retaining a fact and recognizing its future relevance are distinct bottlenecks.
