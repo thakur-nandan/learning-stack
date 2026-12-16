@@ -1,0 +1,76 @@
+---
+title: 'BlitzRank++: graded decision reranking with cycle margins'
+description: Shared-context relevance grades and a margin on conflicting comparisons improve cost–quality trade-offs on fixed BM25 pools, without eliminating the adaptive latency path.
+sidebar:
+  label: BlitzRank++
+paper:
+  kind: paper
+  authors: Sahel Sharifymoghaddam, Jimmy Lin
+  year: 2026
+  arxiv: '2612.22833'
+  links:
+    paper: https://arxiv.org/html/2612.22833v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/rankgpt, ir/rerankers/beyond-ranking]
+  tags: [listwise-reranking, decision-models, ranking-schedules, latency]
+  minutes: 35
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A graph contains A → B at 0.875, B → D at 0.375, A → C at 0.75, C → D at 0.625 and D → A at 0.125. Process edges in descending strength. What orders or ties remain at margins of 0.40 and 0.50?'
+    covers:
+      - 'The reverse paths via B and C have bottlenecks 0.375 and 0.625. Use the stronger one, 0.625.'
+      - 'The strength advantage over D → A is 0.625 − 0.125 = 0.50; reject it at 0.40 but retain it at 0.50 because the inequality is strict.'
+      - 'At 0.50 all four candidates are one tied component. At 0.40 A precedes B and C, both precede D, and the graph does not resolve B versus C.'
+  - type: mechanism
+    q: 'Why can expected relevance grades in a shared window recover distinctions that winner-only probabilities miss, and why might even graded scores disagree across windows?'
+    covers:
+      - 'A candidate-wise grade describes how relevant each candidate is, rather than dividing winner probability among mutually exclusive alternatives.'
+      - 'Lower-ranked candidates can receive near-zero winner probabilities even if their absolute relevance differs.'
+      - 'Changing neighboring candidates can change each candidate grade; scores across windows are not guaranteed to be on the same effective scale.'
+  - type: ablation
+    q: 'What does the margin sweep in Table 3 show about eliminating cycles versus retaining ambiguous comparisons? How would you isolate the effect near the output cutoff?'
+    covers:
+      - 'Zero tolerance removes all cycles for four models but never beats the best tested positive margin for any model.'
+      - 'Selected margins improve DL mean nDCG@10 by 0.2–0.5 points over the original cycle policy in the margin study.'
+      - 'Hold score events fixed for a graph-only replay, then rerun full adaptive scheduling to measure feedback from graph changes into future comparisons.'
+  - type: critique
+    q: 'A deployment team reads the paper as evidence that decision reranking improves both first-stage retrieval and search latency. Separate what would need new measurements from what the paper actually compares.'
+    covers:
+      - 'All systems rerank the same BM25 candidates; a missing document cannot be recovered.'
+      - 'Hosted pointwise baselines were faster under the estimated request critical path, which excludes local queuing and throttling.'
+      - 'Use candidate-recall measurement, matched serving routes and real concurrency before drawing retrieval or end-to-end latency conclusions.'
+  - type: design
+    q: 'For 100 retrieved candidates and a strict online latency target, design a selection experiment for 10- and 20-document graded windows versus a hosted pointwise reranker.'
+    covers:
+      - 'Hold the first-stage pool and candidate truncation fixed; tune on a separate development slice.'
+      - 'Count charged tokens, comparison stages and nDCG@10, and measure latency tails under realistic rate limits and concurrency.'
+      - 'Larger windows may amortize shared context or shorten the dependency chain, but can change effectiveness or repeat more candidate text.'
+---
+
+**Intuition.** You can grade ten retrieved passages together without asking a model to write out a ranking. But local grades change with the company a passage keeps. If three windows imply mutually inconsistent preferences, remove a contrary edge only when the opposite path is convincingly stronger.
+
+**Primary source:** [arXiv v1](https://arxiv.org/abs/2612.22833), submitted **December 14, 2026, 18:11 UTC / 23:41 IST**. [Full paper](https://arxiv.org/html/2612.22833v1). **First read:** §§3 and 5.1–5.3; skip the full prompt appendix until implementing an experiment.
+
+## Score windows, then resolve contradictory preferences
+
+The shared state contains the query and a window of candidate texts. Graded scoring asks one question per candidate, with levels 0 to 3. Its score is the expected grade, $f_r(u)=\sum_{g=0}^{3}gP_r(g\mid q,u,S_r)$. For example, probabilities 0.10, 0.20, 0.45 and 0.25 give grade **1.85**. Unlike setwise winner selection, the grades need not sum to one across candidates. Pairwise choice can be competitive but requires $s(s-1)/2$ questions for a window of size $s$.
+
+BlitzRank adaptively chooses candidate subsets and reuses inferred order instead of comparing every pair. In BlitzRank++, an edge $u\to v$ carries the **largest observed** score gap favoring that direction. A path takes its weakest edge's weight; between two candidates, use the strongest such path. After each comparison the method rebuilds the graph from observations. Within each cyclic component it processes edges in descending strength. Reject a proposed edge only if the strongest **accepted reverse path** exceeds the edge weight by more than the model-specific margin. Any remaining cycles are treated as tied components.
+
+**Toy cycle.** With edges A→B at 0.75, B→C at 0.50 and C→A at 0.25, the reverse path against C→A is worth 0.50. The difference is 0.25: reject C→A at margin 0.20, but not at margin 0.25. A large margin that preserves ties can be better than forcing a decision from noisy differences.
+
+## Cost versus latency
+
+For 100 candidates with 20 per window, the five initial disjoint comparisons run concurrently, saving four dependency stages versus serial dispatch of the same comparisons. Later comparisons are adaptive; the critical path is the slowest initial call plus the subsequent dependent calls, not the sum of all calls.
+
+The study reranks the **same BM25 top 100** on 3,381 queries from 24 datasets. Prompt and cycle-margin selection use TREC DL; the settings are frozen for BEIR, BRIGHT and Mr. TyDi. On TREC DL, graded windows of ten give the highest mean effectiveness for each of six decision models; cost-aware selection uses ten or twenty. The selected margins add 0.2–0.5 nDCG@10 points in the DL margin study, which used a shorter token cap.
+
+The authors report that **pplx-decider-v1.2** gains **1.8 and 0.6 nDCG@10 points** over hosted Cohere Rerank 5 Pro and Voyage rerank-3 respectively, at **59% and 52%** of their API cost. Effectiveness weights each of the four benchmarks equally; cost is pooled over queries, not averaged by benchmark. **Both hosted pointwise systems were faster** on the estimated request path. The main comparison uses one run per model and dataset, with repeat runs on DL only. Timing excludes local queueing and throttling; training overlap is not ruled out for hosted systems. The paper tests Gemini Decision **1** and a separate Nemotron **Rerank** model, not the new Decision 2 or Nemotron Decision releases.
+
+## Connections
+
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/) distinguishes pointwise, pairwise and listwise cost; [Beyond Ranking](/learning-stack/ir/rerankers/beyond-ranking/) tests the calibration of relevance grades separately from rank quality.
+- [AGLET](/learning-stack/ir/rerankers/aglet/) studies lost evidence when candidate depth changes; [Perplexity Decider](/learning-stack/decisions/models/perplexity-decider/) explains the probability interface used here.

@@ -1,0 +1,80 @@
+---
+title: 'jina-decision-v1: causal marker heads and nested LoRA'
+description: A separate marker head scores caller-defined answers in one causal prefill per question; a nested LoRA average shrinks expert updates.
+sidebar:
+  label: jina-decision-v1
+paper:
+  kind: paper
+  authors: Antonis Krasakis, Emilia Garcia Casademont, Feng Wang, Han Xiao
+  year: 2026
+  arxiv: '2612.23866'
+  links:
+    paper: https://arxiv.org/html/2612.23866v1
+    blog: https://jina.ai/news/jina-decision-v1-a-general-decision-model-that-leads-on-security/
+    site: https://huggingface.co/jinaai/jina-decision-v1
+  track: decisions
+  tier: core
+  era: frontier
+  prereqs: [decisions/foundations/lm-as-classifier, decisions/foundations/calibration, llm/adaptation/lora]
+  tags: [decision-models, causal-attention, calibration, lora, mixture-of-experts]
+  minutes: 35
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'The full training softmax assigns mass 0.70 to the offered set. Its conditional probability of the correct marker is 0.80. Compute the full and restricted hard-label losses and explain the gap.'
+    covers:
+      - 'The full probability of the correct marker is 0.70 × 0.80 = 0.56.'
+      - 'Full cross-entropy is −ln(0.56) ≈ 0.580; restricted cross-entropy is −ln(0.80) ≈ 0.223.'
+      - 'The extra ≈ 0.357 is −ln(0.70), a penalty for probability mass outside the offered set, not an inference confidence estimate.'
+  - type: mechanism
+    q: 'Why can jina-decision-v1 share state KV across questions without giving one question another question’s text? Explain what must be held equal for the reuse and what computation remains.'
+    covers:
+      - 'Questions run as separate causal sequences; preceding state positions cannot depend on appended question tokens.'
+      - 'An identical token prefix has the same causal keys and values. Question and answer-option suffixes still need their own forward work.'
+      - 'This differs from a packed bidirectional layout which must explicitly mask access between question blocks.'
+  - type: ablation
+    q: 'How would you separate the benefit of shrinking the routed-expert update from the benefit of averaging three differently trained attention updates? Interpret the paper’s unshrunk control.'
+    covers:
+      - 'Keep the same initial checkpoint, mixture and trained adapters. Sweep expert scale independently while holding the merged dense and attention weights fixed.'
+      - 'The unshrunk control in Table 2 changes both dense MLP and expert scales, not only expert scale; its general-subset score falls from 30.6 to 28.0.'
+      - 'Measure retained backbone reasoning alongside new tasks; an average gain can conceal a severe regression on one skill.'
+  - type: critique
+    q: 'Why does a higher aggregate security benchmark score not justify replacing a deterministic approval rule? Specify a test that would support a narrower deployment decision.'
+    covers:
+      - 'The vendor benchmark uses a particular mixture and aggregation across tasks and compares complete systems with different settings.'
+      - 'The score does not fix the local base rate, false-negative costs, probability calibration or hard constraints.'
+      - 'Shadow-test against independently labeled requests, preserve deterministic controls, and select an escalation operating point on separate data.'
+  - type: design
+    q: 'An issue router often receives new queue labels and callers reorder the options. Design an evaluation that distinguishes option-set effects, positional sensitivity and probability miscalibration.'
+    covers:
+      - 'Use paired permutations with semantic labels mapped back to the original choices; track ranking flips and probability shifts.'
+      - 'Separately add plausible and irrelevant options; an offered-set probability is conditional on its denominator and new text may change logits.'
+      - 'Measure calibration and risk–coverage on held-out sets with new labels, and leave a defer path when the offered set lacks a good answer.'
+---
+
+**Intuition.** A ticket router should be able to choose between today's teams, not the labels hard-coded when the model was trained. Jina marks each caller-provided option with a slot identifier, then predicts the slot instead of generating an answer string.
+
+**Primary sources:** [arXiv v1](https://arxiv.org/abs/2612.23866), submitted **December 15, 2026, 06:50 UTC / 12:20 IST**; [Jina announcement](https://jina.ai/news/jina-decision-v1-a-general-decision-model-that-leads-on-security/) dated **December 15**; [released model card](https://huggingface.co/jinaai/jina-decision-v1). **First read:** paper §§2–3.2 and the benchmark definitions; skip serving recipes on a first pass.
+
+## A slot is not a label
+
+The instruction-tuned Gemma 4 backbone has 25.2B parameters and 3.8B active per token. Ordinary input embeddings stay frozen. A separate input table supplies **267** markers (255 choice, ten ordinal and two binary), and a bias-free head scores that inventory from the final prompt state. The two tables add about 1.50M parameters. Choice and ordinal slots get their meaning from the option text, not a permanent class. Inference normalizes only the offered marker logits, with a temperature, and produces no continuation. Each question has its own causal sequence; identical state prefixes can reuse cached keys and values. Reuse is not the same as answering all questions in one model read.
+
+If $p$ is the full training softmax and $A$ is the offered set, then for any offered answer $i$, $p_i=p(A)q_i$, where $q$ is the restricted softmax at temperature one. Because the target puts all its mass in $A$, full cross-entropy equals **restricted cross-entropy minus $\log p(A)$**. For a correct answer with $p(A)=0.80$ and $q_i=0.75$, the losses are about 0.511 and 0.288 respectively. Training adds a restricted Brier term for choice/binary rows or an expected squared level-distance term for ordinal rows. A low loss here does not guarantee calibration on a caller's new data.
+
+## Average scopes, not domains
+
+Each adaptation stage averages three checkpoints from the same start and mixture: attention only, attention plus dense MLP, and both plus routed experts. All three train the marker parameters. In the average, attention and marker updates contribute from all three arms, dense MLP receives two-thirds of its two-arm mean, and experts receive one-third of the only expert update. For example, a routed weight changed by 12 in just the experts arm changes by 4 in the merge. The paper's General-stage control that removes dense and expert shrinkage scores **28.0** on the subset versus **30.6** for the standard average (Table 2).
+
+Mixing training domains and mixing finished adapters are different interventions. In the authors' runs, the joint general/security mixture improves both reported indexes over the sequential chain. Initialization and data cleanup also changed between branches; §4.2 includes a separate data-matched co-training control. Do not assign the entire headline gain to joint training alone.
+
+## Read the score with its protocol
+
+Jina reports **69.81** versus **69.70** for its nearest comparison on **public text Decision Index 0.3** and **82.3** versus **74.4** on its own 14-task security score. The first is not the Full index with private tests, and the second is an equal mean across tasks after family-level aggregation. It uses side accuracy for hard binary cases and type-specific competence for other entries. Comparators use their own adapters and inference settings; the authors fit one temperature per question type on separate data for their calibrated runs. Neither index establishes the reliability of an individual approval or generalizes to later checkpoints on a different leaderboard.
+
+The weights are licensed **CC BY-NC 4.0**. Use the published benchmark as a starting point for a held-out audit; validate option order, calibration and abstention before automating consequential choices.
+
+## Connections
+
+- [Decision-model training recipes](/learning-stack/decisions/models/training-recipes/) compares readouts and losses; [Nemotron 3.5 Decision](/learning-stack/decisions/models/nemotron-3-5-decision/) makes the bidirectional state-sharing trade-off explicit.
+- [BlitzRank++](/learning-stack/ir/rerankers/blitzrank-plus-plus/) studies structured relevance scoring with other decision models; [Calibration](/learning-stack/decisions/foundations/calibration/) separates probability reliability from ranking.

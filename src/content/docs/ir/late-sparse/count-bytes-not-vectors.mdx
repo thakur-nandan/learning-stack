@@ -1,0 +1,90 @@
+---
+title: 'Count Bytes, Not Vectors: budget-matched late interaction'
+description: At equal page-vector payload size, more low-bit centroids can preserve more visual evidence than fewer BF16 centroids, at the cost of more MaxSim comparisons.
+sidebar:
+  label: Count Bytes, Not Vectors
+paper:
+  kind: paper
+  authors: Umut Halil, Max Riffi-Aslett
+  year: 2026
+  arxiv: '2612.23342'
+  links:
+    paper: https://arxiv.org/html/2612.23342v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colpali, ir/late-sparse/colbertv2]
+  tags: [late-interaction, visual-document-retrieval, quantization, maxsim]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'At a 2,048-byte payload budget and 128 dimensions, how many 2-bit and BF16 centroids fit? For 16 query vectors and exhaustive MaxSim, compute the dot-product counts and explain why this is not a latency ratio.'
+    covers:
+      - 'Each 2-bit vector uses 32 bytes, so 64 fit; each BF16 vector uses 256 bytes, so eight fit.'
+      - 'The comparison counts are 16 × 64 = 1,024 and 16 × 8 = 128; the ratio is 8.'
+      - 'This omits metadata and index overhead; packing, decoding, kernels and memory traffic determine time per comparison.'
+  - type: mechanism
+    q: 'Why can low-bit centroids beat BF16 centroids at equal bytes under MaxSim, and what kind of evidence would make that intuition fail?'
+    covers:
+      - 'Each query feature only needs one good match on the page; extra centroids can preserve distinct regions or concepts.'
+      - 'Low precision perturbs matches, but pooling too aggressively can erase a match entirely.'
+      - 'Subtle coordinate differences or close competition from distractor pages can make quantization noise outweigh extra coverage.'
+  - type: ablation
+    q: 'At 1 KiB, how do the GLIE results distinguish a better centroid representation from a better allocation of bytes? Design the comparison that prevents those explanations from being conflated.'
+    covers:
+      - 'At four vectors, GLIE with its BF16 representation and decoder beats BF16 k-means by 1.9 points.'
+      - 'At equal bytes, the reference has 64 sign centroids and beats BF16 GLIE by 10.7 points; sign-quantized 64-vector GLIE scores 79.2 versus 78.9 for the reference, with the interval including zero.'
+      - 'Report both equal-count and equal-byte results, including decoder and metadata accounting; changing the bit budget and the number of vectors together does not isolate the value of the learned refiner.'
+  - type: critique
+    q: 'Explain why the 1 KiB result does not establish that a sign-centroid index is cheaper or faster end to end than a BF16 index at fixed retrieval quality.'
+    covers:
+      - 'The study counts per-page scoring payload, not ANN structures, page IDs or corpus-shared assets.'
+      - 'More vectors can create more index entries and require more matching work even at the same payload size.'
+      - 'Measure resident memory, build time, quality, throughput and tail latency on matched workloads before making a system claim.'
+  - type: design
+    q: 'You need to search document scans under both a 4 KiB per-page payload allowance and a p95 latency limit. Design a sweep that reveals when to spend bytes on additional vectors versus precision.'
+    covers:
+      - 'Compare multiple count–precision pairs with one encoder, unchanged queries and a fixed evaluation split; include one- and two-bit k-means.'
+      - 'Run an exact scorer to separate representation loss from ANN loss, then measure the deployed index and kernels.'
+      - 'Inspect separate slices for small and scattered evidence, and report paired quality intervals and end-to-end latency at realistic concurrency.'
+---
+
+**Intuition.** A page can contain a header, a plot and a table. If compression averages their evidence into too few vectors, storing those vectors accurately does not bring back the distinct matches. This study holds the **bytes** fixed while trading precision for coverage.
+
+**Primary source:** [arXiv v1](https://arxiv.org/abs/2612.23342), submitted **December 14, 2026, 21:25 UTC / December 15, 02:55 IST**. [Full paper](https://arxiv.org/html/2612.23342v1). **First read:** Figure 1, Tables 1–2 and the storage exclusions in §3; skip the individual compressor details initially.
+
+## Spend the bytes on coverage or precision
+
+Late interaction keeps several vectors per page. **MaxSim** finds the best matching page vector for each query vector, then sums those best matches. For $k$ page vectors of $d$ dimensions stored at $b$ bits per dimension, the packed vector payload is $kdb/8$ bytes, before any metadata. The authors run k-means separately on each page, normalize the centroids, then retain BF16, use uniform scalar quantization at intermediate precisions, or keep only the coordinate signs at one bit. Query vectors stay full precision.
+
+| At 1 KiB and 128 dimensions | Bytes per vector | Vectors | Dot products with 12 query vectors |
+|---|---:|---:|---:|
+| BF16 | 256 | 4 | 48 |
+| 2 bit | 32 | 32 | 384 |
+| 1 bit | 16 | 64 | 768 |
+
+This counts dot products, not elapsed time. A low-bit kernel may process each pair differently, and the search index may not evaluate all pairs.
+
+## What changes when the budget is fair
+
+Author-reported ColPali v1.3 results on ViDoRe v1, nDCG@5 × 100 (uncompressed: **83.9**):
+
+| Page budget | BF16 k-means | 1-bit k-means | Difference |
+|---|---:|---:|---:|
+| 256 B | 58.0 | 71.8 | +13.8 |
+| 1 KiB | 66.3 | 78.9 | +12.6 |
+| 4 KiB | 75.5 | 81.5 | +6.0 |
+
+At 4 KiB, two bits scores 0.6 points above one bit with a paired 95% interval of −0.1 to 1.2 points; at 16 KiB, four bits scores highest in this sweep. The BF16 versus one-bit direction also holds in the tested ColQwen2 and ViDoRe v2/v3 settings. This does not make one bit optimal at every budget.
+
+GLIE beats BF16 k-means when both use four vectors, but its published four-vector setup scores 68.2 at the 1 KiB budget versus 78.9 for 64 sign centroids. Re-encoding GLIE's **64-vector** checkpoint at one bit scores 79.2 without the decoder, statistically unresolved against 78.9. That is evidence to control for byte allocation before attributing a ranking difference to the compression algorithm.
+
+## What the budget leaves out
+
+The comparison includes per-page scoring extras such as stored norms where required and allows 2% budget slack. Corpus-shared codebooks/decoders, page IDs and search structures such as ANN graphs are excluded. More centroids can grow those structures and increase MaxSim work. The study measures visual document retrieval with 128-dimensional vectors, not the quality–latency frontier of a production ANN service or the same trade-off for text indexes.
+
+## Connections
+
+- [ColPali](/learning-stack/ir/late-sparse/colpali/) introduces the image-patch retrieval setting; [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/) shows a different precision trade-off with residual codes.
+- [PLAID](/learning-stack/ir/late-sparse/plaid/) addresses search rather than just the representation payload.

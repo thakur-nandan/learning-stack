@@ -1,0 +1,65 @@
+---
+title: 'Nemotron 3.5 Decision: bidirectional accuracy versus shared-state throughput'
+description: An open-weight decision model with two attention layouts exposes when reusing a long state changes the decision itself.
+sidebar:
+  label: Nemotron 3.5 Decision
+paper:
+  kind: blog
+  authors: NVIDIA
+  year: 2026
+  links:
+    blog: https://developer.nvidia.com/blog/nvidia-nemotron-3-5-decision-brings-fast-accurate-decisions-to-ai-agents/
+    site: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16
+  track: decisions
+  tier: extended
+  era: frontier
+  prereqs: [decisions/foundations/lm-as-classifier, decisions/models/landscape]
+  tags: [decision-models, bidirectional-attention, serving, calibration]
+  minutes: 17
+  rubric: { F: 1, S: 2, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'A 16,000-token state and six 150-token question blocks are evaluated first with one accuracy read per block and then with one packed throughput read. Ignoring template overhead, count total token positions read and explain why this is not a compute or latency ratio.'
+    covers:
+      - 'Separate reads process 6 × (16,000 + 150) = 96,900 positions.'
+      - 'A single packed read processes 16,000 + 6 × 150 = 16,900 positions, about 5.73× fewer.'
+      - 'Attention edges and kernels differ across layouts; parallel independent reads, batch splitting and I/O change wall time.'
+  - type: mechanism
+    q: 'Why can one question get a different answer when switched from accuracy mode to throughput mode even when it cannot see neighboring questions in either case?'
+    covers:
+      - 'In accuracy mode the state representation itself can incorporate that question through bidirectional attention.'
+      - 'Throughput mode blocks state-to-question attention to share a question-independent state; the question still has access to state and its own block.'
+      - 'Batch invariance at a fixed layout is a separate property from invariance under changing the layout.'
+  - type: design
+    q: 'Design a pilot to route incoming support tickets using packed NVFP4 and selectively escalate borderline decisions to BF16 accuracy mode. How would you separate quantization effects from layout effects?'
+    covers:
+      - 'On the same held-out requests, cross precision and layout where supported, keeping evidence, question templates and candidate sets fixed.'
+      - 'Measure disagreement, reliability, class-wise error and p95 latency under realistic packed group sizes; learn thresholds from separate data.'
+      - 'Escalate when evidence is missing or scores are unreliable, not on an assumption that the highest returned probability is calibrated correctness.'
+---
+
+**Intuition.** Letting a long document attend to a particular question lets it encode evidence differently for that question. Encoding the document just once for many questions saves work, but it changes what information each layer can use.
+
+**Primary sources:** [NVIDIA announcement](https://developer.nvidia.com/blog/nvidia-nemotron-3-5-decision-brings-fast-accurate-decisions-to-ai-agents/), **December 15, 2026**; [BF16 model card and attention layouts](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16#attention-layouts) and [NVFP4 card](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4). **First read:** model summary, Attention Layouts, then the benchmark configuration column.
+
+## Compare the masks before comparing the speeds
+
+The 8.49B-parameter dense Ministral 3 Transformer was developed from Nemotron-Labs-Diffusion-8B. At inference it returns choices, binary probabilities or ordinal scores over text/JSON in a forward pass per read, with no iterative denoising. The BF16 and NVFP4 weights use OpenMDW 1.1.
+
+| Layout | What state tokens attend to | What question tokens attend to |
+|---|---|---|
+| Accuracy (default, one read per question) | State and that question | State and that question |
+| Packed throughput | State only | State and their own question block |
+
+For eight 100-token questions over 30,000 state tokens, separate reads process 240,800 token positions; one packed read processes 30,800 before template overhead. That is not a throughput promise: compute depends on the allowed attention pairs and implementation, whether reads are batched, and how the server splits requests. The model limit is **131,072 tokens per read** including template and questions; a backend can impose lower limits.
+
+## Benchmark the deployment you will run
+
+NVIDIA's card reproduces independent results for **NVFP4 packed throughput**, not for BF16 or the default layout: **66** on Artificial Analysis Decision Index v2.1 (DeepInfra) and **56.53 Full / 70.61 public** on Hugging Face Decision Index 0.4.1. The latter excluded one private new-domain test over training-overlap evidence. The two index families use different scoring, and the version is not the public text 0.3 used by Jina.
+
+The card warns that returned confidence is **not** calibrated correctness. Test both layouts on the same labeled requests before switching, and measure if any loss is concentrated in rare classes or long states rather than assuming batching is a harmless optimization.
+
+## Connections
+
+- [Jina Decision v1](/learning-stack/decisions/models/jina-decision-v1/) reuses an unchanged causal prefix instead of changing a bidirectional mask.
+- [Decision-model landscape](/learning-stack/decisions/models/landscape/) separates license, attention, latency and pricing claims.

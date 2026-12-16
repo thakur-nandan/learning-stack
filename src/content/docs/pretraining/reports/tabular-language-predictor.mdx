@@ -1,0 +1,62 @@
+---
+title: 'Tabular-Language Predictor: align row statistics with language'
+description: A native tabular encoder compresses labeled rows into a few per-query tokens; synthetic alignment teaches a language model when text changes the label rule.
+sidebar:
+  label: Tabular-Language Predictor
+paper:
+  kind: paper
+  authors: Vignesh Kothapalli et al.
+  year: 2026
+  arxiv: '2612.11190'
+  links:
+    paper: https://arxiv.org/html/2612.11190v1
+    blog: https://huggingface.co/blog/nvidia/nvidia-kumo-labs-tabular-language-prediction-model
+    site: https://huggingface.co/nvidia/Kumo-Labs-Tabular-Language-Predictor
+  track: pretraining
+  tier: extended
+  era: frontier
+  prereqs: [pretraining/data/phi-4, decisions/foundations/lm-as-classifier]
+  tags: [tabular-foundation-models, multimodal-alignment, synthetic-data, in-context-learning]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 1, T: 2, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'A serialized example row would use 15 LLM tokens. With eight projected views per query, compute the additional LLM positions for 200 and 6,000 labeled rows under serialization versus TLP, and identify the missing cost.'
+    covers:
+      - 'Serialization alone adds 3,000 and 90,000 LLM positions respectively, assuming unchanged row length.'
+      - 'At eight views, the projected-row contribution is eight positions in either case. The prompt separately includes schema, query features and row statistics.'
+      - 'The tabular encoder still processes the context; counting positions at the LLM interface does not give total processing time.'
+  - type: mechanism
+    q: 'Why is training on synthetic label rules that disagree with historical rows useful for learning to use text? How do query-only overrides and paired-table rules differ?'
+    covers:
+      - 'If text is only decorative or redundant with labels, a learner can ignore it with little penalty.'
+      - 'A notice directly changes the query target under the same labeled context. Paired-table examples relabel every row; the report supplies separate-study class counts on each side of a cutoff, not the new rule.'
+      - 'These are controlled signals that force the learner to condition on both sources, not evidence it can reliably follow any conflicting rule in production.'
+  - type: critique
+    q: 'The paper chooses context descriptions on validation splits. Design a test of whether the method transfers to an unseen dataset whose users supply their own descriptions without validation tuning.'
+    covers:
+      - 'Fix the text-generation or authoring policy before evaluation; hold out entire datasets and test human-authored descriptions as received.'
+      - 'Cross row counts with absent, accurate and stale descriptions; include encoder-only and serialized-text baselines.'
+      - 'Measure AUROC and log loss separately and report the error on examples where context text should override rather than reinforce labels.'
+---
+
+**Intuition.** Labeled rows teach a model how a task usually works. A note can tell it that the rule changed this week. Tabular-Language Predictor (TLP) passes each kind of evidence through the model best suited to it, instead of serializing the entire table.
+
+**Primary sources:** [arXiv v1](https://arxiv.org/abs/2612.11190), submitted **December 7, 2026, 14:29 UTC / 19:59 IST**; [NVIDIA/Kumo release article](https://huggingface.co/blog/nvidia/nvidia-kumo-labs-tabular-language-prediction-model), dated **December 15**; [weights](https://huggingface.co/nvidia/Kumo-Labs-Tabular-Language-Predictor). **First read:** Figures 2–3 and §5.1; skip the synthetic schema-generation appendix initially.
+
+## Put an encoder at the modality boundary
+
+A tabular foundation model reads labeled context and a query row. For each view (a preprocessing or feature-order variant), a shared projector maps the query representation to one LLM input token, with a learned view embedding. There are at most eight views in evaluation. The schema, query features and descriptions still enter as text. Both components use the same class order; the LLM applies a softmax over allowed answer-letter logits at a single position.
+
+For example, with 4,000 labeled rows at 20 text tokens each, raw serialization would add 80,000 positions. Eight views add eight **projected** positions, not eight positions for the whole prompt. Row count still drives encoder work, and the prompt also includes summaries such as class frequencies.
+
+## Train on agreement and disagreement
+
+RandomSCM uses synthetic rows with uninformative names so the model must learn from rows. WorldSCM supplies meaningful schemas and textual descriptions. Some notices state a rule that changes the query label while leaving historical labels intact. Paired-table examples instead relabel every row by a cutoff rule. Their text reports class counts from an independent study on each side of the cutoff rather than stating the rule; some reports are deliberately weak or mismatched, so the model must learn when to discount them.
+
+The paper compares paired Kumo/Nemotron and TabICLv2/Qwen configurations across **31 classification tasks** (22 binary, nine multiclass). The authors report the largest gains over the component models with few labeled rows; as row context grows, the tabular-only model can catch up. Descriptions were selected using held-out validation splits, so this result does not demonstrate that untuned or stale operator descriptions are safe to use. Timing depends on the table, hardware and serialized baseline; fixed LLM input length is not zero system cost.
+
+## Connections
+
+- [Phi-4](/learning-stack/pretraining/data/phi-4/) uses synthetic data to target capabilities; here it controls when language should override learned statistics.
+- [Language model as classifier](/learning-stack/decisions/foundations/lm-as-classifier/) explains the restricted answer readout.

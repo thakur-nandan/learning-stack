@@ -1,0 +1,78 @@
+---
+title: 'FLEx: use failed attempts as a decoding contrast'
+description: Use verified failures as a contrast at the next token rather than simply adding them to the prompt, then test where the contrast helps or hurts.
+sidebar:
+  label: FLEx
+paper:
+  kind: paper
+  authors: Zirui Wang et al.
+  year: 2026
+  arxiv: '2612.21487'
+  links:
+    paper: https://arxiv.org/html/2612.21487v1
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [llm/reasoning/test-time-compute, llm/reasoning/self-consistency]
+  tags: [test-time-compute, contrastive-decoding, reasoning, verifiers, distillation]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For tokens A and B the clean logits are (4, 3.5) and failure-conditioned logits are (5, 2.5). If both pass the plausibility mask, compute the guided logits at λ = 0.5 and find the crossover value of λ.'
+    covers:
+      - 'The changes are λ times (−1, +1), so the guided logits at λ = 0.5 are (3.5, 4.0).'
+      - 'Tie when 4 − λ = 3.5 + λ, so λ = 0.25; above it B leads.'
+      - 'Only the logit differences between tokens matter after renormalization; the mask could still exclude B.'
+  - type: mechanism
+    q: 'Why compare two reads with the same partial completion rather than subtracting logits from the original failed trajectory at the same token index?'
+    covers:
+      - 'The same generated prefix makes both distributions refer to the next token of the current attempt.'
+      - 'Different original prefixes could put the histories in different syntactic or semantic states, making the token contrast hard to interpret.'
+      - 'The contrast penalizes the relative shifts associated with the failure context rather than forbidding every token that happened to appear in an earlier failure.'
+  - type: ablation
+    q: 'Why might rich execution feedback reverse the helpful orientation of contrast? Design an ablation that distinguishes useful diagnosis from mere failure imitation.'
+    covers:
+      - 'A context containing specific verifier feedback may make the next-token distribution better, so subtracting it could suppress useful corrections.'
+      - 'Hold the problem, failed trace, prefix, attempt count and other decoding settings fixed; compare both contrast directions with and without diagnostic feedback.'
+      - 'The selected Qwen3 coding configuration uses the opposite orientation; do not generalize that selection without testing by model and task.'
+  - type: critique
+    q: 'The paper matches independent sampling and FLEx by attempts. What is still unmatched, and how would you redesign the serving evaluation?'
+    covers:
+      - 'FLEx after a failure evaluates two contexts and one can be longer, so equal attempts do not mean equal tokens, memory, wall time or FLOPs.'
+      - 'Independent samples may parallelize across attempts; retries conditioned on verified failures have a dependency chain.'
+      - 'At equal time, accelerator or spend budgets, compare solved tasks, verification overhead, time to first solve and p95 latency.'
+  - type: design
+    q: 'You have a fast but imperfect checker for constrained math answers and an eight-attempt cap. Design a deployment experiment for using rejected solutions in FLEx without amplifying checker errors.'
+    covers:
+      - 'Estimate false rejection and acceptance on a trusted labeled sample; keep ambiguous feedback separate from confirmed failures.'
+      - 'Tune contrast strength and history size on held-out problems; test an independent-sampling fallback and identical verification policies.'
+      - 'Report novelty conditional on earlier failure alongside solve rate; different trajectories are only helpful if they improve verified outcomes.'
+---
+
+**Intuition.** A failed solution can be useful without asking the model to imitate or edit it. FLEx looks at which next tokens become *more attractive* when the model sees a verified failure, then can steer away from that change.
+
+**Primary source:** [arXiv v1](https://arxiv.org/abs/2612.21487), submitted **December 14, 2026, 04:53 UTC / 10:23 IST**. [Full paper](https://arxiv.org/html/2612.21487v1). **First read:** the contrastive decoder, Table 1, and the distinction between inference and distillation; leave the full settings sweep for later.
+
+## Compare predictions, not strings
+
+Let $z_c$ be the next-token logits for the clean question and $z_f$ the logits with context from prior unsuccessful attempts. The two reads use the same weights and the same *current* generated prefix. FLEx combines scores as
+
+$$
+z_{\mathrm{guided}}=z_c+\lambda(z_c-z_f).
+$$
+
+A plausibility mask from the clean policy bounds the search to plausible tokens before sampling from the guided scores. For clean logits $(4,3.5)$ and failure logits $(5,2.5)$, $\lambda=0.5$ gives $(3.5,4)$ if both candidates pass the mask. The contrast is zero on the first attempt when there is no failure context; equivalence to an independent sampler also requires the same decoding settings. Failed attempts are not a blacklist: the decoder acts on their effect on next-token preferences, conditional on the new prefix.
+
+The direction is a hypothesis about what the extra context does. In the selected Qwen3 coding configuration with informative execution feedback, the paper reverses the clean/failure roles: the feedback can help diagnose the problem instead of just anchoring the model to its failed attempt. A reliable correctness check and a helpful diagnostic message are different assets.
+
+## Match the budget that matters
+
+The authors' Table 1 reports **46.15%** average solve@8 versus **42.81%** for independent sampling, a **3.34-point** gain, and about **11.5 points** over the sequential baseline. On the math analysis, answer novelty rises **5.9 points** overall and **7.3 points** on a common all-fail subset. Novelty is distinct from correctness. These are results on the tested configurations, not guarantees that retries will be safer or cheaper: extra reads and tokens increase work, and later attempts must wait for failures.
+
+The paper also rejection-samples successful trajectories and uses supervised fine-tuning to transfer gains to a standard sampler. The matched **training** token budget controls the SFT comparison, not generation/verification cost during data collection. This is separate from an online RL result.
+
+## Connections
+
+- [Scaling test-time compute](/learning-stack/llm/reasoning/test-time-compute/) compares search and revision; [Self-consistency](/learning-stack/llm/reasoning/self-consistency/) samples independent trajectories.
+- [Reinforcement Learning](/learning-stack/rl/) covers alternative training-time uses of verifiers.
