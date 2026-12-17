@@ -1,0 +1,84 @@
+---
+title: 'Transformer query likelihood: better feedback weights without relevance labels'
+description: Revisit classic query likelihood with an autoregressive backbone, separating term feedback from candidate reranking.
+sidebar:
+  label: Transformer query likelihood
+paper:
+  kind: paper
+  authors: Nour Jedidi, Sahel Sharifymoghaddam, Lingwei Gu, Jimmy Lin
+  year: 2026
+  arxiv: '2612.25077'
+  links:
+    paper: https://arxiv.org/html/2612.25077v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/rankgpt]
+  tags: [query-likelihood, pseudo-relevance-feedback, reranking]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For a two-token query, documents A and B give conditional token probabilities (0.4, 0.5) and (0.1, 0.5). A term has document unigram probabilities 0.10 and 0.50. What mass does RM1-tQL assign it, and why is that not the probability from the stronger document alone?'
+    covers:
+      - 'Query likelihoods are 0.20 and 0.05, giving normalized document weights 0.8 and 0.2.'
+      - 'The mixture assigns 0.8 × 0.10 + 0.2 × 0.50 = 0.18; both documents contribute.'
+  - type: mechanism
+    q: 'Why can teacher-forced scoring of the supplied query change feedback quality even though the term distributions remain unigram counts?'
+    covers:
+      - 'The causal model scores tokens conditioned on the document, prompt and previous query tokens, not independent draws.'
+      - 'Only the document mixture weights change, so a semantic match can influence expansion without generating the expansion terms.'
+  - type: ablation
+    q: 'How would you check whether the smaller RM1–RM3 gap in Tables 1 and 2 is driven by better feedback weights rather than lucky interpolation settings?'
+    covers:
+      - 'Keep feedback documents, term counts and corpus fixed, and swap only the weighting method.'
+      - 'Sweep interpolation on development collections and evaluate held-out queries, especially ambiguous queries prone to drift.'
+  - type: critique
+    q: 'Why does stronger candidate reranking not establish that a transformer query-likelihood model is a better first-stage retriever? What evidence would change that conclusion?'
+    covers:
+      - 'Reranking the top 100 cannot recover a missed candidate; feedback changes the subsequent corpus retrieval instead.'
+      - 'Report candidate recall, reranked effectiveness and serving cost under matched query, corpus and latency budgets.'
+  - type: design
+    q: 'With one neural pass per candidate and an interactive latency target, how would you choose between spending the budget on feedback documents and spending it on final reranking?'
+    covers:
+      - 'Compare feedback-only, rerank-only and a split budget under equal scored document-token budgets.'
+      - 'Stratify by initial candidate recall and report nDCG, latency tails and the cost of the extra retrieval request.'
+---
+
+**Intuition.** If a document is what the searcher had in mind, a language model that has read it should find the observed query a natural continuation in a suitable prompt. This is a way to weight search results without asking a model to judge relevance or generate an expanded query.
+
+**Primary source:** [arXiv v1](https://arxiv.org/abs/2612.25077), submitted **December 15, 2026, 18:38 UTC / December 16, 00:08 IST**. **First read:** §§3 and 5; skip the backbone-scale comparison until you understand the two uses of the score.
+
+## One score, two jobs
+
+With a uniform document prior, Bayes' rule ranks documents by query likelihood. A classical unigram model estimates it from document term counts with smoothing; tQL instead conditions one pretrained causal model on the document and a query-framing prompt. The 0.6B Gaggle checkpoint used in the main comparison was pretrained from scratch on next-token prediction, without later training stages. A single teacher-forced forward pass per query–document pair gives the sum of query-token log probabilities:
+
+$$
+\ell(D)=\sum_{t=1}^{|Q|}\log p_M(q_t\mid D,I,q_{<t}).
+$$
+
+Here $I$ is the framing prompt and $q_{<t}$ denotes earlier query tokens. A pointwise reranker sorts a fixed candidate set by $\ell(D)$. For pseudo-relevance feedback, instead take the top feedback documents, normalize their likelihoods, and use those weights to mix ordinary document unigram distributions. For a feedback set $\mathcal F$, RM1-tQL assigns word $w$ the mass
+
+$$
+p(w)=\sum_{D\in\mathcal F}
+\frac{\exp\ell(D)}{\sum_{D'\in\mathcal F}\exp\ell(D')}
+\frac{\operatorname{count}(w,D)}{|D|}.
+$$
+
+RM3 mixes this distribution with the original query's term distribution before a new retrieval. For example, query likelihoods 0.30 and 0.10 give document weights 0.75 and 0.25. If a term has frequency fractions 0.20 and 0.40, RM1 gives it mass 0.25. The transformer changes who gets a vote, not what words are counted.
+
+## What the comparisons show
+
+| BM25-based condition | Mean nDCG@10, TREC DL | Mean nDCG@10, BEIR subset |
+| --- | ---: | ---: |
+| BM25 baseline | 0.393 | 0.398 |
+| BM25 + conventional RM1 | 0.346 | 0.337 |
+| BM25 + RM1-tQL | 0.492 | 0.469 |
+| BM25 candidates reranked with tQL | 0.491 | 0.482 |
+
+These are author-reported averages (Tables 1–2). With better feedback weights, RM1 and RM3 were closer on average at the tested interpolation weight; that is not a general reason to drop the original query. Direct reranking operates on the top 100 and still trails the paper's relevance-supervised reranker. The study measures effectiveness on the stated collections; it does not establish an interactive serving budget or make neural scoring over the entire corpus practical.
+
+## Connections
+
+- [RankGPT](/learning-stack/ir/rerankers/rankgpt/) elicits a ranking; tQL reads probabilities of an already supplied query.
+- [Search-Engine Bench](/learning-stack/evals/benchmarks/search-engine-bench/) asks whether search quality survives explicit resource constraints.

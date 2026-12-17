@@ -1,0 +1,50 @@
+---
+title: 'Hugging Face Tokenizers v1: throughput and token-ID parity'
+description: SIMD splitting and BPE fast paths reduce encoding cost, but aggregate parity does not guarantee a safe tokenizer migration.
+sidebar:
+  label: Tokenizers v1
+paper:
+  kind: blog
+  authors: Hugging Face Tokenizers team
+  year: 2026
+  links:
+    blog: https://huggingface.co/blog/tokenizers-v1-release
+  track: pretraining
+  tier: extended
+  era: frontier
+  prereqs: [pretraining/data/bpe]
+  tags: [tokenization, bpe, reproducibility, throughput]
+  minutes: 15
+  rubric: { F: 1, S: 2, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: mechanism
+    q: 'Why can a byte-class bitstream accelerator and a BPE word cache both speed up an encode without doing the same work?'
+    covers:
+      - 'The SIMD splitter marks boundaries in blocks before BPE merges are executed.'
+      - 'A recognized single-token or cached word bypasses the merge work after the boundaries are known.'
+  - type: derive
+    q: 'Assume encoding was 30% of end-to-end latency and becomes 50 times faster, with everything else unchanged. What end-to-end speedup follows, and why is it not a release benchmark?'
+    covers:
+      - 'Normalized latency is 0.70 + 0.30/50 = 0.706; speedup is about 1.42×.'
+      - 'The workload fraction and speedup are hypothetical for this system; real measurements depend on workload and concurrency.'
+  - type: design
+    q: 'How would you decide whether to upgrade a multilingual service that depends on exact token IDs and byte offsets?'
+    covers:
+      - 'Compare actual deployed tokenizer files and templates on production languages, marker tokens and Unicode edge cases.'
+      - 'Check offset API support separately, and retain a pinned version or block rollout if a required invariant fails.'
+---
+
+**Intuition.** Tokenization is not one operation. Finding text boundaries and performing BPE merges each consume time, and each can be accelerated independently. A faster library still changes model inputs if it emits different IDs.
+
+**Primary source:** [Hugging Face release article](https://huggingface.co/blog/tokenizers-v1-release), published **December 16, 2026**. **First read:** the parity survey, missing features and the first part of the technical deep dive.
+
+The v1 engine uses SIMD bitstreams for common pre-tokenization patterns: classify bytes, encode the classes as bit masks, and compute boundaries with Boolean operations. Later, compact vocabulary and merge lookups reduce lookup work, while a cache can skip BPE merges on repeated words. These are encoding-path changes, not a new BPE learning objective.
+
+Hugging Face reports **up to 50×** faster single-thread encoding (`1.0.0-rc.6` vs `0.23.1`) and **99.99%** exact token-ID parity on its FineWeb and conversation surveys (`1.0.0-rc.6.dev.0` at `1fcc90c8` vs `0.23.3`). These tested builds are not the final `1.0.0` binary. The parity denominator is a document–tokenizer encode, not a character or a guarantee for every language. Differences clustered on some scripts in BERT-style tokenizers; the release updated Unicode handling and deliberately restored 0.22 behavior in some cases. The release also lacks the v1 training API and some 0.23 features, including token byte offsets; Transformers had not switched at announcement.
+
+For a toy migration, a tokenizer can match 9,999 of 10,000 inputs while failing on the only example for a script you need to support. Check parity by language and input kind, then measure both encoding throughput and end-to-end latency before rolling out.
+
+## Connections
+
+- [BPE](/learning-stack/pretraining/data/bpe/) explains the merge procedure that these fast paths accelerate.
+- [SentencePiece](/learning-stack/pretraining/data/sentencepiece/) gives a different tokenizer design against which to compare preprocessing choices.
