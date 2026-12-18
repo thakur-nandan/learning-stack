@@ -1,0 +1,86 @@
+---
+title: 'Alambic: CPU-sized open medical rerankers distilled from LLM teachers'
+description: Three biomedical cross-encoders (68M, 120M, 310M) distilled from Qwen3-Reranker-4B with contrastive synthetic queries, a selectively used 8B teacher, and a measured rule for when two teachers help.
+sidebar:
+  label: Alambic
+paper:
+  kind: paper
+  authors: Guillaume Béguec, Antoine de Parthenay, Elsa Doyen, Mathys Rattiname-Delaffon, Sylvain Barthelemy
+  year: 2026
+  arxiv: '2612.26959'
+  links:
+    paper: https://arxiv.org/abs/2612.26959
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/rerankers/monot5, ir/rerankers/reranker-map]
+  tags: [reranking, cross-encoder, distillation, biomedical, synthetic-queries, multi-teacher, early-exit, efficiency]
+  minutes: 15
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'The paper fits ensemble gain over the better member as Δ ≈ a − b·g − c·ρ, with g the relative performance gap (%) and ρ the Spearman score correlation. On bio-en, a = 0.025 and c = 0.015, and the gain reaches zero at a 12% gap when ρ = 0.46. Compute the gain at g = 0, ρ = 0.46; estimate b; then predict the gain for two teachers 4% apart with ρ = 0.78.'
+    covers:
+      - 'At g = 0: 0.025 − 0.015 × 0.46 ≈ 0.018 nDCG@10 (matches the paper''s +0.018).'
+      - 'Break-even at 12%: b ≈ 0.018 / 12 ≈ 0.0015 per gap point.'
+      - 'For g = 4, ρ = 0.78: 0.025 − 0.006 − 0.0117 ≈ +0.007, matching the paper''s fitted +0.007 for Qwen3-Reranker-4B with Nemotron-8B.'
+      - 'Observed gain was +0.005 [0.000, 0.010]: barely worth a second teacher at inference cost.'
+  - type: mechanism
+    q: 'Adding contrastive synthetic queries gives +0.025 nDCG@10 while 96k more human QA lists give a non-significant +0.005. Explain, in terms of what the student must learn from the teacher''s ranking, why a query written to separate an anchor abstract from MeSH-sharing neighbours is more informative than another QA pair.'
+    covers:
+      - 'Cross-encoder distillation teaches the relative order within a candidate list; QA lists often have easy, lexically separable negatives.'
+      - 'Contrastive queries are built so the anchor answers and same-topic or partial-topic neighbours do not, forcing fine-grained distinctions (drug vs disease).'
+      - 'Forms where BM25 fails (forum posts: source ranked first only 36% vs 95% for claims) are weighted up, so lexical overlap alone cannot solve them.'
+      - 'More QA pairs repeat an already-learned signal; diminishing returns (Table 6: 0.266 → 0.271, ns).'
+  - type: ablation
+    q: 'In the controlled 89k-list study, why does a student trained on the stronger teacher alone beat the z-score mean of two strong teachers, while adding a weak teacher (bge-reranker-v2-m3) to Qwen3-Reranker-4B costs 0.025 bio-en nDCG@10? Relate this to the teacher-level ensemble rule.'
+    covers:
+      - 'Stronger teacher alone: +0.008 bio-en over z-mean (p = 0.001) and 40.4 vs 39.9 HAKARI; combination rule (z-mean, mixture, rank mean) barely matters (within 0.002).'
+      - 'Teachers 4% apart and highly correlated (ρ = 0.78) offer little complementary signal, so averaging mostly dilutes the better target.'
+      - 'A weak teacher sits beyond the ~12–14% break-even gap, injecting noise into soft targets.'
+      - 'Caveat: released models still use the z-mean on reasoning lists; the paper says the next version will switch.'
+---
+
+**TL;DR.** Hospitals that must keep patient data on site cannot run a 4B LLM reranker on a GPU. Alambic ([arXiv 2612.26959](https://arxiv.org/abs/2612.26959), submitted **December 16, 2026**) distills Qwen3-Reranker-4B into three ModernBERT-family cross-encoders — **S 68M, M 120M, L 310M** — that run on CPU, and measures when a second teacher helps. Curated **December 18, 2026 (IST)**. **First pass:** read the recipe and the two-teacher rule; skip the efficiency table details.
+
+## Recipe
+
+- **Students:** cross-encoders (`[CLS] query [SEP] passage [SEP]`) with a mean-pool scoring head. S from Ettin-68m; M and L from BioClinical ModernBERT base/large.
+- **Data:** about **257k training lists**: human QA (MedMCQA, MedQuAD, PubMedQA), simulated PubMed queries, ~60k **contrastive** PubMed queries, ~48k ClinicalTrials.gov queries, and long reasoning queries. Candidates: cluster neighbours + BM25 top-15 + 10 bge-m3 neighbours (up to 28); negatives scoring at least 95% of the best positive are masked as likely false negatives.
+- **Contrastive queries:** an anchor abstract plus two neighbours sharing two major MeSH descriptors and one sharing one; Qwen3.6-35B-A3B writes a query that only the anchor answers.
+- **Teachers:** Qwen3-Reranker-4B labels everything; Nemotron-3.5-Rerank-8B (3× slower: 58 vs 18 minutes on the eval suite) is added only on the **89k reasoning lists (35%)**, where it leads 55.2 vs 51.1 on HAKARI's R2MED group.
+- **Loss:** listwise KL to softmaxed per-query z-scored teacher scores (τ = 1), after a pointwise general-domain stage; early-exit heads at two intermediate layers share the head, so truncation yields a plain smaller model. M ships at layer 16 of 22, L at 21 of 28.
+- **Decontamination:** 13-gram passage and 8-gram query block lists against all test sets.
+
+## Results (author-reported, one shared protocol for 27 rerankers)
+
+| Model | Params | bio-en nDCG@10 | HAKARI |
+| --- | --- | --- | --- |
+| Alambic-M | 120M | 0.352 | 43.6 |
+| Qwen3-Reranker-0.6B | 0.6B | 0.345 | 41.5 |
+| Alambic-L | 310M | 0.360 | 44.6 |
+| Qwen3-Reranker-4B (teacher) | 4B | 0.384 | 48.2 |
+
+- L keeps **93%** of teacher quality (averaged over bio-en, HAKARI, MTEB medical) with 13× fewer parameters, and matches it on clinical trials (0.414 vs 0.407, CI spans zero).
+- Early exits make M/L **22–39% faster** than same-class Ettin rerankers (e.g., M 39% faster on CPU). On 8 CPU threads, M reranks 20 candidates in 0.8 s.
+- Outside biomedicine all three stay within **0.03 nDCG@10** of Ettin (0.008–0.015 on NanoBEIR, 0.023–0.028 on MTEB eng v2).
+
+Ablation path for M (Table 6): human QA only 0.227 (below BM25's 0.238) → +simulated queries 0.241 → +contrastive queries 0.266 (a 0.025 gain from contrastive queries alone) → biomedical base + pointwise/exits/LR 0.326 → final 0.352.
+
+## When does a second teacher help?
+
+Across **903 reranker pairs** (325 bio-en, 325 clinical, 253 HAKARI), ensemble gain fits Δ ≈ a − b·g − c·ρ with **R² = 0.80–0.89**. Within 3% gap, all 58 significant pairs gain; beyond 15%, 407 of 412 lose. For students, the stronger teacher alone was best and a weak teacher hurt.
+
+## Caveats
+
+- English only; synthetic training queries; retrieval quality, not end-to-end RAG answers.
+- One seed per model; recipe, exits and soups tuned on bio-en/HAKARI/clinical (general suites run once).
+- HAKARI mixes published scores with the authors' harness (which reads 0.9 points lower on average).
+- Weakest on R2MED reasoning tasks (biology: S 0.083 vs Ettin 0.146).
+
+## Connections
+
+- [monoT5](/learning-stack/ir/rerankers/monot5/) — the classic pointwise cross-encoder setup Alambic shrinks.
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/) — where distilled pointwise students sit among listwise/reasoning rerankers.
+- [RankZephyr](/learning-stack/ir/rerankers/rankzephyr/) — distilling a strong teacher into an open reranker, but listwise and LLM-sized.
+- [Rank1](/learning-stack/ir/rerankers/rank1/) — the opposite trade: spend test-time reasoning instead of shrinking.

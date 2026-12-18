@@ -1,0 +1,166 @@
+---
+title: 'Provable inference: proving which weights produced a reply (FlashProve)'
+description: Anthropic's FlashProve commits to hidden Llama 4 Maverick weights and issues about 19 MB zero-knowledge proofs, checkable on a CPU in seconds, that a checked token is the committed integer model's greedy choice.
+sidebar:
+  label: Provable inference (FlashProve)
+paper:
+  kind: blog
+  authors: Roy Rinberg, Alex Allain, Alessandro Chiesa, Miranda Christ, Rahul Dalal, Giacomo Fenzi, Ben Mayer, Guy Weissenberg
+  year: 2026
+  links:
+    blog: https://www.anthropic.com/research/provable-inference
+    paper: https://www.anthropic.com/document/flashprove-technical-report
+    code: https://github.com/anthropics/FlashProve
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/safety/honeytokens]
+  tags: [provable-inference, zksnark, zero-knowledge, model-provenance, verification, mixture-of-experts, formal-verification]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'One H100 proves a batch of 24 requests, each a 1,024-token window, in about 223 s. Compute the reported throughput, then the number of requests one prover GPU handles per hour and how long a single GPU would take to exhaust a commitment that is good for about 16 million requests. What does the 110 tok/s figure count that the proof does not check?'
+    covers:
+      - '24 × 1,024 = 24,576 tokens; 24,576 / 223 ≈ 110 tok/s.'
+      - 'Requests per hour ≈ 24 × 3,600 / 223 ≈ 387; 16,000,000 / 387 ≈ 41,000 GPU-hours ≈ 4.7 GPU-years, so a large fleet would recommit far more often.'
+      - 'The prover processes all 1,024 tokens (prefill-style), but each measured proof checks only one token: the one after the prompt.'
+      - 'Checking every reply token gave 39.1 checked tok/s; proving requests one at a time gives 58 s latency but only 17.6 tok/s.'
+  - type: mechanism
+    q: 'Explain why FlashProve''s soundness depends only on the verifier code while zero knowledge depends only on the prover code, and why that asymmetry makes an executable Lean verifier valuable but leaves the AI-generated GPU prover acceptable for soundness.'
+    covers:
+      - 'Soundness is a promise to the verifier: it rejects false statements no matter how the prover behaves, so a buggy or malicious prover cannot break it.'
+      - 'Zero knowledge is a promise to the provider: the messages the prover chooses to send must reveal nothing, so a prover bug can leak weights.'
+      - 'The Lean verifier is proved to accept only what the verifier in the soundness theorem accepts; the fast C++ verifier only agrees with it in tests.'
+      - 'The GPU prover is not proved equivalent to Lean, so bugs could hurt completeness or leak information, but not let a false claim pass a correct verifier.'
+  - type: ablation
+    q: 'Suppose FlashProve switched from post-hoc batch proving to in-line proving that produces a proof while each token is decoded. Using the report''s cost figures, what would you gain and lose in prover cost, latency of the guarantee and security against data exfiltration?'
+    covers:
+      - 'Post-hoc recomputation costs about one forward pass versus 70–95× for proving, so avoiding it saves only about 1–1.5% of prover work.'
+      - 'Post-hoc proving lets the prover run parallel, compute-bound prefill instead of sequential, bandwidth-bound decode, and open the weight commitment once per batch.'
+      - 'Post-hoc only detects tampering after users saw the reply; an attacker can leak bits before the failed proof, and logs must be trusted.'
+      - 'In-line proving would put an expensive prover on the serving critical path and contend for GPU memory and bandwidth.'
+  - type: critique
+    q: 'A user receives a sampled, floating-point reply from a provider plus a FlashProve proof that verifies. Identify the gap between what is proved and what the user may think is proved, and propose a measurement that would quantify the risk.'
+    covers:
+      - 'The statement is about an exact integer model of the weights under greedy choice at the checked position(s), not about float inference or sampled decoding.'
+      - 'Honest float replies can diverge from the integer model; the authors report small empirical error but not coverage of adversarial prompts.'
+      - 'In the measured setup only one token per 1,024-token window is checked, and contexts above 1,024 tokens are out of scope.'
+      - 'Measure per-position disagreement between served float outputs and the integer greedy model across prompt distributions, including adversarially searched prompts, and test statistical tamper detectors at matched false-alarm rates.'
+  - type: design
+    q: 'An independent evaluator runs a three-day dangerous-capability eval through a provider API and must show the scored outputs came from the model it was told about, without seeing weights. Design a protocol using provable inference, stating sampling rates, what to do on proof failure, and what remains unprotected.'
+    covers:
+      - 'Obtain the commitment ID from a trusted channel, never from the server being checked; build request files yourself.'
+      - 'Use greedy decoding and contexts within the supported window, or accept that only greedy integer-model tokens are certified.'
+      - 'Request proofs for a random, undisclosed sample of eval calls; budget roughly 17 s CPU verification per proof and post-hoc proof delay.'
+      - 'On failure, quarantine affected scores and rerun; note that proofs do not show the provider avoided special-casing eval prompts before commitment, nor hide architecture or side channels.'
+  - type: connect
+    q: 'Contrast zkSNARK-based provable inference with trusted execution environments (TEEs) for checking which weights an inference server runs. What trust assumption differs, and in which deployment would you combine them?'
+    covers:
+      - 'TEEs rely on the hardware manufacturer producing tamper-resistant attested hardware; zkSNARKs rely on hardness assumptions and hash functions (post-quantum here) and survive compromised hardware or OS.'
+      - 'TEEs add little overhead and can attest full serving stacks; FlashProve costs about 70–95× GPU time and currently covers greedy integer inference with 1,024-token contexts.'
+      - 'Combine them: TEEs for cheap in-line protection of all traffic, zero-knowledge proofs for sampled, hardware-independent audit evidence for regulators or customers.'
+---
+
+**TL;DR.** Today a user cannot tell whether an API reply really came from the model they chose; a router or attacker could have swapped it. FlashProve lets a provider **commit** to secret weights once, then attach a proof (about **19 MB**) that a reply token is that committed model's output. An ordinary CPU with no GPU checks it in about **17 s** (24 threads) and learns nothing about the weights. Source: Anthropic's research post (the page shows **Nov 2, 2026**; its metadata says it was last modified **Dec 17, 2026**, the sitemap date), plus the [technical report](https://www.anthropic.com/document/flashprove-technical-report) and the [Apache-2.0 code](https://github.com/anthropics/FlashProve). Curated **December 18, 2026 (IST)** as a delayed discovery: the post predates this site's daily window and surfaced through its December 17 sitemap update. **First pass:** read the four guarantees, the numbers table and "What is not proved"; skip the IOP paragraph.
+
+## The problem, in ML terms
+
+Think of a model provider as a function $y = f_W(x)$ with secret weights $W$. A user sees $x$ and $y$, but neither $W$ nor any way to rerun a 400B model. Two cheap checks are unreliable: judging output quality (a strong substitute can look right), and publishing logs (logs can be faked). The post lists four uses:
+
+Precisely, a valid proof rules out a **checked token that is inconsistent** with the committed integer model's greedy choice on that prefix. It does not attest to the server, the hardware, or unchecked tokens, and if two models would pick the same token, the proof cannot say which one actually ran. Read the right-hand column in that narrower sense.
+
+| Use case | Who checks | What a proof is meant to rule out |
+|---|---|---|
+| Pacing / hardware use | Regulator | Certified tokens that the claimed model would not have produced. Post-hoc proofs do **not** attest which hardware served them, nor rule out training on the side |
+| Tamper detection | Provider's own security | A hacked server, or a stronger model running in place of an approved one |
+| Text provenance | Customer | "This code was scanned by model X" when a cheaper model did the scan. Proof-of-Failure, e.g. X tokens spent without finding a bug, is one variant |
+| Model approval | Regulator | Serving a model that was not approved |
+
+The authors note that Anthropic met its roadmap goal (a provable-inference prototype by September 30, 2026) with a *separate* project that signs traffic and recomputes it on a trusted server. FlashProve pursues the same goal with cryptography alone.
+
+## Two phases and four guarantees
+
+```text
+OFFLINE (once per model, ~39 min on 1×H100)
+  secret weights W  --encode+hash-->  commitment ID  (published, short)
+                                      + proof the encoding is well formed
+ONLINE (per batch of requests, after serving)
+  finished transcript (prompt + reply) --> recompute integer model on GPU
+      --> proof: "committed W yields this token as its greedy choice"
+CLIENT
+  commitment ID (from a trusted party) + request + reply + proof --> YES / NO
+```
+
+A **commitment** is like a hash of the weights that also hides them: it pins down one exact $W$ without revealing it. A proof then needs four properties:
+
+- **Completeness:** an honest proof is accepted.
+- **Soundness:** a proof of a false claim is accepted only with negligible probability. The repository states the Lean-proved bound as about $q/2^{124} + 2^{-101}$ after $q$ hash queries.
+- **Zero knowledge:** the verifier learns nothing about the weights, the intermediate activations or which experts were routed. The *architecture* is public.
+- **Succinctness:** the proof is far smaller and faster to check than the computation. Verifying a run of 232 GB of 4-bit weights takes a ~19 MB file.
+
+Completeness and soundness alone are trivial if the verifier holds $W$ and reruns the model. Zero knowledge and succinctness are what make the scheme useful.
+
+**Inside (skip on a first read).** The protocol is a zkSNARK built in the standard way. An **interactive oracle proof** (IOP), an information-theoretic protocol built from coding-theory proximity tests, sumchecks and lookup arguments, is made non-interactive with hashes (BLAKE2, Fiat–Shamir). Because it uses only hashes, the security is plausibly **post-quantum**. Every check in the trace becomes a polynomial constraint: each matmul or nonlinearity, "the routed expert had the largest router score" and "the output token had the largest logit".
+
+## Why it fits on one GPU
+
+| Design choice | Effect |
+|---|---|
+| **MoE sparsity** | Prover work scales with the ~17B active parameters per token, not all 400B (about 4%). The routing choice stays hidden |
+| **Post-hoc batching** | Proves finished text in one parallel, prefill-like pass and opens the weight commitment once per batch, not once per request |
+| **Layer segments + streaming** | Weights live in ~290 GB of host RAM and stream to one 80 GB GPU, one segment of layers at a time |
+| **Link proofs** | Each zero-knowledge encoding tolerates only a few queries, so fresh linked encodings are issued; this is why one commitment lasts about **16 million requests** |
+
+## Measured numbers (Llama 4 Maverick, 4-bit, 1×H100 + 24 cores)
+
+| Quantity | Value |
+|---|---|
+| Offline commitment | ~39 min; client download about 6.5 MB per the post (6.24 MB in the report: commitment, offline proof and one link) |
+| Batch of 24 × 1,024-token requests | ~223 s → 24 × 1,024 / 223 ≈ **110 tok/s** |
+| Proof per request | 18.78 MB |
+| Verify | 17 s on 24 threads, 21 s single thread, CPU only |
+| Overhead vs vLLM (FP8, 8×H100), per GPU | ~72× (66–77 across runs); ~94× vs vLLM at the highest load tried |
+| One request at a time | 58 s latency, 17.6 tok/s |
+
+**Read the 110 carefully.** It counts all 1,024 tokens the prover processes, but each measured proof **checks one token**: the token right after the prompt. When every reply token was checked, the speed counted in checked tokens was **39.1 tok/s**. Also, a request in a batch waits about five minutes for its proof.
+
+## Prior work, as reported in the post
+
+| System | Model | Reported speed |
+|---|---|---|
+| zkLLM (2024) | LLaMA-2-13B | ~0.001 tok/s per new token; ~2.5 tok/s across the batch |
+| VerInf | Llama 4 Maverick (same model) | ≈0.02 tok/s; 14.3 h per 1,000 tokens; 93.6 GB proof |
+| DeepProve | GPT-2 / Gemma 3 | 2.9 / 1.4 tok/s on one machine; 31 tok/s distributed |
+| SASH prover (2026) | Llama 3.1 8B | ≈1.25 tok/s, 1×H100 |
+| Attestable (commercial) | Gemma 4 31B, dense | 53–77 tok/s, 1×H100; no open-source library at time of writing |
+| **FlashProve** | Llama 4 Maverick 400B MoE | ~110 tok/s, 1×H100, open source |
+
+The rows are not like-for-like: models, hardware and the meaning of "token" all differ. Treat the table as orders of magnitude.
+
+## Lean: what is formally checked
+
+Lean specifies the protocol and proves completeness, soundness and zero knowledge in the random-oracle model. The trust split is the key idea:
+
+- **Soundness depends only on the verifier.** An executable Lean verifier is proved to accept only what the theorem's verifier accepts. The day-to-day **C++ verifier** is faster, has no formal guarantee and agreed with Lean on every proof in the authors' tests.
+- **Zero knowledge depends only on the prover.** The prover's job is to hide the weights, so a prover bug could leak weights but could not make a false claim pass.
+
+**Claude's role.** The post says Claude produced the zkSNARK improvements. The report says the GPU prover and C++ verifier were AI-generated from Lean and not proved equivalent to it. It also says the long protocol specification was AI-generated and not reviewed in detail. The Lean statements are the auditable anchor, and an interactive visualizer is provided to help check them.
+
+## What is not proved (limitations)
+
+- **Integer greedy model.** The proof covers an exact integer version of the weights and the greedy token. Sampled or floating-point replies can diverge honestly. The small empirical gap was not tested on adversarial prompts.
+- **1,024-token context**, which is far below production chat contexts.
+- **Architecture is not hidden**, and MoE is assumed.
+- **Side channels** such as proving time are out of scope.
+- **Fast code is not formally tied** to Lean or to the paper.
+- **Zero knowledge for batches is not yet formalized**; it is proved only for one request at a time. Approximate range checks make completeness imperfect, so a rare honest rejection could leak information. The authors plan a retry fix.
+- **Post-hoc proving means detection, not prevention.** A tampered reply has already been delivered, and logs must be trusted.
+
+## Connections
+
+- [Honeytokens & inference hooks](/learning-stack/agents/safety/honeytokens/): another provider-side containment tool. Provable inference addresses a related question: which weights actually ran?
+- [Alignment measurement](/learning-stack/evals/methods/alignment-measurement/): evaluations assume the evaluated model is the deployed model, and proofs could support that assumption.
+- [Live-web reproducibility](/learning-stack/evals/methods/live-web-reproducibility/): run manifests record a model name, while a commitment ID would make model identity checkable.
+- [Gemini Titanium](/learning-stack/evals/benchmarks/gemini-titanium/): claims that "a gated cyber model scanned this code" are the text-provenance use case.
+- [Cheating LLM benchmarks](/learning-stack/rl/reward-hacking/cheating-llm-benchmarks/): a different integrity failure, where the grader rather than the served model is untrustworthy.

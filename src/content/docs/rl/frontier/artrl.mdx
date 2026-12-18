@@ -1,0 +1,149 @@
+---
+title: 'ArtRL: rewriting zero-signal tasks online for agentic RL'
+description: When a task's rollout group is all-pass or all-fail, a coding agent reads the traces and rewrites the instruction, environment, reference solution and verifier so the task gives gradient again.
+sidebar:
+  label: ArtRL (online task rewriting)
+paper:
+  kind: paper
+  authors: Yichuan Wang, Zhifei Li, Fangzhou Zhao, Jiacheng Zhu, Shuhua Yu, Tianyu Liu, Davide Italiano, Ravi Netravali, Tri Dao, Alex Dimakis, Ion Stoica, Matei Zaharia, Joseph E. Gonzalez
+  year: 2026
+  arxiv: '2612.21970'
+  links:
+    paper: https://arxiv.org/abs/2612.21970
+    code: https://github.com/facebookresearch/ArtRL
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo, rl/reasoning/dapo, agents/environments/environments-map]
+  tags: [agentic-rl, curriculum, task-synthesis, grpo, zero-advantage, verifiers, terminal-bench, reward-hacking]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'ArtRL samples k = 12 attempts per task with binary reward. (a) Show that the group-relative advantage Âᵢ = (Rᵢ − mean)/(std + ε) is zero for every attempt when all 12 pass or all 12 fail. (b) Compute the probability that a group is mixed at solve probability p = 0.5, 0.9 and 0.95. (c) Late in training, zero-advantage groups are 12–17% of a step under ArtRL and 38–47% under fixed-task RL. Roughly how many more gradient-bearing groups per step does ArtRL get?'
+    covers:
+      - '(a) Identical rewards make Rᵢ − mean = 0 for every i; std is 0, so with ε > 0 each Âᵢ = 0 and the policy-gradient term for the group vanishes.'
+      - '(b) P(mixed) = 1 − p¹² − (1 − p)¹²: ≈ 0.9995 at 0.5, ≈ 0.72 at 0.9, ≈ 0.46 at 0.95.'
+      - '(c) Useful share ≈ 83–88% vs 53–62%, about 1.4–1.6× more gradient-bearing groups at equal batch size.'
+      - 'More mixed groups is necessary but not sufficient: the rewritten tasks must also teach real skills and be graded correctly.'
+  - type: mechanism
+    q: 'Why does having a separate verifier author, blind to the reference solution and to the policy''s rollouts, make rewritten tasks more valid than letting the task author write the verifier too? Name the specific failure each piece of hidden information prevents.'
+    covers:
+      - 'A task author that knows S can loosen V until S passes, or encode choices only S makes (over-strict checks).'
+      - 'Hiding S forces V to check what instruction I requires; hiding rollouts stops V from targeting the specific code of all-pass attempts.'
+      - 'Acceptance checks: S must pass V and an untouched workspace must fail V; a mismatch triggers at most two repair rounds, then discard.'
+      - 'InBand score rises from 58.3% to 75.8% when decoupled verification is added (largest single step, §6.5).'
+  - type: ablation
+    q: 'The masked ArtRL run gives the task author only pass counts, no traces and no memory. It tracks full ArtRL until about step 175, then stalls at 32.6% vs 40.2% on Terminal-Bench 2.1. Explain why the gap opens late rather than early, and what the 40% vs 25% statistic on easier rewrites tells you.'
+    covers:
+      - 'Early rewrites are first rewrites, where knowing direction alone is nearly enough; on-target rate gap is 9 points on first rewrites and 16 points on fourth or later.'
+      - 'Without lineage and peer memory the author cannot track how far the live policy has moved, so repeated rewrites drift off target.'
+      - 'Without traces it cannot see where attempts get stuck: 40% of masked easier rewrites remain all-fail vs 25% for ArtRL.'
+      - 'The per-design InBand ablation (43.2 → 52.7 → 58.3 → 75.8%) is offline with a fixed checkpoint and LLM audit, not full RL runs.'
+  - type: critique
+    q: 'ArtRL reports 40.2% on Terminal-Bench 2.1 for Qwen3.5-9B against 31.0% for fixed-task RL. Identify the two strongest threats to reading this as a gain from online rewriting per se, and design an experiment to isolate each.'
+    covers:
+      - 'Benchmark-shaped drift: a frontier coding agent rewriting terminal tasks may steer toward Terminal-Bench-like requirements despite 13-gram decontamination; test on held-out task families and blind audits of rewrite topics.'
+      - 'Teacher knowledge injection: Claude Opus 5.5 may smuggle its own skills into tasks; compare with an offline-synthesized pool of matched size from the same author, and with the weaker Qwen3.8-27B author (35.1%).'
+      - 'Verifier correctness is checked only via S and empty-workspace tests, not by humans; sample rewritten tasks for human validity audit.'
+      - 'Seed screening alone already lifts fixed-task RL above Tmax-9B, so seed quality is a confound when comparing to other systems.'
+  - type: design
+    q: 'You run GRPO on 2,000 SWE-style repository tasks with a 7-minute step and a 30-minute median rewrite time, and a budget for an external coding agent equal to roughly 5% of GPU cost. Design an ArtRL-style loop, including how you keep training non-blocking and how you detect bad rewrites before they corrupt rewards.'
+    covers:
+      - 'Async workers with a signal queue and versioned task store; a task trains on its old version until the revision is published (ArtRL: next draw about 39 steps later, 99% of rewrites ready).'
+      - 'Prioritize the queue (e.g., all-fail tasks with suspected verifier defects first) when rewrites outnumber worker capacity.'
+      - 'Decoupled verifier author, S-passes-V and empty-fails-V checks, plus a sampled human or second-model audit.'
+      - 'Monitor zero-advantage share, on-target rate per rewrite round, and a reward-hacking probe such as Impossible-LiveCodeBench.'
+  - type: research
+    q: 'The authors argue ArtRL works because of asymmetric context: the task author sees traces and memory the policy does not. Propose a study testing whether a weaker task author with richer context can match a stronger author with less context.'
+    covers:
+      - 'Hypothesis: on-target rate depends more on trace/memory access than on author capability, at least for easier rewrites.'
+      - 'Grid of author model (Opus 5.5, GPT-5.6, Qwen3.8-27B) by context (pass counts only, traces, traces plus memory), measured first on InBand-Eval and then in short RL runs.'
+      - 'Paper evidence: Qwen3.8-27B easier rewrites match Opus but harder ones are often already solved; harder rewrites may need author capability.'
+      - 'Falsified if the weak author with full context stays below the strong masked author on harder rewrites and final benchmark score.'
+---
+
+**TL;DR.** In GRPO-style agentic RL, a task the policy always solves or always fails gives **zero advantage and zero gradient**. ArtRL ([arXiv 2612.21970](https://arxiv.org/abs/2612.21970), submitted **December 14, 2026**) turns those dead groups into a rewrite signal: a coding agent reads the 12 rollouts and edits the task's instruction, environment, reference solution and verifier to move it back to the policy's edge. With **RL only on 1,235 seed tasks**, Qwen3.5-9B goes from **22.2% to 40.2%** on Terminal-Bench 2.1, against 31.0% for RL on the same fixed tasks. Curated **December 18, 2026 (IST)**. **First pass:** read the zero-advantage derivation, the four designs, and the ablation table; skip the per-harness and math-transfer details.
+
+## Why fixed task pools stall
+
+A task $x=(E,I,V,S)$ bundles an environment (container + workspace), an instruction, a hidden verifier, and a reference solution proving solvability. GRPO samples $k$ attempts and normalises each binary reward within the group:
+
+$$\hat A_i=\frac{R_i-\operatorname{mean}(R_1,\dots,R_k)}{\operatorname{std}(R_1,\dots,R_k)+\epsilon}.$$
+
+**Worked derive.** If all 12 attempts pass, every $R_i=1$, the mean is 1, each numerator is 0, and $\hat A_i=0$ for all $i$. The same holds for all-fail. The group contributes nothing to $\sum_i \hat A_i \nabla\log\pi_\theta(\cdot)$. Only **mixed** groups move the policy. With per-attempt solve probability $p$, a group is mixed with probability $1-p^{k}-(1-p)^{k}$:
+
+| solve prob. $p$ | 0.05 | 0.2 | 0.5 | 0.9 | 0.95 |
+|---|---|---|---|---|---|
+| P(mixed), $k=12$ | 0.46 | 0.93 | ≈1.00 | 0.72 | 0.46 |
+
+As training proceeds, easy tasks drift to $p\to1$ and hard (or broken) tasks sit at $p\approx0$. DAPO's **dynamic sampling** drops those groups and oversamples to fill the batch; offline filtering removes them before training. Neither can *create* difficulty the pool lacks or repair a broken verifier. ArtRL changes the tasks instead.
+
+## The loop
+
+```text
+policy rollouts (12 per task) ──> all-pass or all-fail?
+            │ no: normal GRPO update            │ yes: rewrite signal (task, direction, traces)
+            ▼                                    ▼
+      trainer keeps going            task author: edit E, I, S  (sees traces + memory)
+                                     verifier author: write V   (blind to S and traces)
+                                     check: S passes V, empty workspace fails V
+                                     ≤2 repair rounds, else discard
+                                                 │
+                                     hot-swap revision on next draw of the task
+```
+
+Four designs, each targeting one failure mode of a careless rewrite:
+
+| Design | Property it buys | What it does |
+|---|---|---|
+| Trace-guided rewriting | **substantive** | Harder: add a real requirement the shared passing strategy fails (e.g., checksum code that breaks under GCC strict aliasing at -O2/-O3). Easier: add guidance or scaffolding where traces stall (e.g., pre-build CLI, leave only a streaming stub), never the tested step. |
+| Two-level task memory | **on target** | *Lineage*: the task's past revisions and their outcomes. *Peer*: other currently mixed tasks with one pass and one fail trace. Sets how far to move difficulty. |
+| Decoupled verification | **valid** | A second agent writes $V$ from $E$, revised $I$ and the old $V$, never seeing $S$, rollouts or memory. |
+| Asynchronous task refresh | **non-blocking** | Workers fed by a signal queue; training uses the old version until the new one is published. |
+
+Rewrites take a median of **13 minutes** (90th percentile 28) against a **7-minute** RL step, so a synchronous loop would stretch the median step to **33 minutes**. Asynchronously, the median step is **416.5 s vs 419.6 s** for fixed-task RL; a revised task is next drawn about 39 steps (about 4 hours) later and 99% of rewrites finish in time. The authors estimate the coding-agent API cost at about **5%** of GPU plus sandbox cost (their estimate, Appendix N). The default task and verifier authors are Claude Opus 5.5 in Claude Code.
+
+## Results (Terminal-Bench 2.1, avg@5 over 89 tasks)
+
+| Policy | Base | Fixed-task RL | ArtRL | Gain ratio $\frac{\text{ArtRL}-\text{base}}{\text{Fixed}-\text{base}}$ |
+|---|---|---|---|---|
+| Qwen3.5-9B | 22.2 | 31.0 | 40.2 | 18.0 / 8.8 ≈ **2.05** |
+| Qwen3.5-35B-A3B | 31.7 | 39.6 | 46.1 | 14.4 / 7.9 ≈ 1.82 |
+| Qwen3.5-122B-A10B | 42.9 | 50.8 | 56.0 | 13.1 / 7.9 ≈ 1.66 |
+
+The 122B run stops at step 200 for compute reasons. Tmax-9B, trained on 15K tasks, scores **26.5%** under the authors' protocol, a gain of 4.3 points vs ArtRL's 18.0 (≈4.2×). Offline difficulty filtering, which drops 631 of the 1,235 seeds, ends at 30.3%. Note the fixed-task baseline already beats Tmax-9B; the authors attribute this to their seed screening, so **seed quality is part of the result**.
+
+Training dynamics explain the gap. Late in training, zero-advantage groups take **12–17%** of each step under ArtRL vs **38–47%** under fixed-task RL. That is roughly 1.4–1.6× more gradient-bearing groups at the same batch size. On 122B, ArtRL trajectories grow from about 32 to 56 turns (fixed-task: 44) as harder rewrites demand longer horizons.
+
+Transfer (9B): SWE-bench Pro V2 **57.2%** vs 54.1% fixed vs 40.3% base; AutomationBench full pass 21.7% vs 16.2% vs 10.6%; under four unseen harnesses ArtRL leads fixed-task RL by 5–11 avg@5 points. On Impossible-LiveCodeBench, ArtRL passes none of the unsolvable tasks and attempts hacks least often, while keeping the highest no-hack pass rate (74.0%). The authors credit trace-guided rewriting: a hack that passes a whole group is visible in the traces and can be repaired.
+
+## Ablations
+
+| Variant (Qwen3.5-9B) | Metric | Value |
+|---|---|---|
+| Base rewrite pipeline | InBand score (offline) | 43.2% |
+| + trace-guided rewriting | InBand | 52.7% |
+| + two-level memory | InBand | 58.3% |
+| + decoupled verification | InBand | 75.8% |
+| Masked author (pass counts only) | TB 2.1 avg@5 | 32.6% (vs 40.2%) |
+| GPT-5.6 as coding agent | TB 2.1 avg@5, step 300 | 37.1% |
+| Qwen3.8-27B as coding agent | TB 2.1 avg@5, step 300 | 35.1% |
+
+InBand-Eval rewrites the same stalled tasks with each pipeline variant. A fixed checkpoint attempts each rewrite 12 times, and a rewrite counts if 1–11 attempts pass and a blind LLM audit judges it substantive and valid. The masked run matches ArtRL until about step 175, then stalls. Its on-target rate trails by 9 points on first rewrites and 16 on fourth or later. 40% of its easier rewrites stay all-fail, vs 25% for ArtRL. The weaker open-weight author makes good easier rewrites, but its harder ones are often already solved. In practice, making tasks harder is the difficult direction.
+
+## Caveats and what remains unproven
+
+- **Verifier correctness.** Validity is enforced by S-passes-V and empty-fails-V, not by human review. A verifier can still be wrong in ways both checks miss, and the 61.1% SWE-bench Verified flag rate the authors cite shows how common over-strict tests are.
+- **Benchmark-shaped drift.** A frontier agent rewriting terminal tasks could steer the pool toward Terminal-Bench-style requirements. The 13-gram decontamination check does not rule out topical drift. Held-out transfer results help, but no audit of rewrite topics is reported.
+- **Teacher dependence and cost.** Results rely on Claude Opus 5.5 as author; the 5% cost figure is the authors' estimate, and an external API is a reproducibility dependency.
+- **Ablation strength.** The per-design ablations are offline InBand scores judged partly by an LLM; only the masked variant and author swaps are full RL runs, each a single seed.
+- **Seed quality.** Seeds come from cleaned CalibForge; how much of the result survives noisier seeds (as in Tmax-15K) is not shown.
+
+## Connections
+
+- [DAPO](/learning-stack/rl/reasoning/dapo/): dynamic sampling discards zero-advantage groups; ArtRL rewrites them.
+- [Agentic data scaling](/learning-stack/rl/frontier/agentic-data-scaling/): environments × tasks × rollouts axes; ArtRL adds a fourth knob, *task revision over time*.
+- [ZGCM-1.5 and benchmaxxing](/learning-stack/rl/frontier/zgcm-benchmaxxing/): environment–task self-improvement and its evaluator-shift failure mode, relevant to the drift caveat.
+- [Environments map](/learning-stack/agents/environments/environments-map/) and [EnvOpt](/learning-stack/agents/environments/envopt/): how executable environments are built and tied to behavioural diagnosis.
+- [ImpossibleBench](/learning-stack/rl/reward-hacking/impossiblebench/): the impossible-task idea behind the reward-hacking probe.

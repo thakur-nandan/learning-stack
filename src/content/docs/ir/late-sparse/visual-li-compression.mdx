@@ -1,0 +1,153 @@
+---
+title: 'Already Compressed: projection heads spend the index-compression budget'
+description: Across 11 visual late-interaction checkpoints, those that store raw hidden states lose very little under 1-bit binarization (certified within 0.01 nDCG@10 on ViDoRe), while those with a linear projection head lose more.
+sidebar:
+  label: Projection heads vs compression
+paper:
+  kind: paper
+  authors: Michal Průšek, Matyáš Veselý, Jiří Franc
+  year: 2026
+  arxiv: '2612.28349'
+  links:
+    paper: https://arxiv.org/abs/2612.28349
+    code: https://github.com/michalprusek/Compression
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colpali, ir/late-sparse/colbertv2]
+  tags: [late-interaction, visual-document-retrieval, binarization, index-compression, pca, non-inferiority, multiple-comparisons]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Index bytes per page are n_d × d × b. Head-less ColEmbed stores 763 patch vectors of 4,096 dims at int8. (a) Compute KB per page native and after 1-bit binarization, and the 150k-page index sizes in GB (10⁹ bytes). (b) After uncentered PCA to 1,024 directions then binarization, what is the per-page size and compression ratio? (c) Compare with ColPali''s native index at 1,031 patches × 128 dims × int8.'
+    covers:
+      - '(a) 763 × 4,096 = 3,125,248 B ≈ 3,052 KB; binarized ÷8 ≈ 381 KB; at 150k pages ≈ 469 GB native and ≈ 59 GB binarized.'
+      - '(b) 763 × 1,024 / 8 = 97,664 B ≈ 95.4 KiB per page, 4,096 × 8 / 1,024 = 32× smaller, with nDCG@10 unchanged at 0.635 on ViDoRe.'
+      - '(c) 1,031 × 128 = 131,968 B ≈ 128.9 KiB, versus 97,664 B ≈ 95.4 KiB for 32×-compressed ColEmbed, so ColEmbed is about 26% smaller and also scores higher (nDCG@10 0.635 vs 0.473).'
+      - 'Width alone does not set size: patches per page vary from about 763 to 2,270 across checkpoints.'
+  - type: derive
+    q: 'The study corrects 344 one-sided non-inferiority tests (margin δ = 0.01 nDCG@10, family α = 0.05) with Bonferroni. (a) What is the per-test level, and roughly what one-sided z multiplier does it imply under a normal approximation compared with an uncorrected test? (b) Binarized ColEmbed on ViDoRe (2,419 queries) has mean loss −0.0008 and corrected upper bound 0.0047. Back out the implied standard error and per-query standard deviation of the loss.'
+    covers:
+      - '(a) 0.05 / 344 ≈ 1.45 × 10⁻⁴; z ≈ 3.62 vs 1.645 uncorrected, so bounds are about 2.2× wider.'
+      - '(b) 0.0047 − (−0.0008) = 0.0055 = 3.62 × SE, so SE ≈ 0.0015 and σ ≈ 0.0015 × √2419 ≈ 0.075 (normal approximation; the paper uses a sign-flip randomization test).'
+      - 'Certification needs mean loss + z·SE below 0.01, so a recipe with true loss 0.007 can fail to certify through lack of power, not inferiority.'
+      - 'Bonferroni was chosen over Holm so each test has one fixed level that inverts into simultaneous confidence bounds.'
+  - type: mechanism
+    q: 'Why does a learned or random linear projection head from roughly 2,000–4,000 dims down to 128 leave less room for sign binarization, even though the head''s output is used directly in MaxSim? Use the paper''s fixed-width comparison of random projection, first coordinates and PCA to support your answer.'
+    covers:
+      - 'Each sign bit carries at most one bit; with high width, many redundant coordinates average out sign quantization error (error shrinks roughly like 1/√d for randomly rotated vectors).'
+      - 'A head narrows to 128 dims before indexing, removing that redundancy; the post-hoc compressor has little left to drop.'
+      - 'At fixed 128 dims, ColEmbed loses 0.26 (random projection), 0.047 (first coordinates), 0.015 (PCA) to binarization: which directions survive also matters, not width alone.'
+      - 'PCA-128 on ColPali''s hidden state loses 0.004 vs 0.019 for its released 128-dim head; most released heads are mostly random base matrices plus small low-rank updates.'
+  - type: ablation
+    q: 'Two within-checkpoint interventions isolate the head: truncating head-less ColEmbed to 128 dims, and bypassing the head of four projected checkpoints. Predict and explain the outcome of each, and state what the bypass does to bytes per page for ColModernVBERT (hidden width 768) vs its native 128-dim int8 index.'
+    covers:
+      - 'ColEmbed-d128 binarization loss rises to 0.047 on ViDoRe (from −0.001), 0.063 on MMDocIR, 0.065 on slides, all Fail: imposing a bottleneck removes headroom with vendor and training unchanged.'
+      - 'Bypassed ColModernVBERT, ColPali, ColSmol and ColNomic all certify under binarization on ViDoRe (losses −0.008 to 0.004).'
+      - 'Break-even: d/8 bytes vs 128 bytes per token, so bypass is smaller when d is under 1,024; ColModernVBERT 768/8 = 96 B, 75% of native bytes, and +0.036 nDCG@10.'
+      - 'Bypass was run on ViDoRe at 19k pages only, and none of the bypassed heads was fully trained.'
+  - type: critique
+    q: 'The headline claim is that the presence of a projection head predicts compression headroom. What confound remains in the head-less vs projected comparison, how far do the within-checkpoint interventions address it, and what experiment would close the gap?'
+    covers:
+      - 'All three head-less checkpoints are NVIDIA''s and differ from projected ones in training recipe and width, so vendor/training is confounded with the head.'
+      - 'Truncation and bypass vary storage within one checkpoint, which addresses vendor, but bypass covers only four heads none fully trained, and only ViDoRe at 19k pages.'
+      - 'Removing Tomoro''s two fully trained heads is untested; PCA-320 vs Tomoro''s head is inconclusive.'
+      - 'Close it by training heads of several widths on one backbone (with and without binarization-aware loss) and certifying each on multiple corpora.'
+  - type: design
+    q: 'You must serve 150k visually rich pages with under 100 GB of index and lose at most 0.01 nDCG@10 versus native. You can choose ColEmbed (head-less, 4,096-d) or ColNomic (projected, 128-d, 2,270 patches). Propose a deployment recipe and a validation plan.'
+    covers:
+      - 'ColEmbed binarized: about 381 KB/page ≈ 59 GB, certified at 8× on ViDoRe; PCA-1,024 then binarize ≈ 95 KB/page ≈ 15 GB with unchanged nDCG@10 on one corpus.'
+      - 'ColNomic native ≈ 284 KB/page ≈ 44 GB; its best certified ratio is 4× (EigQ-2) but nDCG@10 is lower (0.611 vs 0.635).'
+      - 'Fit PCA/codebooks on the target corpus without queries; cross-corpus fitting shifted losses up to 0.03 for codebooks.'
+      - 'Certify with a one-sided non-inferiority test on in-domain judged queries, re-certify after corpus change or growth, and check clustered dependence.'
+---
+
+**TL;DR.** Visual late-interaction retrievers (ColPali family) store one vector per image patch, so their indexes are big. This study ([arXiv 2612.28349](https://arxiv.org/abs/2612.28349), submitted **December 17, 2026**) shows that how much an index can be compressed *after* training depends mostly on one architectural fact: whether the checkpoint ends in a **linear projection head**. Across 11 checkpoints and 3 corpora, 1-bit binarization (1/8 of int8) costs **head-less** checkpoints at most **0.0043** nDCG@10. **Projected** ones lose **0.007–0.048**. Losses are certified against a 0.01 margin with 344 Bonferroni-corrected non-inferiority tests. Curated **December 18, 2026 (IST)**. **First pass:** read the index-size arithmetic, Table 2 (binarization verdicts), and the deployment recipe; skip the EigQ/ResQ method details.
+
+## Why the index is large
+
+MaxSim scores a page as $S(Q,D)=\sum_i \max_j \langle \mathbf q_i,\mathbf d_j\rangle$. Any patch can be the best match for some query token, so every patch vector is kept. Bytes per page:
+
+$$\text{bytes} = n_d \cdot d \cdot b,$$
+
+with $n_d$ patches, $d$ stored dims, $b$ bytes per coordinate ($b=1$ int8, $b=1/8$ for sign bits). Every compression method shrinks one factor. Pooling and pruning shrink $n_d$, PCA shrinks $d$, and quantization shrinks $b$.
+
+**Worked example** (patch counts from the paper's Table 1; KB = 1,024 B, GB = 10⁹ B):
+
+| Checkpoint | $n_d$ | $d$ | int8 KB/page | binarized KB/page | 150k pages, int8 → bin |
+|---|---|---|---|---|---|
+| ColEmbed (head-less, 8B) | 763 | 4,096 | 763·4096 ≈ 3,052 | ≈ 381 | ≈ 469 GB → 59 GB |
+| ColPali v1.3 (projected) | 1,031 | 128 | ≈ 129 | ≈ 16 | ≈ 20 GB → 2.5 GB |
+| ColNomic 7B (projected) | 2,270 | 128 | ≈ 284 | ≈ 35 | ≈ 44 GB → 5.4 GB |
+
+A single-vector bi-encoder costs about 8 KB per page at fp16. Note that width alone does not set size: the six 128-d checkpoints differ more than twofold in patches per page.
+
+## The core idea: the head already compressed it
+
+```text
+backbone hidden state (768–4,096 d)
+     │                         │
+     │ head-less: store it     │ projected: linear head → 128 or 320 d, store that
+     ▼                         ▼
+ lots of redundancy        redundancy already spent
+ → sign bits lose ~0       → sign bits lose 0.007–0.048
+```
+
+Intuition: a sign bit throws away magnitude. With many correlated coordinates, sign errors average out in the dot product. For randomly rotated vectors, the similarity error of 1-bit codes shrinks roughly as $1/\sqrt d$. A head that maps 2,048 dims to 128 has already removed most of that redundancy, so the next compressor has little left to remove. The authors call the remaining budget **headroom**: how much further the uncompressed index can shrink and still certify within the margin.
+
+Which directions survive also matters, not only width. Cut ColEmbed to 128 dims and binarize (ViDoRe, 19k pages):
+
+| 128-d reduction of ColEmbed | binarization loss |
+|---|---|
+| random orthogonal projection | 0.26 |
+| first 128 coordinates | 0.047 |
+| uncentered PCA-128 | 0.015 |
+| ColPali released head (for comparison) | 0.019; PCA-128 on its hidden state: 0.004 |
+
+Most released heads are weakly trained. Only Tomoro's two heads were trained in full. Five heads are a base matrix, documented as random initialization for four, plus a rank-32 update, and ColSmol's head equals its untrained initialization. PCA at the head's width retrieves within 0.003 of the released head, or better, in all five comparisons.
+
+## Certifying "no worse than", with 344 tests
+
+A non-significant ordinary test may just mean low power. The paper therefore uses a **one-sided non-inferiority test**: reject $H_0: \mathbb E[d_q]\ge\delta$ in favour of $\mathbb E[d_q]<\delta$, with $\delta=0.01$ and $d_q$ the per-query nDCG@10 loss against the checkpoint's own int8 index. The test is a paired sign-flip randomization test on $d_q-\delta$ ($10^5$ flips, re-run with $10^7$ near the threshold). All 344 tests form one family corrected by **Bonferroni** rather than Holm, so each test gets one fixed level that inverts into simultaneous upper bounds.
+
+**Derive.** Per-test level $=0.05/344\approx1.45\times10^{-4}$. Under a normal approximation, the one-sided multiplier rises from 1.645 to about 3.62, so bounds are about 2.2× wider. For binarized ColEmbed on ViDoRe, the loss is −0.0008 and the bound is 0.0047. That implies an SE of about 0.0055/3.62 ≈ 0.0015 and, with 2,419 queries, a per-query SD of about 0.075. "Pass" means the bound is under 0.01. "Fail" means a mirrored lower bound is above 0.01. Anything else is inconclusive, and **not certified is not the same as worse**. A certificate bounds the mean, not every query. Under certified binarized ColEmbed, 23% of queries score lower, by 0.07 on average, and about as many gain.
+
+## Results
+
+Binarization (8×) verdicts, ViDoRe v3 at 19k pages (Table 2):
+
+| Group | Loss range | Verdicts |
+|---|---|---|
+| Head-less (ColEmbed, NemoRet, ColEmbed-4B) | −0.0008 to 0.0024 | all Pass |
+| Projected 320-d (Tomoro-8B/4B) | 0.007–0.0085 | inconclusive / nominal |
+| Projected 128-d (6 checkpoints) | 0.011–0.038 | inconclusive or Fail |
+| ColEmbed truncated to 128 | 0.047 | Fail |
+
+On MMDocIR and slides, head-less checkpoints lose 0.000–0.004 and projected ones 0.012–0.048. Before embedding the slides, the authors predicted that exactly the head-less checkpoints would certify; 10 of 11 predictions held. From 19k to 150k pages, binarization loss moves by less than 0.003.
+
+The largest certified ratio on ViDoRe is **2.7–6.3×** for projected checkpoints (EigQ-3, EigQ-2, or bin+8 for Tomoro-8B) vs **8×** for every head-less one. **Bypassing the head** means re-embedding to store the hidden state the head reads. Binarization of the bypassed states then certifies for all four bypassed checkpoints (tested outside the 344-test family), with losses from −0.008 to 0.004. Since $d/8 < 128$ whenever $d < 1024$, ColModernVBERT (768) and ColSmol (960) end up **smaller and better** than their released native indexes: 75% of the bytes with +0.036 nDCG@10, and 94% with +0.014. On ColEmbed, **uncentered PCA to 1,024 then binarize gives 32× (≈95 KB/page) at unchanged nDCG@10 0.635**. PCA-512 reaches 64× but certifies only in its own three-test family.
+
+Less headroom does not mean a bigger final index, though. Certified projected indexes end at 47–106 KB/page vs 238–676 KB for binarized head-less ones.
+
+## Practical recipe
+
+1. Check the weights: head-less → binarize (8×), and try uncentered PCA before binarizing.
+2. Projected → expect 2.7–6.3× certified; try re-embedding without the head and binarizing.
+3. Fit PCA or codebooks on the target corpus; fits from another corpus shifted losses by up to 0.0062 (PCA) and 0.03 (codebooks).
+4. Certify on the target corpus, and re-certify after a corpus change or growth beyond the tested range.
+
+## Caveats
+
+- **Vendor confound.** All three head-less checkpoints are NVIDIA's. The truncation and bypass interventions help, but bypass was run only on ViDoRe at 19k pages, on four heads that were not fully trained.
+- **Scope.** The study uses exhaustive MaxSim only, with no ANN or PLAID-style search and no retraining, and claims nothing beyond 150k pages.
+- **Approximate certificates.** Sign-flip validity needs flip-invariance; clustered flips give 79 vs 86 certificates. The slides queries are VLM-generated with one gold slide each.
+- **Unexplained mechanism.** Why heads binarize worse than PCA at equal width is open. The sign-code/outlier-dimension hypothesis is untested.
+
+## Connections
+
+- [ColPali](/learning-stack/ir/late-sparse/colpali/): the 128-d projected design this paper stress-tests.
+- [ColBERTv2](/learning-stack/ir/late-sparse/colbertv2/) and [PLAID](/learning-stack/ir/late-sparse/plaid/): residual compression and centroid search for text late interaction, outside this paper's exhaustive-scoring scope.
+- [Count Bytes, Not Vectors](/learning-stack/ir/late-sparse/count-bytes-not-vectors/): byte-matched comparisons of bits vs vector count.
+- [Granite Vision R2](/learning-stack/ir/late-sparse/granite-vision-r2/): storage accounting for compact page-token MaxSim.
+- [Fixed-quality ANN](/learning-stack/ir/eval/fixed-quality-ann/): non-inferiority testing for retrieval efficiency claims.

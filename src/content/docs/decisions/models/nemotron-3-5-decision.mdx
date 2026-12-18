@@ -59,7 +59,32 @@ NVIDIA's card reproduces independent results for **NVFP4 packed throughput**, no
 
 The card warns that returned confidence is **not** calibrated correctness. Test both layouts on the same labeled requests before switching, and measure if any loss is concentrated in rare classes or long states rather than assuming batching is a harmless optimization.
 
+## December update: learning when to hand off a coding task
+
+NVIDIA's **December 17, 2026** [handoff fine-tuning post](https://huggingface.co/blog/nvidia/nemotron-decide-handoff) (curated December 18 IST) turns the decision model into a **one-way router**: a capable coding model starts, and after every tool turn the decision model scores READY versus NOT_READY. Once READY clears a threshold, NVIDIA's [Switchyard](https://github.com/NVIDIA-NeMo/Switchyard) sends the full history to a cheaper model for the rest of the task.
+
+**Labels come from hindsight, inputs do not.** A larger teacher read 1,727 completed trajectories (1,338 SWE-rebench tasks) and marked the earliest turn, if any, at which a smaller model could take over. If turn 9 qualified, turns 1–8 became NOT_READY and turn 9 onward READY; if no turn qualified, every turn stayed NOT_READY, so keeping the capable model is also a learnable outcome. Each training example shows only the history up to that turn, so the router must predict the teacher's hindsight label from partial evidence. After task-level splitting and length filtering, 52,260 balanced examples trained a rank-16 LoRA in accuracy mode, with the decision head frozen.
+
+| Validation (13,367 decisions, teacher agreement) | Accuracy | READY precision | READY recall |
+|---|---|---|---|
+| Base model | 76.00% | 86.57% | 74.90% |
+| Fine-tuned | 86.95% | 91.98% | 87.67% |
+
+**Live coding results (vendor-reported, few passes):**
+
+| Benchmark | Routing | Solve rate | Actor API cost per pass |
+|---|---|---|---|
+| Terminal-Bench 2.1, 89 tasks, 2 passes, threshold 0.5 | Capable model only | 77.53% (69 tasks) | USD 51.58 |
+| | Fine-tuned handoff | 78.65% (70 tasks on average) | USD 28.79, **44.2% lower** |
+| DeepSWE 1.1, 113 tasks, 3 passes | Capable model only | 69.03% | USD 101.16 |
+| | Handoff, threshold 0.9 | 66.08% | USD 61.69, **39.0% lower** |
+
+Read the tables with three cautions. First, a one-task difference over two passes is parity, as the authors say, not a gain. Second, both live runs used an adapter trained on an **internal** Nemotron 3.5 Decision whose base weights differ from the public release. Third, the router has its own bill: at threshold 0.9 on DeepSWE it was called 22.3 times per run and read about 733,000 input tokens, versus 12.1 calls and 261,000 tokens at 0.5, because each call rereads the growing history. That router cost is not included in the actor API spend.
+
+**Why the threshold matters.** Raising it from 0.5 to 0.9 delayed the median handoff from tool turn 12 to turn 20. The cheap model then handled 72.9% of requests but only 15.4% of actor spend. Handing off too early leaves unresolved uncertainty to the weaker model: at 0.6, the solve rate fell to that of the efficient model alone at more than twice its cost. The READY score is a tunable operating point, not a calibrated probability of task success, and the teacher's hindsight label can itself be wrong.
+
 ## Connections
 
 - [Jina Decision v1](/learning-stack/decisions/models/jina-decision-v1/) reuses an unchanged causal prefix instead of changing a bidirectional mask.
 - [Decision-model landscape](/learning-stack/decisions/models/landscape/) separates license, attention, latency and pricing claims.
+- [Collaboration versus routing](/learning-stack/agents/multi-agent/collaboration-routing/) asks when a one-way handoff loses information a collaborator would keep.

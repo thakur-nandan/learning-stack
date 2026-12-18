@@ -1,0 +1,92 @@
+---
+title: 'Mistral 5 Nano and Flash: a 95B MoE that fits on one GPU'
+description: Mistral's preview NemoChonk MoEs (95.2B/6.7B-active Nano, 422.1B/24.1B-active Flash), jointly pretrained with NVIDIA, read as an exercise in active-versus-resident parameters and vendor-reported evals.
+sidebar:
+  label: Mistral 5 (NemoChonk)
+paper:
+  kind: blog
+  authors: Mistral AI (pretraining jointly with NVIDIA Nemotron)
+  year: 2026
+  links:
+    blog: https://mistral.ai/news/mistral-5/
+    site: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview
+  track: pretraining
+  tier: extended
+  era: frontier
+  prereqs: [pretraining/architecture/moe-handbook, pretraining/optimization/muon]
+  tags: [mistral, nvidia, moe, mxfp4, linear-attention-hybrid, mtp, open-weights, artificial-analysis, license]
+  minutes: 15
+  rubric: { F: 0, S: 2, L: 1, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Mistral 5 Nano has 95.2B total and 6.7B active parameters and ships in MXFP4. Assume every weight costs 4.25 bits (4-bit elements plus one 8-bit scale per 32 values). Estimate resident weight memory, compare it with an 80 GB H100 and with FP8 storage, and estimate per-token weight reads at batch size one. What does the remaining headroom have to hold?'
+    covers:
+      - '95.2B × 4.25 / 8 ≈ 50.6 GB (≈47 GiB), leaving roughly 29 GB on an 80 GB H100.'
+      - 'At FP8 (1 byte/param) weights alone are ≈95 GB, above 80 GB, so an FP8 copy fits an H200 (141 GB) but not a single H100.'
+      - 'Per-token reads at batch one touch only active weights: 6.7B × 4.25 / 8 ≈ 3.6 GB, about 14× less than reading all weights.'
+      - 'Headroom must hold KV/recurrent state for up to 1M-token contexts, MTP draft state, activations and runtime buffers; mixed-precision layers break the uniform-4.25-bit assumption.'
+  - type: mechanism
+    q: 'Explain why a sparse MoE with 512 routed experts (top-10) plus a shared expert can have compute per token close to a ~7B dense model yet still need memory for all ~95B parameters. What changes when the serving batch grows?'
+    covers:
+      - 'Each token runs attention/linear-attention, the shared expert and 10 of 512 routed experts per MoE layer, so FLOPs scale with active parameters (~2 × 6.7B per token).'
+      - 'Different tokens route to different experts, so every expert must stay resident; total parameters set memory, active parameters set FLOPs.'
+      - 'At batch one, decode is bandwidth-bound and only active weights are read; at large batch, the union of selected experts covers most experts, so weight traffic approaches the full model.'
+      - 'This is why 7% active (6.7 / 95.2) is a cost claim about compute, not about memory.'
+  - type: critique
+    q: 'Flash scores 40.4 versus 40.6 for DeepSeek V4.1 Flash 1214 on the Artificial Analysis Intelligence Index, yet trails it 43.1 versus 49.0 on the Coding Agent Index, while Mistral''s own 200-PR monorepo eval shows 77%. Explain what each number can and cannot support, and design the evaluation you would run before choosing Flash for a coding-agent product.'
+    covers:
+      - 'The Intelligence Index is a weighted composite; weights are a choice (Hamel Husain calls them arbitrary), so a 0.2-point gap is not a ranking and composites hide subscore trade-offs.'
+      - 'Coding Agent Index numbers use different harnesses (Mistral Vibe vs DeepSeek harness vs OpenCode), confounding model and scaffold.'
+      - 'The monorepo eval is internal, vendor-run and specific to Mistral''s codebase; held-out from training but not independently audited.'
+      - 'Own eval: sample real tasks from your repo, fix one harness, run repeated seeds, report pass rate with intervals, tokens, latency and cost per solved task.'
+---
+
+**TL;DR.** On **December 17, 2026**, Mistral [announced](https://mistral.ai/news/mistral-5/) preview open weights for **Mistral 5 Nano** and **Mistral 5 Flash** (the "NemoChonks"). Nano is a **95.2B-total / 6.7B-active** MoE that the [model card](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) says runs on **one H100 or H200**. Flash has **422.1B total / 24.1B active** parameters, per its [card](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview). Both were pretrained from scratch jointly with NVIDIA through the Nemotron Coalition and post-trained by Mistral. Both have 1M-token context and take text and image input. Curated **December 18, 2026 (IST)**. **First pass:** the memory derivation and the "novel vs claimed" table. All benchmark numbers below are **vendor-reported**. AA index scores are labelled "run by Artificial Analysis" but come via Mistral's card.
+
+## Active vs total: why 95B fits on one GPU
+
+**Intuition.** In an MoE, each token visits only a few experts, so *compute* follows the **active** count. Any token might pick any expert, so *memory* must hold the **total** count. Nano is 6.7 / 95.2 ≈ **7% active**; Flash is 24.1 / 422.1 ≈ **5.7%**.
+
+**Memory derivation.** *Assumption:* every weight is stored as MXFP4, meaning 4-bit elements plus one shared 8-bit scale per block of 32, which comes to **≈4.25 bits/param**. Real checkpoints often keep embeddings or some layers at higher precision, so treat this as a lower bound.
+
+| Quantity | Nano estimate |
+|---|---|
+| Resident weights, MXFP4 | 95.2B × 4.25 / 8 ≈ **50.6 GB** |
+| Same at FP8 (1 byte) | ≈ 95.2 GB, which **does not** fit an 80 GB H100 |
+| H100 headroom at MXFP4 | ≈ 29 GB for KV/state, MTP drafts, activations |
+| Weights read per token, batch one | 6.7B × 4.25 / 8 ≈ **3.6 GB** |
+
+The card lists precision **MXFP4** but hardware "1x H100 or 1x H200 (FP8)". The arithmetic suggests the FP8 note applies to H200. Flash's card gives no precision. It lists **8×H100, 4×H200, 2×B200 or 2×B300**. At the same 4.25 bits, Flash would need about 224 GB of weights.
+
+## What the cards say, and what is new
+
+| Component (card "Model Provenance") | Status |
+|---|---|
+| **72 sublayers** (Nano) / **92 sublayers** (Flash) | Stated; layer types not broken down |
+| **512 routed experts, top-10, plus a shared expert** | Stated; fine-grained MoE in the DeepSeekMoE lineage |
+| **"Shortcut MoE"** | Named only, not defined |
+| **MTP trained from scratch**; vLLM serves 3-token MTP speculation | Stated |
+| **"GDP linear-attention hybrid"** | Named only; ratio and design not given |
+| **Muon**, with AdamW for "the router" (Nano) / "the GDP router" (Flash), at **MXFP8** | Stated; wording differs between cards |
+| **Two-phase 70/30 data curriculum** | Stated; no data mixture disclosed |
+
+The new part is the **combination at scale**: Muon plus MXFP8 pretraining, an MoE with linear attention, MTP and a cross-lab joint run. None of it comes with ablations, token counts or loss curves. Read it as a spec sheet, not a training report.
+
+## Evaluations: read the labels
+
+- **AA Intelligence Index v5.0.2** (third-party composite, vendor-reported): Nano (Max effort) **35.7**, versus Inkling 2 Small 30.7, Qwen4 35B A3B 24.7 and Qwen3.8-Flash-Next 28.2. Flash **40.4** versus DeepSeek V4.1 Flash 1214 **40.6**. Hamel Husain's [December 17 post](https://hamel.dev/blog/posts/benchmarks/) calls this index nine benchmarks with **arbitrary weights**, so treat a 0.2-point gap as a tie.
+- **AA Coding Agent Index v2.1:** Flash **43.1** versus DeepSeek **49.0**; Nano **31.1** versus GLM-5.3-Flash **36.8**. The composite win does not carry over, and the harnesses differ.
+- **Internal monorepo eval** (vendor-run): 200 merged PRs held out from training. Solve rate went from **6%** (Devstral 2) to **60%** (Mistral Large 4, October) to **77%** (Mistral 5 Flash). It is uncontaminated by design but not externally auditable.
+- **Refusals:** the cards report **97.7–100%** refusal on malicious-cyber subsets of StrongREJECT, JailbreakBench and AgentHarm. The blog lists CyberSecEval 4 instead of AgentHarm. These are preliminary, and **over-refusal on benign security work is not reported**.
+
+## License and caveats
+
+Both models use the **Mistral 5 Ecosystem Open-Weight License**, a modified MIT license. Model-as-a-service businesses, or organizations with annual revenue above USD 1B, need a separate agreement. The card's license counts affiliates toward both the service-business and revenue tests; its testing exception covers **temporary, internal use solely for evaluation**, without making the model or derivatives available to third parties. Read the license itself before benchmarking at a covered organization. These are **previews**: external red-teaming is "ongoing" and no technical report has been published.
+
+## Connections
+
+- [Qwen4-35B-A3B](/learning-stack/pretraining/reports/qwen4-35b-a3b/): the same "sparse compute is not small memory" accounting, with a linear-attention hybrid.
+- [Inkling 2 Small](/learning-stack/pretraining/reports/inkling-2-small/): the AA comparator, a 594B/17B MoE pretrained partly in NVFP4.
+- [DeepSeek V4.1 Flash](/learning-stack/pretraining/reports/deepseek-v4-1-flash/): Flash's closest index rival.
+- [Nemotron-H](/learning-stack/pretraining/reports/nemotron-h/): NVIDIA's hybrid pretraining lineage behind the joint run.
+- [Muon](/learning-stack/pretraining/optimization/muon/) and [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/): background for the optimizer and the linear-attention layers.

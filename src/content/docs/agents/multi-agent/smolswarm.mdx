@@ -1,0 +1,181 @@
+---
+title: 'SmolSwarm: training teammates on their own successful collaborations'
+description: Hugging Face fine-tunes Qwen3.5-9B on filtered message-board trajectories so four agents match sixteen base agents with about 4.8× fewer output tokens.
+sidebar:
+  label: SmolSwarm
+paper:
+  kind: blog
+  authors: Loubna Ben Allal, Lewis Tunstall, Edward Beeching, Carlos Miguel Patiño, Amine Dirhoussi, Leandro von Werra
+  year: 2026
+  links:
+    blog: https://huggingface.co/blog/smolswarm
+    site: https://huggingface.co/HuggingFaceSwarms/SmolSwarm-9B
+    code: https://github.com/huggingface/smol-swarm
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/multi-agent/facts-only-swarms, rl/reasoning/star, rl/reasoning/deepseekmath-grpo]
+  tags: [multi-agent, swarms, self-distillation, sft, message-board, token-efficiency, latency, grpo]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'On AoPS Bench, four SmolSwarm-9B agents reach 76.0% Team@4 with about 75,600 output tokens per problem; sixteen base Qwen3.5-9B agents reach 74.6% with about 360,000. Compute the token-reduction factor, the output tokens per agent in each setup, and accuracy points per 100K output tokens. Then explain which costs this per-problem comparison leaves out and how you would amortize them.'
+    covers:
+      - '360,000 / 75,600 ≈ 4.76, reported as 4.8× fewer output tokens.'
+      - 'Per agent: 75,600 / 4 ≈ 18,900 versus 360,000 / 16 = 22,500, so most of the saving comes from needing fewer agents, not from much terser agents.'
+      - 'Accuracy per 100K output tokens: 76.0 / 0.756 ≈ 100.5 versus 74.6 / 3.6 ≈ 20.7, roughly a 4.9× ratio at about equal accuracy.'
+      - 'Excluded: input/prefill tokens from reading the board and tool outputs, the cost of generating 18,098 trajectories over 4,703 problems, and roughly 13 hours of SFT on one B300.'
+      - 'Amortize one-time data and training cost over the expected number of served problems; the saving is about 284,400 output tokens per problem at this operating point, but output tokens are not the same unit as generation cost including prefill.'
+  - type: mechanism
+    q: 'Why does fine-tuning on collaborative trajectories raise Team@4 (69.8% → 76.0%) while fine-tuning on solo trajectories lowers it (69.8% → 60.6%) even though both raise solo accuracy? Explain in terms of what behavior the supervised loss reinforces.'
+    covers:
+      - 'SFT imitates the actions in kept trajectories; solo traces contain no posting, replying or revising, so they reinforce working in silence.'
+      - 'Solo-SFT silent agents rise from 37.2% to 79.1% and silent teams from 11.0% to 57.6%; messages per team fall from 6.2 to 1.6.'
+      - 'The collaboration filter keeps only agents that share answers and teams with at least one interaction, so posting and responding to teammates become imitated actions.'
+      - 'Loss is masked to the agent''s own turns, so the model learns how to react to teammate messages rather than to generate them as if they were its own.'
+      - 'Team@4 depends on both individual skill and information flow; Solo-SFT has more supervised tokens (66M vs 52.6M) yet lower Team@4, which argues against “just more math data”.'
+  - type: ablation
+    q: 'Suppose you drop the collaboration filter (keep every correct, clean trajectory whether or not the agent posted) but keep loss masking. Predict the effect on silent agents and Team@4, and say which reported result supports your prediction.'
+    covers:
+      - 'The blog says requiring agents to share their answer alone removes roughly a third of correct trajectories, so many kept traces would be silent.'
+      - 'Training would then mix collaborative and silent behavior, pulling toward the Solo-SFT outcome (more silent agents, fewer messages).'
+      - 'Expected Team@4 somewhere between the base model and SmolSwarm-9B, possibly below base if silent traces dominate.'
+      - 'Solo-SFT is the closest reported evidence; a direct filter ablation is not reported.'
+  - type: critique
+    q: 'Team@k averages the accuracy of individual agents, each submitting its own answer after reading a shared board. Identify a way this metric can overstate collaborative reasoning, and design a control that would expose it.'
+    covers:
+      - 'One agent that solves the problem can broadcast the answer; teammates who copy it each count as correct, so Team@k rewards spreading answers as well as better reasoning.'
+      - 'Vote@k and serial solo use different aggregation and budgets, so they do not isolate copying.'
+      - 'Control: compare Team@k with the maximum or any-correct of the same team, and track how often a correct final answer first appears on the board from another agent.'
+      - 'Hidden-board control from the facts-only swarm study: keep posting decisions but withhold the board before final answers.'
+      - 'Report per-agent answer changes after reading the board, split into wrong→right and right→wrong.'
+  - type: design
+    q: 'You want to apply this recipe to a four-agent team doing SQL debugging with unit tests as the verifier, under a fixed one-GPU-day training budget. Specify the data generation, the filters, the loss masking and the evaluation table you would report.'
+    covers:
+      - 'Prompt-iterate first until silent-agent rate is low; that prompt both serves as baseline and generates data.'
+      - 'Filter on individual and team test pass, clean tool calls, no loops or empty agreement, shared answer and at least one real interaction.'
+      - 'Mask loss to the agent''s own turns; tool output and teammate messages remain context only.'
+      - 'Report Solo, serial solo, Vote@4, Team@4, output tokens, derived latency, plus a Solo-SFT control with matched or larger token budget.'
+      - 'Check generalization to harder or different databases, analogous to SmallMath outside the AoPS training distribution.'
+  - type: research
+    q: 'The preliminary GRPO stage gives every agent the same reward, the team''s average accuracy. Propose a follow-up that tests whether per-agent credit assignment helps, with a falsifiable prediction.'
+    covers:
+      - 'Hypothesis: a shared reward gives weak signal to agents whose contribution was small, explaining the flat curve after about 20 steps.'
+      - 'Compare shared team reward with a counterfactual credit, e.g. team accuracy with versus without an agent''s messages replayed or masked.'
+      - 'Hold initialization (SmolSwarm-9B), team size four, prompts and step budget fixed; evaluate Team@4, silent agents and messages.'
+      - 'Falsified if counterfactual credit gives no Team@4 gain or only raises message volume without accuracy.'
+      - 'Consider a latency or token penalty, as in team-level RL with latency costs, so more messages are not free.'
+---
+
+**TL;DR.** Out of the box, small open models in a shared-board swarm mostly work alone. Hugging Face's **December 17, 2026** [SmolSwarm post](https://huggingface.co/blog/smolswarm) shows a simple fix. Run Qwen3.5-9B in teams, keep only trajectories where agents were correct **and** actually collaborated, then fine-tune the same model on them. Four trained agents (**76.0%**) beat sixteen base agents (**74.6%**) on AoPS Bench with about **4.8× fewer output tokens**. A control trained on solo solutions gets better at solo math but worse as a teammate. Curated **December 18, 2026 (IST)**. **First pass:** read the metrics table, the filter and the Solo-SFT control. Skip the per-difficulty breakdowns.
+
+This page reads the blog post plus the released [model](https://huggingface.co/HuggingFaceSwarms/SmolSwarm-9B) and [code](https://github.com/huggingface/smol-swarm) links. It does not independently reproduce the results.
+
+## The setup in one picture
+
+Each agent gets the same problem, its own Python sandbox and a shared message board. There is no hierarchy and no assigned roles. Agents run on the open-source Legion framework, which HF also used for PyBot.
+
+```text
+            problem
+   ┌──────┬────┴───┬──────┐
+ agent1 agent2 agent3 agent4   (same weights, separate contexts + sandboxes)
+   │  ▲     │  ▲    │  ▲    │  ▲
+   └──┼─────┴──┼────┴──┼────┘  post / read / mention
+      └──── shared message board ────┘
+   each agent submits its OWN final answer
+```
+
+## Four ways to spend an inference budget
+
+The hard part of evaluating a swarm is separating collaboration from extra compute. Four non-talking agents still get four attempts.
+
+| Metric | Budget | Measures |
+|---|---|---|
+| **Solo** | 1 agent | Mean accuracy of one agent alone |
+| **Serial solo** | Team's total tokens, one sequential run | Would thinking longer be better? |
+| **Vote@k** | k parallel, no communication | Majority vote over independent runs |
+| **Team@k** | k parallel, shared board | **Mean accuracy of the k individual agents**, no vote or selector |
+
+Team@k is the headline metric. Each agent's own answer is scored, so a team of four where three agents are right scores 75%.
+
+**Derived latency.** Wall-clock time depends on serving load, so HF *replays* each run at fixed speeds. Prefill runs at **15,000 tokens/s**, decode at **50 tokens/s**, and tool-call times are kept as measured. Each agent has its own clock. An agent that receives a message cannot get ahead of the sender's clock. Latency is the **longest chain of dependent work**.
+
+**Worked example (decode only, ignoring prefill and tools).** Four agents each decode 10,000 tokens in parallel: 10,000 / 50 = **200 s**. One agent decoding 40,000 tokens takes **800 s**. Now suppose agent B pauses after 3,000 tokens to read a result that agent A posts after 6,000 tokens. B's chain is then 6,000 + 7,000 = 13,000 tokens, or **260 s**. Dependencies eat into the 4× ideal. The blog reports a speedup of **more than 2.4×** over token-matched serial solo on both benchmarks. This is a modelled number, not a measured one.
+
+HF also logs board behavior: messages per team, **silent agents** (never post), **silent teams** (nobody posts), reply rate and coordination share.
+
+**Benchmarks:** AoPS Bench (400 held-out AoPS problems from Nemotron-SFT-Math-v4) and SmallMath (600 MathArena problems at six difficulty levels, used to test transfer).
+
+## Step 1: prompting until agents talk
+
+In the first attempt, **no agent posted in over half the runs**. Two prompt iterations followed. The first framed the team as a study group. The second added rules: share early, verify a teammate's claim by a different method, and keep your own answer unless a teammate finds a concrete error. These were added to the team prompt and to the wake-up prompt agents receive before finishing.
+
+Across these two iterations, silent agents fell from **84% to 37%** and the reply rate to mentions tripled. AoPS Team@4 rose by **12.6 points**, beating Vote@4 and token-matched serial solo. The final prompt is used for every later run, including base-model baselines. So the trained model's gains are on top of a well-prompted baseline.
+
+## Step 2: filter for good teammates
+
+| Stage | Count |
+|---|---|
+| AoPS training problems after cleaning | 4,703 |
+| Swarm runs (4 agents each) → per-agent trajectories | 18,098 |
+| **FineSwarms-Math** after filtering | **4,119 trajectories, 1,953 problems** |
+| Total / loss-bearing tokens | **102.4M / 52.6M** |
+
+The filters work on three axes:
+
+1. **Correctness:** both the agent and its team are right.
+2. **Quality:** drop broken tool calls, loops, empty agreements, unexplained answer changes and context overflow.
+3. **Collaboration:** the agent posts its answer, and the team shows at least one real interaction (reply, mention, or revision after reading the board).
+
+The share-your-answer requirement alone removes about **a third** of correct trajectories. Overall yield is 4,119 / 18,098 ≈ **23%** of trajectories, covering 1,953 / 4,703 ≈ **42%** of problems.
+
+**Loss masking.** Each example is one agent's view. Loss is computed **only on that agent's own responses**. Tool outputs and teammates' messages are masked as environment. About half the tokens (52.6M of 102.4M) carry loss. This choice teaches the model to *respond to* teammates rather than to imitate them.
+
+SFT details: full-parameter TRL, learning rate 1 × 10⁻⁵ with a cosine schedule, effective batch 32, 3 epochs, 131,072-token context, **one B300 for about 13 hours**.
+
+## Results
+
+| Comparison (AoPS unless noted) | Base Qwen3.5-9B | SmolSwarm-9B |
+|---|---|---|
+| Team@4 vs 16 base agents | 74.6% at ~360,000 output tokens (16 agents) | **76.0%** at ~75,600 (4 agents) → **4.8×** fewer |
+| SmallMath Team@4 | 80.5% | **85.2%**, derived latency about unchanged |
+| Hard-problem gap, K = 4 → 16 | — | **+7.8 → +11.2 pts** |
+| Token-matched serial solo vs Team@4 | — | 65% vs **76%** (SmallMath 80.3% vs 85.2%) |
+
+Trained only on teams of four, the model keeps improving with team size and passes **82%** with sixteen agents. On SmallMath's three hardest levels, eight-agent swarms gain **7–13 points**. "Train small, swarm big" holds here, at least to sixteen agents.
+
+## The control that matters: Solo-SFT
+
+Is SmolSwarm just a better math model? Solo-SFT uses the same problems and recipe, but trains on four *independent* solutions per problem with the same correctness and quality filters. That gives 8,059 trajectories and **66M supervised tokens**, about 25% more than SmolSwarm.
+
+| | Qwen3.5-9B | Solo-SFT | SmolSwarm-9B |
+|---|---|---|---|
+| Solo accuracy | 50.5% | 54.2% | **58.0%** |
+| Team@4 | 69.8% | 60.6% | **76.0%** |
+| Silent agents ↓ | 37.2% | 79.1% | **14.8%** |
+| Silent teams ↓ | 11.0% | 57.6% | **5.3%** |
+| Messages per team | 6.2 | 1.6 | **8.8** |
+
+Solo-SFT is a **better solver but a worse teammate**. SFT copies behavior, and solo traces never post. SmolSwarm improves both columns, so collaborative data also helps the individual.
+
+## Step 3 (preliminary): team-reward GRPO
+
+Starting from SmolSwarm-9B, teams of four are trained with GRPO. **Every agent gets the same reward: the team's average accuracy.** An agent that has already solved the problem still gains from helping others. Reward rises for about **20 steps**, then flattens. Even so, an early checkpoint shows better team accuracy and fewer silent agents downstream. The blog gives no exact numbers, and the authors call it preliminary.
+
+## Caveats
+
+- **Math only.** Answers are cheap to verify. The claim that the recipe applies to any verifiable task is a hypothesis.
+- **Self-generated, success-filtered data.** Training covers 42% of problems, the ones the base swarm could already solve. Gains on harder problems are encouraging, but selection effects are not ruled out.
+- **Team@k is the mean of individual answers.** Copying a correct answer from the board counts. No hidden-board control is reported here.
+- **Latency is derived, not measured.** It uses fixed replay speeds; real serving adds batching, queueing and prefill contention.
+- **Token counts are output tokens.** Board reading adds prefill, and the one-time data generation and training costs are excluded.
+- **RL is preliminary.** The reward curve is flat, and the evaluation uses only an early checkpoint.
+
+## Connections
+
+- [Facts-only swarms](/learning-stack/agents/multi-agent/facts-only-swarms/): the earlier post in the same HF swarm series uses fixed weights and a hidden-board control. That control is what SmolSwarm's Team@k lacks.
+- [Hydra](/learning-stack/agents/agentic-rl/hydra/): team-level RL with a latency penalty, a natural next step beyond SmolSwarm's shared-reward GRPO.
+- [STaR](/learning-stack/rl/reasoning/star/): the single-agent ancestor of "fine-tune on your own filtered successes".
+- [Trajectory and cost evaluation](/learning-stack/evals/methods/trajectory-cost-eval/): report tokens and latency together with accuracy.
+- [Multi-agent research systems](/learning-stack/agents/essays/multi-agent-research/): when parallel agents pay off against coordination cost.
