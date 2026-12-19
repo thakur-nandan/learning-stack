@@ -1,0 +1,234 @@
+---
+title: 'Curse of Corpus: step AUROC for process reward models rewards position and corpus identity'
+description: 'Why pooled step-level AUROC can rank a text-blind scorer above a fine-tuned 31B verifier, how to split the statistic into within- and cross-corpus pairs, and the A_hazard first-error metric that gives exactly 0.5 to any scorer built from corpus, position and length.'
+sidebar:
+  label: Curse of Corpus (PRM step AUROC)
+paper:
+  kind: paper
+  authors: Subrata Ashe, Thomas Rochman, Naren Nallapareddy, Adhithya Ravichandran
+  year: 2026
+  arxiv: '2612.29403'
+  links:
+    paper: https://arxiv.org/abs/2612.29403
+  track: evals
+  tier: core
+  era: frontier
+  prereqs: [rl/rewards/lets-verify-step-by-step, rl/rewards/outcome-vs-process, evals/methods/statistics-and-judge-calibration]
+  tags: [process-reward-models, prm, auroc, metric-validity, shortcut-learning, stratification, mann-whitney, verifiers, best-of-n]
+  minutes: 35
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Two corpora, four-step solutions, absorbing labels (E = incorrect, C = correct). Corpus A: trace A1 = (C, E, E, E), A2 = (C, C, E, E). Corpus B: B1 = (C, C, C, C), B2 = (C, C, C, E). A text-blind scorer gives every step the share of its corpus''s traces that contain an error (A → 1.0, B → 0.5). (a) Compute its pooled AUROC by counting pairs, with ties worth ½. (b) Split the pairs into same-source-same-index, same-source-other-index and cross-source buckets and show the buckets recombine to the pooled value. (c) Compute the length-stratified first-error metric and its pair count.'
+    covers:
+      - '6 incorrect × 10 correct = 60 pairs. A-error vs B-correct: 35 wins; A-error vs A-correct: 15 ties = 7.5; B-error vs A-correct: 3 losses; B-error vs B-correct: 7 ties = 3.5. Pooled = 46/60 ≈ 0.767.'
+      - 'Buckets: S = 2 pairs (all ties, 0.5), D = 20 pairs (all ties, 0.5), X = 38 pairs with AUROC 35/38 ≈ 0.921. (2·0.5 + 20·0.5 + 38·0.921)/60 = 46/60.'
+      - 'Risk set keeps A1 steps 0–1, A2 steps 0–2, all of B1, all of B2; events are A1 step 1, A2 step 2, B2 step 3.'
+      - 'Same source, index and length: A index 1 (A1 event vs A2 correct) and B index 3 (B2 event vs B1 correct), both ties. Headline = 0.5 on only 2 pairs; A2''s error at index 2 has no comparator.'
+  - type: mechanism
+    q: 'Explain why imposing absorbing labels can raise the step AUROC of a score that is just relative position i/T, using the paper''s Double Delta (0.6644 → 0.9768) and Math-Shepherd (0.6372 → 0.6370) results, and why the first-error risk set makes the label convention irrelevant.'
+    covers:
+      - 'Absorbing labels mark every step after the first error incorrect, so late steps are incorrect more often regardless of content; label becomes a function of position given a flawed trace.'
+      - 'The gain is large where native labels often recover (Double Delta 25.74% recovery, PRM-Clinic 49.71%) and near zero where recovery is rare (Math-Shepherd 1.27%) or labels already absorb (0%).'
+      - 'Med-PRM paired test: same traces, soft rollout labels 0.4981 vs Llama labels 0.8281; only the annotation differs.'
+      - 'Risk set keeps steps up to and including the first error; both conventions put the first error at the same step, so from the risk set onward the metrics are identical under either labeling.'
+  - type: ablation
+    q: 'Table 3 applies restrictions cumulatively. Restricting pooled absorbing AUROC to the first-error risk set pushes the absolute-index control from 0.6146 to 0.3603, below chance. Explain why, then explain which later restriction returns each text-blind control (absolute index, source prior, relative position) to exactly 0.5 and why ActPRM/PRM800K made length strata necessary.'
+    covers:
+      - 'Clean traces keep all their steps, including late correct ones; flawed traces are truncated at an often-early first error, so late correct steps outscore early events.'
+      - 'Exact-index strata: any g(i) ties every comparable pair → 0.5. Source strata: a source-constant prior ties within a source → 0.5. Length strata: i/T is constant within (source, index, length) → 0.5.'
+      - 'In ActPRM and PRM800K annotation stops at the first error, so the error is the last retained step; relative position reaches index-only A_hazard 0.9674 and 0.9649 there, above Gemma (0.8837, 0.8458).'
+      - 'Price: comparable pairs fall from 1,300,848 to 194,780, though 89.7% of first errors keep at least one comparison.'
+  - type: critique
+    q: 'The headline metric gives Gemma 4 31B 0.7723 and gpt-oss-20b 0.7304 and agrees with a best-of-8 final-answer test on 18 of 19 resolved pairs. Identify the two weakest points in treating it as the PRM metric, and propose an experiment that would expose each.'
+    covers:
+      - 'Discarded pairs and variance: only same-(source, index, length) cells count; strata weighting means two sources supply ~72% of pairs (Math-Shepherd 38.3%, PRM-Clinic 33.6%). Bootstrap the interval width vs pooled; vary per-source caps.'
+      - 'Segmentation dependence: truncating traces after the first error moves Gemma''s headline 0.7723 → 0.7115 while index-only is unchanged. Re-segment with a fixed tokenizer-based step rule and compare rankings.'
+      - 'Conditional target: in early-stopping corpora it compares the last step of a flawed solution with the last step of an equal-length clean one, not natural lengths; PRM-Clinic best-of-2 favours a length cue the metric excludes.'
+      - 'Best-of-8 agreement is by point estimate, unadjusted intervals, no multiplicity correction; regrading 10 math-verify errors makes Gemma vs Qwen unresolved; raw macro AUROC agrees on all 19.'
+      - 'No ranking metric measures localization: in the matched Gemma run, ranking metrics rise while argmax localization falls by 0.0755.'
+  - type: design
+    q: 'You are evaluating a step verifier for a RAG agent that marks each retrieval-and-reasoning step as supported or not. Your test set merges three sources: synthetic multi-hop traces (40% contain an error), human-annotated BEIR-style traces (10%), and logged production traces whose annotation stops at the first unsupported step. Design the evaluation report and the decision rule for picking between two verifiers.'
+    covers:
+      - 'Before any model: compute pair shares by bucket (S, D, X) from labels alone and run text-blind controls (source prior, absolute index, relative position, steps-remaining).'
+      - 'Primary metric: length-stratified first-error discrimination with pair count; sensitivity: index-only weighted-macro and mean-macro with per-source pair counts and withheld bootstrap draws.'
+      - 'Decision rule: paired, source-stratified problem-group bootstrap; call a winner only if the interval excludes zero.'
+      - 'Add use-matched readouts: within-query best-of-n selection graded by final answer, and localization accuracy if the verifier triggers repair or re-retrieval.'
+      - 'Trade-off: production traces have the early-stopping shape, so headline compares last-step-vs-last-step there; consider re-annotating a sample past the first error.'
+  - type: research
+    q: 'The paper finds that 83.8% of training steps labeled incorrect follow the first error, and that training raises every ranking metric while localization accuracy drops. Propose a follow-up study testing whether training PRMs on first-error-only targets fixes localization without hurting best-of-n selection.'
+    covers:
+      - 'Hypothesis: absorbing-label training teaches prefix-invalidity detection; restricting the loss to the risk set (events = first errors) shifts mass toward the breaking step.'
+      - 'Minimal experiment: matched LoRA runs (same data, schedule) with absorbing vs risk-set loss; track headline A_hazard, localization accuracy, best-of-2 and final-answer best-of-8 across checkpoints.'
+      - 'Control for steps seen: risk-set training drops post-error steps, so match token budget or up-weight.'
+      - 'Falsified if localization does not improve relative to absorbing training, or if best-of-8 accuracy falls by a resolved margin.'
+---
+
+**TL;DR.** Process reward models (PRMs) are often scored with step-level AUROC: the chance that an incorrect step gets a higher error score than a correct one. This paper ([arXiv 2612.29403](https://arxiv.org/abs/2612.29403), submitted **December 17, 2026**, v1, "submitted to ICLR 2027", Meta authors) shows the number can be earned without reading text. Under *absorbing labels* a score that only knows step position gains AUROC. When AUROC is pooled over corpora, a score that only knows the corpus wins. On their held-out set, **93.84%** of pooled pairs compare steps from different corpora. A text-blind corpus prior fit on a separate split reaches **0.9228**, above a fine-tuned Gemma 4 31B verifier at **0.9151**. Their fix, $A_{\text{hazard}}$, compares each first error only with correct steps from the same corpus, position and solution length. Any corpus/position/length scorer then gets exactly 0.5, while the two trained verifiers get **0.7723** and **0.7304**. Curated **December 19, 2026 (IST)**. **First pass:** read §3 (definitions), §5.2 (pair decomposition), Table 3 and §5.6; skim Appendices J, L.8 and Q for the exact numbers; skip the incremental-information appendix.
+
+The title is broader than the content. This is not a paper about whether LLMs reason. It is a metric-validity paper about how PRMs are evaluated.
+
+## The setup in plain words
+
+A PRM reads a solution step by step and outputs, for each step, a score meaning "this step looks wrong". You want to know whether it can find the step where the reasoning breaks.
+
+Step-level AUROC is the probability that a randomly chosen incorrect step outscores a randomly chosen correct step, with ties counted as ½. That is the Mann–Whitney statistic, so it is literally **an average over (incorrect, correct) pairs**:
+
+$$\text{AUROC}=\frac{1}{n^+n^-}\sum_{u\in\text{incorrect}}\sum_{v\in\text{correct}}\psi(s_u,s_v),\qquad \psi(a,b)=\mathbb 1[a>b]+\tfrac12\mathbb 1[a=b].$$
+
+The whole paper follows from this. If AUROC is an average over pairs, you can ask *which pairs* it averages over and audit each group separately.
+
+### Native vs absorbing labels
+
+For trace $t$ with $T_t$ steps and native labels $c_{t,i}$ (1 = correct), the first error and the absorbing label are
+
+$$f_t=\min\big(\{i:c_{t,i}=0\}\cup\{T_t\}\big),\qquad a_{t,i}=\mathbb 1[i<f_t].$$
+
+- **Native (local) labels** judge the step itself and can return to "correct" after an earlier error. Monte Carlo rollout labels often do this.
+- **Absorbing labels** mark the first error *and every later step* incorrect. The label then means "the prefix is already invalid", not "this step is wrong". PRM800K has this shape because annotation stops at the first negative step.
+
+The paper is careful that neither target is wrong: absorbing labels measure **prefix validity**, local labels measure **step correctness**. The problem is reporting one as if it were the other.
+
+**Why position leaks.** Under absorbing labels, later steps have had more chances to come after an error, so "incorrect" correlates with index whatever the text says. The paper's controlled test scores every step by $i/T_t$, keeps traces, scores, lengths and first-error locations fixed, and only swaps native for absorbing labels (Appendix J, Table 15):
+
+| Corpus | Recovery after error | Raw AUROC of $i/T$ | Absorbing | Change |
+|---|---|---|---|---|
+| Double Delta | 25.74% | 0.6644 | 0.9768 | **+0.3124** |
+| PRM-Clinic | 49.71% | 0.4900 | 0.7148 | +0.2248 |
+| Math-Shepherd | 1.27% | 0.6372 | 0.6370 | −0.0001 |
+| ActPRM, MMLU-Pro-CoT, PRM800K, Qwen ProcessBench | 0.00% | unchanged | unchanged | 0 |
+
+Large gains appear only where native labels recover. On Med-PRM, the same traces with two annotations give relative position 0.4981 (soft rollout labels, binarized at 0.5) versus 0.8281 (a separate binary Llama label). Only the annotation differs.
+
+## Pooling rewards corpus identity
+
+Mix several corpora and compute AUROC once, and most pairs compare steps from *different* corpora. Corpora differ in error rate and score scale, so knowing the corpus is enough to win those pairs. Split the pairs into three buckets: $S$ (same source, same index), $D$ (same source, other index) and $X$ (different source). Then the pooled statistic splits exactly:
+
+$$A_{\text{pooled}}=\frac{P_SA_S+P_DA_D+P_XA_X}{P_S+P_D+P_X},$$
+
+where $P$ counts the pairs in a bucket and $A$ is the AUROC inside it. Held-out set, absorbing labels, 371,765,485 pairs (Table 2):
+
+| Bucket | Share | Gemma (trained) | gpt-oss (trained) | Source prior | Rel. position |
+|---|---|---|---|---|---|
+| $S$: same source, same index | 0.59% | 0.7679 | 0.6947 | 0.5000 | 0.6447 |
+| $D$: same source, other index | 5.58% | 0.8113 | 0.7417 | 0.5000 | 0.8221 |
+| $X$: different source | **93.84%** | 0.9222 | 0.8604 | **0.9412** | 0.6086 |
+| pooled | 100% | 0.9151 | 0.8528 | 0.9140 | 0.6208 |
+
+The *source prior* assigns every step of a corpus that corpus's share of traces with a labeled error. It cannot separate anything inside a corpus (exactly 0.5 in $S$ and $D$), yet it wins the bucket that is 94% of the weight. Note the two source-prior numbers:
+
+- **0.9140** is fit on the held-out data itself. It is lower than you might expect because every held-out Math-Shepherd and Double Delta trace has an error, so both tie at 1.0 and their cross pairs get only half credit.
+- **0.9228** is fit on the validation split and applied unchanged, which is a deployable scorer. The best pooled absorbing AUROC *any* source-constant scorer can reach on this held-out set is **0.9229** (Appendix L.8).
+
+So the trained 31B verifier (0.9151) sits *below* a corpus lookup table on the headline-style pooled number. Also note row $D$: inside a corpus but across positions, relative position (0.8221) beats both verifiers. That is position leakage showing up within sources.
+
+Macro-averaging over corpora removes the $X$ bucket but keeps cross-position pairs. Under mean-macro absorbing AUROC, relative position ranks first of all eight scorers on validation.
+
+## Worked toy example: count the pairs
+
+Two corpora, four-step solutions, absorbing labels (E = incorrect, C = correct):
+
+| Trace | Corpus | Labels (steps 0–3) |
+|---|---|---|
+| A1 | A | C E E E |
+| A2 | A | C C E E |
+| B1 | B | C C C C |
+| B2 | B | C C C E |
+
+Corpus A has an error in 2 of 2 traces and B in 1 of 2, so the text-blind source prior scores every A step **1.0** and every B step **0.5**. There are 6 incorrect and 10 correct steps, so 60 pairs.
+
+| Incorrect from | Correct from | Pairs | Outcome | Credit |
+|---|---|---|---|---|
+| A (5 steps) | A (3) | 15 | tie | 7.5 |
+| A (5) | B (7) | 35 | win | 35 |
+| B (1) | A (3) | 3 | loss | 0 |
+| B (1) | B (7) | 7 | tie | 3.5 |
+
+Pooled AUROC $=46/60\approx0.767$ from a scorer that never read a step. By bucket: $X$ has 38 pairs with $A_X=35/38\approx0.921$. Within-source pairs number 22, all ties: $S$ has 2 (A at index 1, B at index 3) and $D$ has 20. Then $(22\cdot0.5+38\cdot0.921)/60=46/60$, as the decomposition says.
+
+A relative-position score $i/4$ does even better here. The incorrect indices are 1, 2, 2, 3, 3, 3 and the correct ones are 0, 0, 0, 0, 1, 1, 1, 2, 2, 3. Counting gives 5.5 + 2·8 + 3·9.5 = 50, so AUROC $=50/60\approx0.833$, purely from absorbing labels.
+
+**Now stratify.** The risk set keeps steps up to and including each first error: A1 steps 0–1, A2 steps 0–2, B1 all, B2 all. The events (first errors) are A1@1, A2@2 and B2@3. Headline strata are (corpus, index, length = 4):
+
+- A, index 1: event A1 vs correct A2 → 1 pair.
+- A, index 2: event A2, but A1 is no longer in the risk set → **no comparator**.
+- B, index 3: event B2 vs correct B1 → 1 pair.
+
+Both scorers are constant inside each cell, so both pairs tie and $A_{\text{hazard}}^{\text{len}}=0.5$ exactly. But the evaluation went from **60 pairs to 2**. That is the price of the fix in miniature.
+
+## The $A_{\text{hazard}}$ family
+
+Three restrictions, each removing one shortcut:
+
+1. **First-error risk set.** Keep $\mathcal R_t=\{i: 0\le i\lt T_t,\ i\le f_t\}$ with event $h_{t,i}=\mathbb 1[i=f_t]$. For a fully correct trace ($f_t=T_t$) every kept step is a non-event, so no error is invented. Post-error steps are dropped because they are no longer at risk of the **first** error (native local labels may still mark them, but they answer a different question). The question becomes "given a correct prefix, is this the step that breaks it?" This is the discrete-time survival "hazard" framing, hence the name.
+2. **Exact-index strata.** Compare an event at index $i$ only with non-events at the same $i$, and weight each stratum by its pair count:
+$$A_{\text{hazard}}=\frac{\sum_i n_i^+n_i^-A_i}{\sum_i n_i^+n_i^-}.$$
+Any $g(i)$ ties every comparable pair, so it scores 0.5.
+3. **Source strata** (weighted- or mean-macro), then **length strata** for the headline:
+$$A_{\text{hazard}}^{\text{len}}=\frac{\sum_{d,i,T}n_{d,i,T}^+n_{d,i,T}^-A_{d,i,T}}{\sum_{d,i,T}n_{d,i,T}^+n_{d,i,T}^-}.$$
+Any $g(d_t,i,T_t)$ gets exactly 0.5, including $i/T$ and "steps remaining".
+
+Why length? In ActPRM and PRM800K annotation stops at the first error, so a flawed solution's error is its *last* retained step. There, relative position reaches index-only $A_{\text{hazard}}$ of 0.9674 and 0.9649, above Gemma (0.8837, 0.8458). With length strata the control drops to 0.5 and Gemma keeps 0.8493 and 0.8147.
+
+The estimand ladder on held-out data (Table 3):
+
+| Metric (cumulative) | Gemma | gpt-oss | Source prior | Rel. pos. | Abs. index |
+|---|---|---|---|---|---|
+| Pooled AUROC, raw labels | 0.9248 | 0.8559 | 0.8952 | 0.6126 | 0.6270 |
+| + absorbing labels | 0.9151 | 0.8528 | 0.9140 | 0.6208 | 0.6146 |
+| + first-error risk set | 0.8754 | 0.8066 | 0.8130 | 0.4964 | 0.3603 |
+| + exact-index strata | 0.8932 | 0.8152 | 0.8340 | 0.6758 | 0.5000 |
+| + source strata, weighted | 0.7925 | 0.7324 | 0.5000 | 0.6650 | 0.5000 |
+| + source strata, mean | 0.7963 | 0.7269 | 0.5000 | 0.6803 | 0.5000 |
+| + trace-length strata (**headline**) | **0.7723** | **0.7304** | 0.5000 | 0.5000 | 0.5000 |
+
+The risk-set row pushes absolute index *below* chance. Clean traces keep their late correct steps, which outscore first errors that come early in truncated flawed traces. Each control drops to exactly 0.5 under one restriction, while the verifiers stay well above it. Gemma's lead over gpt-oss on the headline is +0.0442 [0.0218, 0.0654] on steps both scored.
+
+## Does the metric choice change decisions?
+
+The authors test the metrics against what a PRM is used for. **Best-of-2** uses 127 held-out problems with both a clean and a flawed solution (19,094 pairs) and asks whether the scorer prefers the clean one by max step score. **Best-of-8** is pre-specified and uses 6,496 fresh Qwen3.6-27B solutions to 412 PRM800K and 400 MMLU-Pro problems, graded only by final answer. Among the 45 pairs of ten scorers (2 trained verifiers, 5 unadapted models, 3 text-blind controls), best-of-8 resolves 19. Point-estimate agreement (Appendix Q):
+
+| Metric | Agrees on (of 19) |
+|---|---|
+| Length-stratified $A_{\text{hazard}}$ (headline) | 18 |
+| Pooled AUROC, raw / absorbing | 12 / 13 |
+| Mean-macro AUROC, native / absorbing | **19** / 11 |
+| Weighted-macro AUROC, native / absorbing | 19 / 17 |
+| Global $A_{\text{hazard}}$ | 16 |
+
+Read this honestly. The test separates the headline from *pooled* AUROC, but **not** from macro AUROC with native labels, which agrees on all 19. The headline's one miss is unadapted Gemma vs Qwen (+0.0111 [0.0006, 0.0222]), and that interval barely excludes zero. After regrading 10 math-verify grading errors it becomes unresolved. The headline's real advantage is robustness: it is the same under either labeling, while macro AUROC drops to 11 under absorbing labels.
+
+Two clean case studies. First, Platt scaling fit per source cannot change any within-source ranking, yet it lifts calibrated gpt-oss's pooled AUROC above Gemma's. Pooled AUROC would then pick the verifier that reranks worse by 0.0639 at best-of-2. Second, on PRM800K, per-corpus AUROC ranks the relative-position rule first, yet Gemma beats it by +0.1658 at best-of-2 and +0.0229 at best-of-8.
+
+**Ranking is not localization.** In the matched Gemma run (2,300 LoRA steps), pooled AUROC rises +0.1074 while localization accuracy falls 0.0755 (whether the top-scored step is the first error). Of 86,916 training steps labeled incorrect, 83.8% come after the first error, so training mostly teaches "already wrong", not "wrong here". The gpt-oss run does not replicate the drop, so this rests on one model.
+
+## Caveats and critique
+
+- **Discarded pairs.** Comparable pairs fall from 1,300,848 (index-only) to 194,780 (headline). 10.3% of first errors have no comparator, and Math-Shepherd plus PRM-Clinic supply 38.3% + 33.6% of headline pairs. The headline mainly reflects those two corpora, and values are comparable only within one evaluation set.
+- **Cell dependence.** Exact matches on source, index and length need many solutions of the same length. On long-trace corpora (Double Delta averages 21.3 steps) cells get sparse. Mean-macro is fragile: Double Delta has 303 first errors but only 4 correct risk-set steps, and in 141 of 10,000 bootstrap draws it has no comparable pair.
+- **Segmentation.** The 0.5 guarantee holds for any segmentation, but the value does not. Truncating traces after the first error moves Gemma's headline 0.7723 → 0.7115.
+- **Conditional target.** In early-stopping corpora the headline compares the last step of a flawed solution with the last step of an equal-length clean one. PRM-Clinic best-of-2 rewards a length cue that $A_{\text{hazard}}$ excludes by design.
+- **Scope.** Only Gemma and gpt-oss kept per-step scores, so the headline covers two trained verifiers. Qwen3.6-27B, GLM-4.7-Flash and Muse Glimmer 30B are compared only with the index-only form. Eight sources (ActPRM, Double Delta, Math-Shepherd, Med-PRM, MMLU-Pro-CoT, PRM800K, PRM-Clinic, Qwen ProcessBench) are mostly math, plus medical and MMLU-Pro. The held-out set has 5,389 traces and 40,475 steps, at most 1,000 traces per source, and 229 traces (4.25%) overlap with training tasks across corpora. Excluding them changes no recomputable conclusion.
+- **Statistics.** All verdicts use unadjusted 95% percentile intervals from paired, source-stratified problem-group bootstraps, with no multiplicity correction. The authors say to read barely-resolved differences as nominal.
+- **Source discrepancy.** The abstract says pooled AUROC agrees with best-of-8 "on at most 13" pairs, while §5.6 says 12. Appendix Q reconciles them: 12 with raw labels, 13 with absorbing.
+
+## How I would use this
+
+For any step-level verifier, whether a math PRM or a RAG "is this retrieval step supported?" judge:
+
+1. **Audit labels before training.** Compute the $S/D/X$ pair shares and run text-blind controls: source prior, absolute index, $i/T$, final-step and steps-remaining. If a control beats your model on the reported metric, the metric measures the dataset.
+2. **Report the headline with its pair count,** plus index-only weighted-macro and mean-macro as sensitivity checks, with per-source pair counts.
+3. **Match the metric to the use.** For search or reranking, use within-problem best-of-n graded by final answer. For repair or re-retrieval, use localization accuracy. Do not let one AUROC stand in for both.
+4. **Decide with paired intervals.** Resample problem groups within source and call a winner only when the interval excludes zero.
+
+## Connections
+
+- [Let's Verify Step by Step](/learning-stack/rl/rewards/lets-verify-step-by-step/): source of PRM800K's absorbing shape (annotation stops at the first negative step).
+- [Outcome vs process rewards](/learning-stack/rl/rewards/outcome-vs-process/) and [unsupervised PRMs](/learning-stack/rl/rewards/unsupervised-prm/): the label types (human first-error vs Monte Carlo rollout) that decide whether recovery exists.
+- [DeepSeekMath / GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/): process supervision as an RL reward, where a PRM that learned position would shape the wrong behavior.
+- [RewardBench](/learning-stack/rl/rewards/rewardbench/): another reward-model benchmark where aggregation choices decide rankings.
+- [Length correlations](/learning-stack/rl/reward-hacking/length-correlations/): length as a nuisance shortcut in reward models, the same family as the length strata here.
+- [TRACE](/learning-stack/evals/methods/trace/): process-aware scoring of agent trajectories; ask the same "which pairs, which nuisance?" questions of its components.
+- [Statistics and judge calibration](/learning-stack/evals/methods/statistics-and-judge-calibration/): paired bootstrap and why calibration (Platt scaling) can move pooled but not within-group metrics.
+- [Benchmark trace audits](/learning-stack/evals/methods/benchmark-trace-audits/) and [contamination](/learning-stack/evals/methods/contamination/): other metric- and benchmark-validity failures.
+- [RCP-nDCG](/learning-stack/ir/eval/rcp-ndcg/) and [reference-pool intervals](/learning-stack/ir/eval/reference-pool-intervals/): IR metric validity and uncertainty. Pooling queries from heterogeneous collections raises the same cross-source issue.

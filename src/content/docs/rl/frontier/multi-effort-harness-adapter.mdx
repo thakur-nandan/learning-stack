@@ -1,0 +1,129 @@
+---
+title: 'One harness adapter for every reasoning level (multi-effort GRPO)'
+description: 'Hugging Face trains a single LoRA for Qwen4-35B-A3B in the Pi coding agent by running each task at low, high and xhigh effort in separate GRPO groups. The simplest baseline, with default std normalization, gave the best accuracy–token trade-off.'
+sidebar:
+  label: Multi-effort harness adapter
+  order: 98
+paper:
+  kind: blog
+  authors: Younes Belkada, ben burtenshaw, Nathan Habib, Lysandre Debut, Joel Niklaus, Lewis Tunstall
+  year: 2026
+  links:
+    blog: https://huggingface.co/blog/qwen4-harness-adapters
+    site: https://huggingface.co/harness-hub/Qwen4-35B-A3B-pi-adapted
+  track: rl
+  tier: extended
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo, rl/reasoning/dr-grpo]
+  tags: [grpo, agentic-rl, reasoning-effort, length-penalty, lora, harness-adapters, advantage-normalization, terminal-bench, swe-bench]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'At low effort the baseline reward for a passing rollout is r = 1 + b with b = −0.2 · T / 8,000 (ignore the tool bonus; at high the divisor is 16,000). A group of G = 4 all pass with T = 4k, 5k, 6k, 7k tokens. (a) Compute the standard-GRPO advantages (population std, ε ≈ 0) at low and at high. (b) Compute the mean-centered (Dr. GRPO) advantages at both efforts. (c) Compare an efficiency gap of 0.02 in a mixed pass/fail group with std 0.50 against the same gap in an all-pass group with std 0.02.'
+    covers:
+      - 'Correctness cancels in an all-pass group: r − mean(r) = b − mean(b) and std(r) = std(b).'
+      - 'Low: b = −0.100, −0.125, −0.150, −0.175; deviations +0.0375, +0.0125, −0.0125, −0.0375; std ≈ 0.028; advantages ≈ +1.34, +0.45, −0.45, −1.34.'
+      - 'High: every deviation and the std halve, so the normalized advantages are identical (≈ ±1.34, ±0.45). The effort-dependent slope cancels (the ERNIE Proposition 4.1 point the blog cites).'
+      - 'Dr. GRPO: advantages equal the deviations, ±0.0375 / ±0.0125 at low vs ±0.01875 / ±0.00625 at high, so high keeps half the length pressure.'
+      - '(c) 0.02 / 0.50 = 0.04 vs 0.02 / 0.02 = 1, as large as a typical pass/fail signal.'
+  - type: mechanism
+    q: 'The blog expected mean-centering, a 25th-percentile floor and filtering out always-solved tasks to be improvements, yet the plain baseline (std-normalized, penalty from the first token, all 447 tasks) cut output tokens by 19% while the others cut only 5–7%. Explain, at the level of which groups produce gradient and how large it is, why each change weakened the length signal.'
+    covers:
+      - 'Length gradients come mainly from all-pass groups, where efficiency is the only reward difference. Filtering out always-solved tasks removes most of those groups. J1 restored only 5%, and J1c 40% from step 150.'
+      - 'Std normalization rescales the tiny efficiency spread in all-pass groups to unit scale. Mean-centering leaves it at a scale of about 0.01–0.1, small next to the ±0.5-scale pass/fail advantages in mixed groups.'
+      - 'A floor at the group 25th percentile, with small per-effort weights (0.4 / 0.1 / 0.03), means the shortest passing rollouts get no extra reward for being shorter. In J1, lengths barely moved (7.9k to 7.6k at low).'
+      - 'The trade-off: weaker length signals produced the larger accuracy gains (e.g. +2.9 mean points for filtered + adapted reward). The strong signal shortened outputs but needed checkpoint picking (step 120: −12.8 points).'
+      - 'Groups with identical rewards (no gradient) rose from 31% to 40% in the baseline, so the signal was concentrated in fewer groups as training progressed.'
+  - type: critique
+    q: 'The released adapter is baseline step 140, chosen after comparing steps 100, 120, 140 and 150 on Terminal-Bench 2.1 (86 graded tasks) and SWE-bench Pro Hard (51 tasks), with three attempts each. Identify the main threats to the claim of the same accuracy with fewer tokens at every effort, and design an evaluation that would test it properly.'
+    covers:
+      - 'Checkpoint selection on the reported benchmarks. Step 120 lost 12.8 points and step 140 lost 0.4, a swing that suggests large noise. Choosing the best of four on the test set inflates the result, so it needs a held-out task split or a pre-registered step.'
+      - 'Power: the 95% intervals are about ±6–8 points (e.g. TB low −4.5 with interval [−10.7, +1.9]). Including zero is not the same as showing equivalence. An equivalence test with a stated margin, or more tasks and attempts, is needed.'
+      - 'Token ratios use only tasks both models solved at that effort (TB low: 63 of 86). That conditions on success. Also report tokens per task over all attempts, including failures.'
+      - 'The 21% headline is vendor-reported and compares adapter-high with base-low across efforts; the paired model-card tables condition on tasks both models solve at the same effort, so they answer a different question and cannot be divided across efforts.'
+      - 'One harness (Pi 1.8.0), one task mix and about 150 steps. Check transfer to other harnesses or sampling temperatures, and check seed variance across several training runs.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** On **December 18, 2026**, Hugging Face described how it trained **one LoRA adapter** for Qwen4-35B-A3B to serve all three reasoning efforts (`low`, `high`, `xhigh`) inside the Pi coding agent. Each GRPO step runs the same task at all three efforts, keeps the three rollout groups separate and averages the three losses. The team tested ideas from recent papers: Dr. GRPO mean-centering, group-relative percentile penalties and filtering always-solved tasks. None of them beat the **simplest baseline**. At step 140 the baseline averaged **−0.4 points** avg@3 against the base model and used **19% fewer output tokens** per solved attempt. The counterintuitive part is that GRPO's standard-deviation normalization, which is usually blamed for length and difficulty bias, is what kept the length signal strong here. Curated **December 19, 2026 (IST)**.
+
+**First pass:** read "The std-normalization trap", the worked example and the results table. Skim the blog's Table 1 survey of related work (Nibbling, MiniMax-M4, ERNIE, DeepSeek-V4.1-Flash and others). Background: [Introducing harness adapters](https://huggingface.co/blog/harness-adapters-at-scale) (Nov 20) and [Harness Adapters for All](https://huggingface.co/blog/harness-adapters-for-all) (Dec 7).
+
+## Why one adapter for all efforts is hard
+
+A *harness adapter* is a LoRA trained with RL inside an agent harness (the software that supplies prompts and tools), with the base model frozen. Earlier HF adapters were trained at a single effort. With Qwen4-35B-A3B, gains at one effort did not reliably carry over to the others. The blog's suggested explanation is that the chat template changes one sentence in the system prompt per effort, so a single-effort adapter only ever sees one version of that instruction.
+
+**Multi-effort GRPO.** Each of the 447 hard [UltraTerminal](https://huggingface.co/datasets/harness-hub/UltraTerminal) tasks is duplicated at all three efforts. Every effort gets its own group of rollouts and its own advantages, and the loss is
+
+$$\mathcal{L}_{\text{multi}}(\theta)=\tfrac{1}{3}\sum_{e\in\{\text{low},\text{high},\text{xhigh}\}}\mathcal{L}^{(e)}_{\text{GRPO}}(\theta).$$
+
+Groups are never mixed across efforts, so a long `xhigh` rollout is never compared with a short `low` one.
+
+**Reward.** The verifier gives $v_i\in\{0,1\}$. Passing rollouts get a small efficiency adjustment $b_i$, and $r_i=v_i(1+b_i)$. In the baseline, $b_i=-0.2\min(1,T_i/L_e)+0.2\max(0,1-N_i/30)$, with token caps $L_e$ = 8k / 16k / 32k for low / high / xhigh and $N_i$ the number of tool calls. Because the cap doubles at each step up, the length penalty at `high` grows half as fast as at `low`.
+
+## The std-normalization trap (and why it helped)
+
+In an **all-pass group**, every reward contains the same correctness term of 1. It cancels:
+
+$$r_i-\bar r=b_i-\bar b,\qquad \mathrm{std}(r)=\mathrm{std}(b),\qquad \hat A_i\approx\frac{b_i-\bar b}{\mathrm{std}(b)}.$$
+
+The blog, citing Baidu ERNIE's Proposition 4.1, names two consequences:
+
+1. **Amplification.** In a mixed group with std 0.50, an efficiency gap of 0.02 adds about 0.04 to the advantage. In an all-pass group with std 0.02, the same gap adds about 1, as much as a pass/fail difference.
+2. **Effort slopes cancel.** If length dominates $b$, scaling the penalty by ½ at `high` scales both the numerator and the denominator, so `high` gets the same shortening pressure as `low`. On solved tasks, `high` lengths did drift toward `low` (10-step averages of 6.5k and 6.4k tokens by step 150).
+
+**Worked example** (illustrative, population std, tool bonus ignored). Four passing rollouts with 4k, 5k, 6k and 7k tokens:
+
+| | $b_i$ at low | GRPO $\hat A$ at low | GRPO $\hat A$ at high | Dr. GRPO at low | Dr. GRPO at high |
+|---|---|---|---|---|---|
+| 4k | −0.100 | +1.34 | +1.34 | +0.0375 | +0.0188 |
+| 5k | −0.125 | +0.45 | +0.45 | +0.0125 | +0.0063 |
+| 6k | −0.150 | −0.45 | −0.45 | −0.0125 | −0.0063 |
+| 7k | −0.175 | −1.34 | −1.34 | −0.0375 | −0.0188 |
+
+With std normalization, both efforts get unit-scale length gradients. With [Dr. GRPO](/learning-stack/rl/reasoning/dr-grpo/) mean-centering (`scale_rewards="none"`), `high` keeps half the pressure, as intended, but both are tiny next to the ±0.5-scale advantages of mixed groups.
+
+## Variants tried
+
+- **Filtered data + adapted reward.** Drop tasks the base model always solved at that effort and keep 10% of the never-solved ones. Caps are set to the base model's median tokens (8,192 / 12,288 / 24,576) and tool calls (14 / 15 / 21).
+- **Floored reward.** Same as above, plus no penalty below 8,192 tokens at `high` and 12,288 at `xhigh`.
+- **Dr. GRPO (J1).** Mean-centered advantages, plus a penalty computed relative to the other passing rollouts in the group: $g_i$ is the excess of tokens and tool calls over the group's 25th percentile, scaled by the effort budgets. The reward is $r_i=v_i-\mathbb 1[v_i=1]\,\mathbb 1[|P|\ge2]\min(0.6,k_e g_i)$ with $k_e$ = 0.4 / 0.1 / 0.03. The 0.6 cap guarantees a pass always beats a fail. J1 kept 5% of the always-solved tasks. **J1c** resumed J1 from step 150 to step 180 with 40% of them.
+
+## Results (vendor-reported)
+
+Evaluation used Pi on Terminal-Bench 2.1 (89 tasks, 86 graded for both models) and SWE-bench Pro Hard (51 tasks), with three attempts per task at each effort and avg@3 as the metric. Token counts are per solved attempt, on tasks both models solved at that effort.
+
+| Checkpoint | Mean Δ avg@3 (pts) | Output tokens |
+|---|---|---|
+| **Baseline step 140 (released)** | **−0.4** | **−19%** |
+| Filtered + adapted, step 150 | +2.9 | −7% |
+| Filtered + floored, step 100 | +1.7 | −6% |
+| J1c, step 180 | +1.5 | −5% |
+| Baseline step 100 / 120 / 150 | +0.7 / −12.8 / −1.0 (step 150: Terminal-Bench `low` only partly evaluated) | −12% / −28% / about −21% |
+
+The runs with the highest accuracy saved the fewest tokens. For step 140, every one of the six 95% bootstrap intervals for the accuracy difference includes zero. The largest drop is −4.5 points on Terminal-Bench at `low`, with interval [−10.7, +1.9]. The paired model-card table shows 9–11% fewer output tokens on Terminal-Bench 2.1 and 19–33% fewer on SWE-bench Pro, plus fewer tool calls in all six settings. The headline claim is that on SWE-bench Pro Hard the adapter at `high` uses "21% fewer output tokens per solved attempt" than the base model at `low`, and that both models reach **69.3%** at `high`.
+
+<KeyPoints>
+- **Separate groups per effort, averaged loss.** This is the simplest way to train one adapter that responds to every effort instruction.
+- **All-pass groups carry the length signal.** Std normalization amplifies it and erases per-effort penalty slopes. Removing those groups, flooring the penalty or mean-centering all weaken it.
+- **Signal strength trades against accuracy.** The strong-signal run needed checkpoint picking (step 120 vs 140). The weak-signal runs gained a few points but saved only 5–7% of tokens.
+- **Validate end to end.** The training curves alone could not tell the team whether the model still solved the same tasks.
+</KeyPoints>
+
+## Caveats
+
+- **Small and noisy.** About 150 steps, one task mix, one harness and one training seed, evaluated on 86 and 51 tasks with three attempts each. Intervals span roughly ±6–8 points, so "includes zero" is weak evidence of no loss.
+- **Selection on the test benchmarks.** Steps 100–150 were compared on the same benchmarks that are reported. The jump from −12.8 to −0.4 points within 20 steps shows how much a single checkpoint can vary.
+- **Token metrics condition on success.** Counts cover only tasks both models solved, which is 63 of 86 for Terminal-Bench at `low`.
+- **Headline is vendor-reported.** The 21% cross-effort figure (adapter at `high` vs base at `low`) is the blog and model card's own headline; this page does not re-derive it. The paired model-card tables compare models at the same effort on tasks both solved, so they are not a matched cross-effort comparison.
+- **Answer lookup on Terminal-Bench.** Both the base and adapted models looked up published solutions on a few Terminal-Bench tasks; HF reports that removing those tasks changed results by less than one percentage point, and found no evidence of answer leakage on SWE-bench Pro.
+- **Std normalization is not a general fix.** It helped here because the goal was length reduction, which comes from all-pass groups. For correctness-driven RLVR, Dr. GRPO's argument against difficulty reweighting still applies. The blog itself suspects that keeping solved tasks, the default normalization and a penalty from the first token together preserved the signal.
+
+## Connections
+
+- **Foundations:** [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) defines the std-normalized group advantage. [Dr. GRPO](/learning-stack/rl/reasoning/dr-grpo/) argues for removing the std divisor, and this blog is a case where keeping it helped. [DAPO](/learning-stack/rl/reasoning/dapo/) filters zero-variance groups, which this blog found weakens length pressure when applied as always-solved task filtering.
+- **Same problem, other fix:** [ArtRL](/learning-stack/rl/frontier/artrl/) rewrites all-pass and all-fail tasks instead of dropping them.
+- **Advantage centering in agent RL:** [Regularized Score Centering](/learning-stack/rl/frontier/regularized-score-centering/) uses centering without std scaling for async off-policy stability. That is a different goal from the efficiency shaping studied here.
+- **Program context:** [Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/) covers the earlier single-effort Pi and six-harness adapters.

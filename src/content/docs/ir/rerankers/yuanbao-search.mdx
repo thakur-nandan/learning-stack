@@ -1,0 +1,194 @@
+---
+title: 'Yuanbao Search: from relevance to utility for LLM agents'
+description: Tencent rebuilds retrieval, ranking and set selection around one query-specific rubric, then uses Gist compression so a 4B ranker and a joint set selector fit the production latency budget.
+sidebar:
+  label: Yuanbao Search (utility)
+  order: 18
+paper:
+  kind: paper
+  authors: Yu Lu, Lixin Zou, Jane Xi, …, Haijin Liang, Haibo Shi
+  year: 2026
+  arxiv: '2612.29115'
+  links:
+    paper: https://arxiv.org/abs/2612.29115
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/reranker-map, ir/rerankers/rankgpt, ir/late-sparse/colbert, rl/reasoning/deepseekmath-grpo]
+  tags: [utility, set-selection, rubrics, llm-judge, gist-tokens, kv-cache, distillation, production-search, rag]
+  minutes: 35
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A rubric has three main criteria: price (essential, ω = 0.4, one sub-criterion), performance (ω = 0.3, two sub-criteria of 0.15 each) and battery (ω = 0.3, one sub-criterion). Doc A covers price; doc B covers both performance items and battery; doc C covers both performance items only. Take κ = 0.3, λ_red = 0.05, no conflicts, and ignore authority and freshness. Compute U(q,d) for each document, then U(q,S) for every 2-document set and for all three. Which set does a pointwise top-2 pick, and how does it compare to the best set?'
+    covers:
+      - 'Pointwise: A = 0.4; B has coverage 0.6 but misses the essential price, so it is capped at κ = 0.3; C = 0.3 (capped as well).'
+      - 'Sets: A+B = 1.0; A+C = 0.7; B+C has coverage 0.6 minus two redundant sub-criteria (0.10) = 0.5, then capped to 0.3 because price is missing.'
+      - 'A+B+C = 1.0 − 0.10 = 0.9: adding C lowers set utility because it only duplicates B.'
+      - 'Pointwise top-2 is A plus a tie between B and C; a tie-break toward C gives 0.7 instead of 1.0, and B+C scores 0.3 against a pointwise sum of 0.6. Set utility is neither additive nor monotone in set size.'
+  - type: derive
+    q: 'FineGist uses K_G = 102 gist tokens on a 36-layer Qwen3-4B ranker and G_KV = 8 shared KV groups. The paper reports a 30× token reduction and 4.5× from layer sharing. (a) Show how these give about 135× and what document length the 30× implies. (b) Count stored K and V vectors per document for a full cache, a per-layer Gist cache and the deployed cache. (c) Assuming, for illustration only, 1,024-dimensional bf16 KV vectors, estimate per-document bytes and the total for 10⁸ documents.'
+    covers:
+      - '(a) 36/8 = 4.5; 30 × 4.5 = 135. A 30× token reduction with 102 gist tokens implies documents of about 3,060 tokens.'
+      - '(b) Full: 3,060 × 36 × 2 ≈ 220,320 vectors; per-layer Gist: 102 × 36 × 2 = 7,344; deployed: 102 × 8 × 2 = 1,632; 220,320 / 1,632 = 135.'
+      - '(c) 1,632 × 1,024 × 2 bytes ≈ 3.3 MB per document, so about 334 TB (0.33 PB) for 10⁸ documents under these assumptions; the paper gives no absolute bytes or KV width.'
+      - '36 layers do not split evenly into 8 groups of L/G_KV = 4.5 layers, so group sizes must be uneven; the paper does not say how.'
+  - type: mechanism
+    q: 'FineGist freezes its Gist encoder after multi-task continual pre-training and trains a separate ranker on the frozen KV states, while the Gist Selector compresses each candidate online with the query in an uncompressed prefix. Explain why each design fits its stage, and why reconstruction and query generation are added to next-token prediction for the ranker memory.'
+    covers:
+      - 'Frozen encoder: ranker updates never invalidate the corpus cache, one cache serves several rankers, and offline encoding cost does not scale with query volume.'
+      - 'Segment-level gists keep locality (each segment gets K_G/N_seg tokens and attends to earlier segment gists), so a query can match the right region of a long document.'
+      - 'Next-token prediction underweights rare strings; reconstruction penalises lost product codes, numbers and entities, and query generation surfaces attributes users search for.'
+      - 'The selector reads only top 50 candidates, so query-conditioned online compression (about 300:1, four 1,024-dim states each) is affordable and lets the states keep query-relevant content for joint comparison.'
+  - type: ablation
+    q: 'On ranking PNR, the 2B production ranker scores 3.57, Vanilla Gist-4B 3.60, FineGist (per-layer KV) 3.84, FineGist-KV 3.77, FineGist-KV + Adapter 3.82, and the uncompressed Qwen3-4B 3.90. The same recipe at 2B gives 3.42. What does each comparison isolate, and what would you conclude if you could only ship one change?'
+    covers:
+      - 'Vanilla Gist vs baseline (+0.03): a larger compressed model alone barely helps; the gain comes from segment-level gists plus multi-task CPT (+0.24 over Vanilla Gist).'
+      - 'CPT ablation from 3.57: next-token +0.12, reconstruction +0.03, query generation +0.09, summarization +0.03.'
+      - 'Layer sharing costs 0.07 PNR; adapters recover 0.05. The deployed configuration sits 0.08 below the uncompressed upper bound (the headline 1.5% gap refers to per-layer FineGist).'
+      - 'Latency vs the 2B baseline: FineGist 3% slower, FineGist-KV 2% faster, + Adapter 1% faster; 2B FineGist falls below baseline, so backbone capacity matters.'
+  - type: critique
+    q: 'Several reported gains are measured with the same machinery that produced the training signal. Identify where this circularity appears, which result is free of it, and design one experiment that would show whether rubric utility tracks answer quality rather than judge preference.'
+    covers:
+      - 'Retrieval Recall@1K counts a document as relevant by the frozen Labeler score, so +11.2 to +14.2 points measures agreement with the teacher (the paper says so).'
+      - 'Table 5 scores selected sets with DeepSeek-V4-Flash against the same rubric that rewards the teacher during ATO; the teacher winning every column is partly expected. The distilled Gist Selector itself has no offline set score.'
+      - 'The rubric evaluator agrees with humans on 79.3% of 2,000 held-out pairwise set comparisons, so about one verdict in five differs from humans.'
+      - 'Only the online ΔGSB (blind human side-by-side on 1,000 sampled queries, A/B on 5% of traffic for 14 days) is independent, but it is proprietary and not decomposed by query type.'
+      - 'Experiment: fix candidate pools, generate answers from sets that differ only in rubric utility, and have humans grade answers blind to the rubric; also swap in a judge from a different model family.'
+  - type: design
+    q: 'You run search for an internal research agent over 5 × 10⁶ long technical documents. The agent can read at most 6 documents, you have one 4B ranker slot and roughly 2 TB of fast storage for document-side caches. Decide which parts of the Yuanbao recipe you adopt (rubric labels, Labeler, FineGist memory, learned set selection), what you drop, and how you would validate the choice.'
+    covers:
+      - 'Budget per document is about 400 KB (2 TB / 5 × 10⁶); a full 135× cache under the illustrative 3.3 MB estimate does not fit, so fewer gist tokens, fewer KV groups, quantization, or caching only frequently retrieved documents is needed.'
+      - 'Rubric generation with three web-grounded LLMs per training query is expensive; a smaller rubric set plus a distilled Labeler may give most of the gain (rubric ablation: no rubric loses 10.6 agreement points).'
+      - 'With B = 6, learned set selection matters most when candidates are redundant; selection was the largest single online lift (+6.85 ΔGSB).'
+      - 'Validate with held-out human answer grading, not only the same judge; compare against top-k cutoff and an MMR-style diversity baseline.'
+---
+
+**TL;DR.** Yuanbao Search ([arXiv 2612.29115](https://arxiv.org/abs/2612.29115), v1 submitted **December 17, 2026**, 30-page technical report from Tencent) is a production search engine whose consumer is an LLM agent, not a person scanning ten blue links. The paper replaces "is this document relevant?" with "how much does this document, and this *set* of documents, help the agent answer?" One **query-specific rubric** defines utility for single documents and for sets. A distilled **Labeler** supervises retrieval and ranking; an offline **set-level teacher**, rewarded by a fixed rubric evaluator, is distilled into an online **Gist Selector**. Gist compression (**FineGist**) keeps a 4B ranker within the latency budget and cuts document-side KV storage about **135×**. The authors report **+11.30% ΔGSB** in blind human side-by-side judgments of agent answers against the production stack. Curated **December 19, 2026 (IST)**. **First pass:** read §3.1 (the utility formulas), §4.2.1 (FineGist memory), Table 2 (online lifts) and Figure 8 (ranking). Skip the Labeler reward-fusion details (Eq. 12–18) and the selector loss list unless you plan to build one.
+
+## Why relevance is the wrong target for an agent
+
+A human scanning results skips duplicates and ignores a bad page. An agent that receives five documents **must answer from all of them** within a fixed context. Three things then matter that pointwise relevance ignores:
+
+- **Coverage of the query's needs.** "iPad Pro price and battery life" needs a *current price* and *battery evidence*. Two excellent battery reviews still leave the answer without a price.
+- **Redundancy.** A second document repeating the same benchmark adds no evidence but uses context.
+- **Conflict.** A page quoting a different charging wattage can mislead the generator.
+
+So the target is a **set function**: the value of a document depends on what else is selected. This is the old MMR / diversity idea, but grounded in an explicit, per-query checklist instead of embedding distance.
+
+## The query-specific rubric
+
+For query $q$, the rubric $R_q$ lists positive criteria $p_i$ with weights $\omega_i$ summing to 1. Each criterion is split into $K_i$ atomic, binary-checkable sub-criteria $\sigma_{i,k}$ with weight $\omega_i/K_i$. Some criteria are **essential** (price, in the running example). Negative criteria mark defects such as conflicting claims or repeated coverage.
+
+**Document utility.** Coverage is the weighted share of sub-criteria satisfied, $C(q,d)=\sum_{i,k}\omega_{i,k}s_{i,k}(d)$. If the document satisfies nothing under an essential criterion, coverage is capped at $\kappa$. Then
+
+$$U(q,d)=v_{\text{qual}}(d)\cdot\operatorname{clip}\big(\tilde C(q,d)\, f_{\text{fresh}}(q,d)+b_{\text{auth}}(q,d),0,1\big).$$
+
+Freshness uses evidence age $a$ in days and a query-specific half-life-like $\tau_q$: $s_{\text{fresh}}=\max(0,1-a/2\tau_q)$, and $f_{\text{fresh}}=1-\rho_q(1-s_{\text{fresh}})$, so a stale document keeps at least $1-\rho_q$ of its coverage. For example, with $\tau_q=30$, $a=45$ and $\rho_q=0.5$: $s=0.25$ and $f=0.625$. The authority bonus is paid only if capped coverage passes $\theta_{\text{cov}}>\kappa$, so an authoritative page that misses an essential need gets no bonus. A quality veto (garbled text, contradictions) sets utility to zero.
+
+**Set utility.** A sub-criterion counts **once** if any selected document gives qualifying evidence. Each contradiction costs $\lambda_{\text{con}}$, each extra document on an already-covered sub-criterion costs $\lambda_{\text{red}}$ (with $\lambda_{\text{con}}>\lambda_{\text{red}}$), and the essential cap applies again:
+
+$$U_{\text{net}}(q,S)=\operatorname{clip}\big(C^{+}(q,S)-P_{\text{con}}(S)-P_{\text{red}}(S),0,1\big).$$
+
+The paper does not report values for $\kappa$, $\lambda_{\text{con}}$, $\lambda_{\text{red}}$ or the thresholds.
+
+### Worked example: set utility is not a sum
+
+Use price (essential, 0.4, one sub-criterion), performance (0.3, two sub-criteria at 0.15) and battery (0.3). Take the illustrative values $\kappa=0.3$ and $\lambda_{\text{red}}=0.05$, with no conflicts, authority or freshness effects.
+
+| Doc | Covers | Raw coverage | $U(q,d)$ |
+|---|---|---|---|
+| A: official pricing page | price | 0.40 | **0.40** |
+| B: specialist review | perf ×2, battery | 0.60 | **0.30** (capped, no price) |
+| C: second review | perf ×2 | 0.30 | **0.30** (capped) |
+
+| Set | $C^{+}$ | Redundancy | Essential met? | $U(q,S)$ | Sum of doc utilities |
+|---|---|---|---|---|---|
+| A+B | 1.00 | 0 | yes | **1.00** | 0.70 |
+| A+C | 0.70 | 0 | yes | 0.70 | 0.70 |
+| B+C | 0.60 | 2 × 0.05 | no | **0.30** | 0.60 |
+| A+B+C | 1.00 | 2 × 0.05 | yes | 0.90 | 1.00 |
+
+Two lessons. **Complementarity:** A+B beats the sum of its parts, because A supplies the one thing B lacks. **Redundancy:** B and C tie pointwise, yet only B belongs in the set, and adding C to A+B *lowers* utility. A top-k cutoff cannot see either effect. A joint selector that reads all candidates together can.
+
+### Building rubrics at scale (coarse to fine)
+
+- **Coarse:** three LLMs (ChatGPT, Claude, GLM), each grounded in live web search, write free-form answers. Criteria are extracted from the answers and merged into weighted dimensions with authority and freshness needs.
+- **Fine:** dimensions are anchored to the documents the retriever actually returns, split into atomic binary statements, and checked against independent web evidence so only corroborated facts become criteria. Near-duplicates are merged, vague conditions rewritten and weights re-checked. Periodic human audits look for criteria too generic to separate candidates.
+
+On 2,000 held-out human-adjudicated pairwise set comparisons, the rubric evaluator agrees with humans **79.3%** of the time vs **68.7%** with no rubric. Removing negative criteria costs 6.5 points, fine sub-criteria 5.0, multi-model construction 1.6 and criterion weights only 0.3. The authors break down the remaining disagreements as roughly 7% genuine rubric misses, 4% ambiguous intent and 10% cases where neither set satisfies the query.
+
+## From rubric to models
+
+```text
+OFFLINE                                         ONLINE
+rubric R_q ──> LLM judge on sampled (q,d) ──> Labeler ──┐
+                                                         ├─> retriever (Qwen3-Embedding, 1 + multi-vector)
+                                                         └─> FineGist ranker (Qwen3-4B, 5 heads)
+rubric R_q ──> fixed evaluator scores sets ──> teacher (Qwen3-14B, SFT + ATO)
+                                                         └─> distil ──> Gist Selector (0.6B) ──> evidence set
+```
+
+**Labeler.** Running the rubric judge on every pair is too costly, so a Qwen3.5-122B-A10B-based judge labels samples and a **rubric-free** Labeler is trained to predict utility plus four auxiliary fields (coverage, authority, freshness, quality). Training is SFT, then query-grouped GRPO with a ranking reward normalised by the query's utility spread, an accuracy reward, and an adaptive weighting between them. Labeler PNR (correct over incorrect same-query pairs) rises from **2.61** zero-shot to **4.67** after SFT and **4.85** with the full RL recipe.
+
+**Retriever.** A shared Qwen3-Embedding encoder gives a 1,024-dim single vector (Matryoshka-trained at 128/256/512) for ANN recall and 8 query / 32 document aggregation vectors in 64 dims for MaxSim pre-ranking over the merged pool, like a small [ColBERT](/learning-stack/ir/late-sparse/colbert/). The loss combines utility-weighted InfoNCE, pairwise ordering and KL distillation from Labeler scores.
+
+**Set-level teacher.** DeepSeek-V4-Pro, given the rubric, writes target selections for SFT; the teacher itself sees only the query and candidates. Adaptive tutoring optimization (ATO) then mixes a GRPO advantage from a fixed **DeepSeek-V4-Flash** evaluator with a token-level advantage from a frozen copy that sees training-only hints (the rubric, a better alternative set or a critique). Offline on the same pools, the teacher's set utility is **9.81** vs **9.45** for the production selector, 9.51 for rejection fine-tuning and 9.32 for Rank4Gen, judged by the same evaluator family.
+
+**Gist Selector.** Each of the top 50 ranked candidates is encoded (with the query in an uncompressed prefix) into **four 1,024-dim gist states** plus predicted grade bins. A joint transformer reads all $5M+1$ positions with bidirectional attention. Each document gets one keep logit; the rounded sum of sigmoids sets the set size $k$, capped by the agent's budget, and the top-$k$ logits form the set. Training targets are the teacher's selections, via keep, count, order and separation losses.
+
+## FineGist: making a 4B ranker affordable
+
+A cross-encoder reranker reads each long document for every query. Gist compression instead inserts $K_G$ learnable tokens that attend to the document (the document cannot attend back), keeps only their KV states, and computes them **once per document offline**.
+
+FineGist adds three things:
+
+1. **Segment-level gists.** The document is cut into equal segments with $K_G/N_{\text{seg}}$ tokens each; each segment's gists also attend to earlier segments' gists. This preserves where in the document a fact lives.
+2. **Multi-task CPT, then freeze.** Next-token prediction, reconstruction, query generation and summarization (batch mix 35/35/20/10%). After that the encoder is **frozen** and a separate ranker reads the cache, so ranker retraining never re-encodes the corpus. During fine-tuning, 20% of samples replace the cache with a text summary to handle cache misses.
+3. **Hierarchical KV reuse.** Adjacent layers share one gist KV, with a small per-layer adapter (bottleneck 64) to restore layer-specific features.
+
+**Storage arithmetic.** The deployed ranker uses $K_G=102$, 36 layers and $G_{KV}=8$ groups. Layer sharing gives $36/8=4.5\times$, and the paper's $30\times$ token reduction gives $30\times4.5=135\times$. The $30\times$ implies documents of about 3,060 tokens. Counting stored K and V vectors:
+
+| Cache | Vectors per document |
+|---|---|
+| Full document, every layer | about 3,060 × 36 × 2 ≈ 220,320 |
+| Gist, every layer | 102 × 36 × 2 = 7,344 |
+| Gist + 8 KV groups (deployed) | 102 × 8 × 2 = 1,632 |
+
+The paper does not give KV width or bytes. Assuming, for illustration only, 1,024-dim bf16 vectors, the deployed cache is about 3.3 MB per document. The paper cites corpus scales of $10^8$ to $10^9$ documents, so absolute storage is still the binding constraint even after 135×.
+
+**Quality and latency.** Ranking PNR: 2B production ranker 3.57, Vanilla Gist-4B 3.60, FineGist 3.84, FineGist-KV 3.77, FineGist-KV + Adapter (deployed) **3.82**, uncompressed Qwen3-4B **3.90**. The "1.5% below the upper bound" claim refers to per-layer FineGist; the deployed variant is 0.08 below. Document-side prefill falls to 0.12× of the full-document ranker, and the deployed ranker runs **1% faster** than the old 2B ranker. Latency is reported only relative to that baseline, never in milliseconds.
+
+## Online results and how to read "+11.30%"
+
+The end-to-end metric is **ΔGSB = (Good − Bad) / (Good + Same + Bad)** from blind human side-by-side comparisons of agent answers (1,000 sampled queries), with A/B tests on 5% of production traffic for 14 days and gains reported only if p less than 0.05. It is not an LLM judge and not a relative quality increase. For example, 300 Good, 513 Same and 187 Bad out of 1,000 gives ΔGSB = 11.3%. Many Good/Bad splits give the same number.
+
+| Added to production baseline | ΔGSB |
+|---|---|
+| Utility-aligned retrieval | +1.92% |
+| Utility-aligned ranking | +4.89% |
+| Utility-aligned selection | +6.85% |
+| Sum of the three | +13.66% |
+| **Full pipeline** | **+11.30%** |
+
+The baseline is BM25-based sentence extraction plus a fine-tuned dense reranker passing the top five documents. Gains overlap (13.66 vs 11.30) because all three stages learn the same rubric signal. Selection gives the largest single lift, matching the worked example: the stage that sees the set gains most from a set objective.
+
+## Caveats
+
+- **Proprietary everything.** Data, rubrics, models and the online test are internal. No code or weights are released, so no number is reproducible outside Tencent.
+- **Circular offline metrics.** Retrieval Recall@1K uses the frozen Labeler as relevance judge, and the authors say this measures agreement with the teacher. Table 5 scores sets with DeepSeek-V4-Flash against the same rubric used as the ATO reward. The rubric that defines "good" both trains and grades.
+- **Missing student numbers.** The deployed Gist Selector has no offline set-utility score, so the teacher-to-student distillation gap is unknown. Selector latency is not reported.
+- **Judge-human gap.** 79.3% agreement means the training signal disagrees with humans on about one comparison in five; the remaining-error breakdown is the authors' own classification.
+- **Unreported constants.** κ, λ penalties, thresholds, rubric generation cost and absolute storage are not given. The 36 layers do not divide evenly into 8 groups, and the paper does not say how layers are grouped.
+- **Odd citation.** PNR is attributed to "Lu et al. (2027)", a future-dated reference in a December 2026 report; treat the definition given in the paper as authoritative.
+
+## Connections
+
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/): FineGist is a cross-encoder-quality scorer whose document side is precomputed, a new point on the cost axis.
+- [RankGPT](/learning-stack/ir/rerankers/rankgpt/): listwise LLM reranking distilled into small models; Yuanbao distils a set selector instead of a permutation.
+- [MICE / MICE-P](/learning-stack/ir/rerankers/mice-p/): another way to precompute document states for an interaction-style reranker.
+- [ColBERT](/learning-stack/ir/late-sparse/colbert/) and [Matryoshka embeddings](/learning-stack/ir/embeddings/matryoshka/): the retriever's MaxSim branch and multi-size single vector.
+- [Beyond the gold chunk](/learning-stack/ir/contextual/beyond-gold-chunk/) and [Context focus](/learning-stack/ir/contextual/context-focus/): graded, answer-oriented relevance from compression and span scoring.
+- [Deep research is a retrieval problem](/learning-stack/agents/deep-research/deep-research-is-a-retrieval-problem/): answer quality collapses when evidence retrieval is weak, the motivation for optimizing utility.
+- [Lost in the middle](/learning-stack/llm/long-context/lost-in-the-middle/): why the agent's fixed context makes redundant documents costly.
+- [Rubric-ARM](/learning-stack/rl/rewards/rubric-arm/): learned rubrics plus rubric-conditioned judges as RL rewards, and the same judge-circularity risk.

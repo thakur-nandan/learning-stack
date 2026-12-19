@@ -1,0 +1,121 @@
+---
+title: 'Post-hoc dimensionality reduction of text embeddings (GeoPres)'
+description: A systematic comparison of truncation, random selection, random projection, PCA and autoencoders for shrinking frozen embeddings, plus GeoPres, a linear map trained to preserve pairwise Euclidean distances.
+sidebar:
+  label: Post-hoc dim reduction (GeoPres)
+  order: 99
+paper:
+  kind: paper
+  authors: Konstantinos Kalyfommatos, Andrianos Michail, Marius Huber, Bill Psomas, Simon Clematide, Juri Opitz
+  year: 2026
+  venue: EACL 2027 Findings (per arXiv comment)
+  arxiv: '2612.29450'
+  links:
+    paper: https://arxiv.org/abs/2612.29450
+    site: https://arxiv.org/html/2612.29450v1
+    code: https://github.com/konstantinoskalyfommatos/geopres
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/embeddings/matryoshka, ir/eval/mteb-mmteb]
+  tags: [embeddings, dimensionality-reduction, pca, random-projection, matryoshka, compression, mteb]
+  minutes: 15
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'You store 10 million Qwen3-Embedding-0.6B vectors (1,024 dims, float32) and reduce them to 128 dims with a GeoPres map W of shape 128 × 1,024. (a) Compute index payload before and after, and the size of W in float32. (b) GeoPres trains with batches of 20,000 points; how many pairwise distance terms enter one batch loss, and why does that matter for what the map learns? (c) What fraction of native dimensions does 128 retain for this backbone versus for the 512-dim Jina backbone?'
+    covers:
+      - '(a) 1,024 × 4 B = 4,096 B per vector → 40.96 GB for 10M; 128 × 4 B = 512 B → 5.12 GB, an 8× reduction; W has 131,072 floats ≈ 0.52 MB, negligible.'
+      - '(b) C(20,000, 2) = 199,990,000 pairs per batch; a large batch makes the loss approximate the global distance matrix of the embedding distribution, not just local neighbourhoods.'
+      - '(c) 128/1,024 = 12.5% for Qwen versus 128/512 = 25% for Jina (Appendix Table 6), so equal target dims are not equal compression ratios across backbones.'
+      - 'Payload excludes ANN graph or list metadata; the fixed projection also adds one 128 × 1,024 matrix-vector product per query and per document.'
+  - type: mechanism
+    q: 'PCA and GeoPres are both linear maps fitted on unlabeled embeddings. Explain precisely which matrix each one tries to preserve, why that difference can matter when downstream tasks use cosine similarity on anisotropic embeddings, and why truncation of a non-Matryoshka model can fall below even random selection.'
+    covers:
+      - 'For centered data PCA minimizes the Frobenius error between Gram (dot-product) matrices; GeoPres minimizes squared error between pairwise Euclidean distance matrices (the metric-MDS stress, made parametric).'
+      - 'Gram-error minimization keeps the top-variance directions and is driven by vector norms and large dot products; distance preservation directly targets the relative positions that decide neighbours, which ranking-style tasks consume. Whether this explains the gap is a hypothesis, not tested in the paper.'
+      - 'GeoPres starts from a PyTorch random init that already behaves like a JL projection and refines it; the loss is non-convex, hence gradient descent.'
+      - 'Without MRL training, coordinate order carries no importance ranking, so the first k coordinates are an arbitrary, possibly correlated subset; random selection at least samples across the vector.'
+      - 'The paper finds rank preservation of cosine similarities correlates best with MTEB score (Spearman ρ = 0.936), yet directly optimizing a soft-Spearman loss was slightly worse than the distance loss.'
+  - type: critique
+    q: 'The paper says GeoPres is statistically significantly better than the other methods on average, including non-post-hoc Matryoshka truncation. Identify the weakest points of this inference given how the paired bootstrap was run, and design an experiment that would decide whether GeoPres should replace MRL truncation for first-stage retrieval.'
+    covers:
+      - 'The bootstrap resamples datasets within a task group (e.g., six retrieval datasets, three clustering), so the unit of inference is a handful of datasets; significance says little about new domains.'
+      - '“Truncation” pools MRL backbones (mGTE, Qwen) with non-MRL ones (Jina, MPNet); GeoPres wins over truncation are partly wins over truncating models never trained for it. Against PCA and truncation GeoPres loses 4 of 68 comparisons each and 25 are non-significant.'
+      - 'The paper itself notes MRL is notably robust in retrieval at low dimensions; aggregate MTEB averages can hide a retrieval-specific loss.'
+      - 'Proposed test: MRL backbones only, retrieval only, larger corpora with ANN (HNSW) rather than exact search, report nDCG and recall at fixed memory, with per-query paired bootstrap and domain-shifted corpora (e.g., biomedical, legal), since projections were trained on English C4.'
+---
+
+**TL;DR.** If your embedding model is frozen and too wide, you can shrink vectors after the fact. This study ([arXiv 2612.29450](https://arxiv.org/abs/2612.29450), v1 submitted **December 17, 2026, 18:59 UTC**, which is December 18 in IST; arXiv comment: EACL 2027 Findings) compares five post-hoc reducers on four backbones and four MTEB task groups. It also proposes **GeoPres**, a single linear layer trained so that Euclidean distances between reduced vectors match the original distances. GeoPres usually comes out on top, and PCA is a strong runner-up. Truncation is reliable mainly when the model was trained with Matryoshka (MRL); on non-MRL backbones it often trails random selection at low retention, though mild truncation can still hold up (non-MRL Jina at 512 → 256 keeps 0.837 vs 0.8404 on STSBenchmark), so validate it at your target width and task. All methods collapse at 2 dimensions. Curated **December 19, 2026 (IST)**. **First pass:** read the GeoPres loss and its PCA/JL connections, the significance-test setup (Appendix A.4) and the practical recommendations. Skip the raw per-dataset tables.
+
+## The setting: post-hoc means "no retraining"
+
+The backbone $g$ is frozen and maps text to $\mathbb{R}^n$. We want a map $f:\mathbb{R}^n\to\mathbb{R}^k$, with $k$ smaller than $n$, so that $f\circ g$ keeps downstream quality. The map may not depend on how $g$ was trained, which is why MRL truncation counts only as a *reference point* and not as a post-hoc baseline.
+
+**Methods compared** (§4.2):
+
+| Method | What it does | Fitted? |
+|---|---|---|
+| Truncation | keep the first $k$ coordinates | no |
+| Random selection | keep a fixed random subset of $k$ coordinates | no |
+| Random projection | $z=W_{\text{rand}}y$, Gaussian entries (JL-motivated) | no |
+| PCA | top-$k$ eigenvectors of the covariance of 300,000 embeddings | yes, closed form |
+| Autoencoder | one ReLU layer as encoder plus a linear decoder, trained with MSE reconstruction | yes |
+| **GeoPres** | linear $f(y)=Wy$ trained to preserve pairwise distances | yes, AdamW |
+
+Quantization is **not** studied. It is orthogonal to these methods, and you could stack it on top of any of them.
+
+**Backbones:** jina-embeddings-v2-small-en (512-d, not normalized), all-mpnet-base-v2 (768-d), gte-multilingual-base (mGTE, 768-d, MRL) and Qwen3-Embedding-0.6B (1,024-d, MRL). **Targets:** 512 (Qwen only), 256, 128, 64, 32 and 2. **Tasks:** MTEB STS (7 datasets), Retrieval (6), Classification (5) and Clustering (3). Each score is normalized as $\widetilde M = M(f\circ g)/M(g)$, so 1.0 means the original quality is fully retained.
+
+## GeoPres: the loss
+
+For a batch $\mathcal B=\{y_1,\dots,y_m\}$, let $d_{ij}=\lVert y_i-y_j\rVert_2$ and $d^f_{ij}=\lVert Wy_i-Wy_j\rVert_2$. The loss (Eq. 1) is
+
+$$
+\mathcal L=\frac{1}{\binom{m}{2}}\sum_{i<j}\left(d_{ij}-d^f_{ij}\right)^2 .
+$$
+
+The training data are embeddings of 10M random English C4 passages. Training uses batches of 20,000 points, AdamW with learning rate $10^{-2}$ and weight decay 0.1, 10 epochs, and early stopping on paraphrase-pair validation batches. The paper reports about 10 minutes on one RTX 3090.
+
+Three connections explain why this simple map makes sense:
+
+- **JL lemma.** A random matrix with i.i.d. mean-zero, sub-Gaussian entries (variance $\sigma^2$, sub-Gaussian norm bounded by $K\sigma$) preserves all pairwise distances up to a global scale $1/(k\sigma^2)$ on squared distances, with failure probability at most $\delta$, once $k \ge C(K)\,\varepsilon^{-2}\log(N/\delta)$ (Appendix A.5, Lemma 1). PyTorch's default bounded-uniform init satisfies this, so GeoPres *starts* as a random projection and gradient descent tailors it to this backbone's distribution.
+- **Metric MDS.** $\mathcal L$ is the metric-MDS stress. Ordinary MDS only places the given points. GeoPres learns an explicit map that also applies to unseen vectors, which makes it a parametric MDS. The objective is non-convex in $W$.
+- **PCA.** For centered data, PCA is the linear map minimizing $\lVert G-G^f\rVert_F$, where $G$ is the Gram (dot-product) matrix. GeoPres minimizes $\lVert D-D^f\rVert_F$ over *distance* matrices instead. You can think of it as "PCA for distances, not dot products."
+
+The appendix ablation on mGTE and Jina found that preserving cosine similarities (MSE on cosine matrices) or a differentiable Spearman rank loss was not better than the plain Euclidean loss. The authors report the Euclidean loss as best in most configurations, although the tables show near-ties.
+
+## Worked example: what 1024→128 buys
+
+Take 1M documents from Qwen3-Embedding-0.6B stored in float32:
+
+| | bytes/vector | 1M vectors |
+|---|---|---|
+| 1,024 dims | 4,096 | 4.10 GB |
+| 128 dims | 512 | 0.51 GB |
+
+The $128\times1024$ projection is 131,072 floats, about 0.5 MB. One query costs about 131K multiply-adds, which is negligible next to the encoder. Note that 128 keeps 12.5% of Qwen's dimensions but 25% of Jina's (Appendix Table 6). Equal target dimensions are therefore not equal compression ratios, and the paper's averages at a given ratio pool different subsets of backbones.
+
+## What they found
+
+- **Overall:** GeoPres has the highest mean retention at almost every ratio, and PCA is a consistent second. Random projection, random selection and the autoencoder trail. The autoencoder was unstable and did not converge for Jina and mGTE at 2 dimensions.
+- **Truncation:** On non-MRL backbones (Jina, MPNet), truncation often falls *below* random selection or random projection at low ratios. On MRL backbones it works well, especially for retrieval at low dimensions, but GeoPres still edges it out on average.
+- **Task tolerance:** The authors say GeoPres typically allows about a **75% dimension cut with minimal loss**, and STS and clustering can retain up to 100%. At 2 dimensions, classification still retains roughly 65–82%, retrieval retains effectively **0**, and overall MTEB retention is about 35–38%. Retrieval is therefore the least compression-tolerant task.
+- **Significance (Appendix A.4):** The authors ran a paired bootstrap (10,000 resamples of the *datasets within a task group*) for each backbone × target dimension × task group, applied Benjamini–Hochberg FDR correction and used α = 0.05. That gives 17 configurations (2-d excluded) × 4 tasks × 5 baselines = 340 tests. GeoPres never loses a significant comparison to the autoencoder, random projection or random selection. Against PCA and against truncation it wins 39, loses 4 and has 25 non-significant comparisons out of 68 each. That is **90.7% of significant comparisons**, which is what "significantly better on average" means here.
+- **Intrinsic proxy:** Across methods and dimensions, Spearman rank preservation of cosine similarities correlates with mean MTEB at ρ = 0.936. Distance preservation correlates at 0.495 and angle preservation at 0.629.
+- **Cross-lingual:** The maps were trained on English only, but on AmazonReviews (de, es, fr, ja, zh) the non-English retention was equal to or higher than English for mGTE and Qwen, apart from tiny negatives at 256 and 512 dimensions for Qwen.
+
+## Caveats
+
+- The bootstrap unit is a dataset, and a task group has only 3–7 of them. The test supports "on these MTEB groups", not general claims.
+- The "truncation" baseline mixes MRL and non-MRL backbones. The claim of beating non-post-hoc methods mainly concerns mGTE and Qwen, where gains are described as "marginal but consistent".
+- The backbones are small (up to 0.6B), the retrieval tasks use exact MTEB scoring rather than ANN search at scale, and there is no long-document study or end-to-end multi-hop reasoning evaluation; HotpotQA supporting-passage retrieval (Table 8) is the closest multi-hop test.
+- All projections were trained on English C4. The authors themselves warn that specialized domains (legal, biomedical, historical) may have different geometry.
+- Per-method numbers at 2 dimensions are in the original arXiv HTML and PDF tables (for example, Jina's 2-dimensional MTEB retention in Table 3 is 0.367 for GeoPres and 0.379 for PCA); simplified text extractions can drop the row labels, so read the original tables before quoting them.
+
+## Connections
+
+- [Matryoshka representation learning](/learning-stack/ir/embeddings/matryoshka/) is the training-time alternative. It works well when your model has it, but you cannot add it after training.
+- [Bit-aware scaling](/learning-stack/ir/embeddings/bit-aware-scaling/) trades dimensions against bits. GeoPres-style reduction and quantization compose.
+- [MTEB / MMTEB](/learning-stack/ir/eval/mteb-mmteb/) provides the task groups and metrics used here. Its averages hide task-specific sensitivity, as retrieval at 2 dimensions shows.
+- [Static embeddings](/learning-stack/ir/embeddings/static-embeddings/) are another cheap-inference route. A post-hoc projection could also shrink their vectors.

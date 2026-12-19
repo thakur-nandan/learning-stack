@@ -1,0 +1,176 @@
+---
+title: 'ParaTTT: parallelizing test-time training layers with deep memories'
+description: A TTT layer whose memory is a small MLP trained online by gradient descent, evaluated in parallel by iterating on the hidden-layer gradients until the parallel pass agrees with the exact token-by-token recurrence.
+sidebar:
+  label: ParaTTT (parallel deep TTT memory)
+  order: 17.5
+paper:
+  kind: paper
+  authors: Noel Loo, Neehal Tumma, T. Konstantin Rusch, Mathias Lechner, Alexander Amini, Daniela Rus
+  year: 2026
+  arxiv: '2610.38255'
+  links:
+    paper: https://arxiv.org/abs/2610.38255
+    site: https://arxiv.org/html/2610.38255v3
+    blog: https://www.liquid.ai/blog/parattt
+    code: https://github.com/ntumm120/paraTTT
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/gated-deltanet, pretraining/architecture/mamba]
+  tags: [test-time-training, fast-weights, delta-rule, linear-attention, recurrent-models, fixed-point-iteration, chunkwise-parallel, long-context]
+  minutes: 40
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Scalar toy memory f(k) = w2·tanh(w1·k), no decay, η = 0.5 for both layers, slow weights w1 = w2 = 1, two tokens with k1 = k2 = 1, v1 = 0, v2 = 1. (a) Compute token 1''s hidden gradient δz1 and the exact pre-activation z2 that token 2 should see. (b) Starting from D = 0 with no damping, what z2 and δz2 does round 1 use, and why is round 2 exact? (c) With damping λ = 0.8, how far is token 1''s estimate from exact after N = 2 rounds, and what does that say about finite-step exactness?'
+    covers:
+      - '(a) z1 = 1, φ1 = tanh 1 ≈ 0.762, error e1 = w2φ1 − v1 ≈ 0.762, δz1 = e1·w2·(1 − φ1²) ≈ 0.320; exact w1 after token 1 = 1 − 0.5·0.320 = 0.840, so z2 ≈ 0.840.'
+      - '(b) Round 1 has no hidden writes, so z2 = 1.0 and δz2 ≈ −0.137 instead of the exact ≈ −0.193; token 1 has no predecessors so δz1 is already exact; round 2 uses exact δz1, recovers z2 = 0.840 and δz2 ≈ −0.193.'
+      - 'The readout needs no estimate: given features, it is an exact gated delta rule, so all the error lives in the hidden-gradient guess.'
+      - '(c) Token 1''s target is fixed, so its estimate is (1 − (1 − λ)ⁿ)·δz1*: after two rounds the error is 0.2² = 4% of δz1* (≈ 0.013); damping trades the "one more exact token per round" guarantee for stability.'
+  - type: mechanism
+    q: 'For DeltaNet the state at the end of a chunk is an affine function of the state entering it, which gives an exact chunkwise-parallel form. Explain precisely why a two-layer MLP memory breaks this property, and why conditioning on a guess of the hidden pre-activation gradients δz restores linear recurrences that existing kernels can run.'
+    covers:
+      - 'Linear memory: ∂ℓ/∂S = (S k − v)kᵀ is affine in S, so S_t = S_(t−1)(I − β k kᵀ) + β v kᵀ composes into an affine map per chunk.'
+      - 'MLP memory: token t''s gradient is evaluated at weights changed by all earlier tokens, through σ and the product W2·σ(W1 k); the map from state to next state is nonlinear, so chunk updates cannot be pre-composed.'
+      - 'Each hidden update is an outer product −η_t δz_t h_tᵀ; if δz is known, ΔW_t = α_t ΔW_(t−1) − η_t δz_t h_tᵀ is gated linear attention with keys h, values −ηδz (Eq. 3–4).'
+      - 'With features fixed, the readout is exactly a Gated DeltaNet on keys φ_t, so one DeltaRuleGrad pass gives every token''s feature gradient; the nonlinearity is confined to the self-consistency of D.'
+      - 'Unknowns per token are a d-vector (128 at width 128), not a d×d weight update or a d²×d² Jacobian as in DEER/ParaRNN-style Newton.'
+  - type: ablation
+    q: 'The 1.3B ParaTTT model trained at N = 2 scores 62.8 on SWDE at N = 2 but 44.4 at N = 10, even though more rounds move prefill closer to the exact recurrence. The Poisson-N variant goes 63.6 → 61.9, and the zero-init-readout 340M ablation barely changes with N. Explain these three behaviours and what they imply about what the network is trained to compute.'
+    covers:
+      - 'Backprop runs through the N-round computation, so outer weights fit the finite-N approximation, not the fixed point; extra rounds move features off the distribution the rest of the network learned (Table 4).'
+      - 'Sampling N per layer (Poisson with parameter 2, zeros resampled, capped at 5; mean 2.3 rounds) forces robustness to the iteration count; the sweep flattens and prefill–decode perplexity penalty stays under 2% (Table 8).'
+      - 'Zero-init readout gives hidden layers almost no gradient early in a sequence (e ∝ W̄ᵀ), so the hidden memory does little and N barely matters; centering is what makes iteration useful.'
+      - 'Implication: the "exact recurrence as fixed point" is a design anchor, not what the trained model runs; decode uses the exact step, so decode and prefill differ (top-1 agreement 89.5% at 4K, 86.8% at 32K for the N = 2 1.3B model, Table 9).'
+  - type: critique
+    q: 'The blog headline says previous TTT methods "rely on sliding-window attention as a crutch" because LaCT without a window scores 0.1 on SWDE while ParaTTT scores 41.9. Identify the strongest threats to this conclusion and the experiment you would run to settle it.'
+    covers:
+      - 'The no-SWA LaCT row is one configuration and one seed; the paper itself cautions that these observations do not isolate an inherent LaCT–SWA synergy, and notes that adding a short convolution to LaCT made training unstable.'
+      - 'Perplexity of 463 and LAMBADA 9.4×10⁴ look like a training failure, not a graceful capability gap; a tuned no-window LaCT (smaller chunks, norm, LR sweep) is needed.'
+      - 'With a matched normalized window, LaCT and ParaTTT are close on SWDE (58.4 vs 59.8), and as-published LaCT has no norm (53.2); compute and state size are not matched.'
+      - 'Proposed test: sweep LaCT chunk size down to TTT-MLP sizes without SWA across ≥3 seeds, and report per-run instability; check whether the gap tracks gradient staleness (chunk size) as the paper hypothesizes.'
+  - type: design
+    q: 'You are building a 1.3B recurrent model for 32K-token document QA, trained on 4K sequences on 8 GPUs with roughly 140 GiB per GPU available. You can pick Gated DeltaNet, ParaTTT at N = 2, or ParaTTT with Poisson-sampled N. Choose, justify with the reported trade-offs, and specify the validation you would run before committing.'
+    covers:
+      - 'Throughput: at 340M, ParaTTT N = 2 runs at 56.9k tok/s vs 112.1k for GDN (~51%), with peak memory 125 vs 58 GiB; at 1.3B the N = 2 run peaked at 164 GiB and Poisson N at 205 GiB, so memory (activation checkpointing or more GPUs) is a binding constraint.'
+      - 'Quality: ParaTTT beats GDN on SWDE/FDA at both scales; Poisson N is the only variant above GDN on NIAH and LongBench at every length but has lower FDA and higher LAMBADA ppl.'
+      - 'Long-context risk: fixed-N prefill and exact decode drift apart beyond the 4K training length (10.4% ppl penalty at 16K + 16K for fixed N = 2 vs 1.7% for Poisson N).'
+      - 'Validation: measure prefill–decode agreement at 32K on your data, multi-seed recall evals, and end-to-end decode latency (ParaTTT reported ~10% above GDN at batch 1).'
+  - type: research
+    q: 'Theorem 1 guarantees geometric convergence only when ε = η̄/(1 − ᾱ) is well below 1, but trained models have median η/(1 − α) ≈ 4 (readout) and 7–9 (hidden), with layers up to 100. Propose a study that tests whether pulling models into the provable regime helps or hurts.'
+    covers:
+      - 'Hypothesis: constraining ε (e.g., parameterizing η ≤ c(1 − α)) improves prefill–decode agreement and N-robustness at some cost in recall, because long memory with large steps is exactly what recall uses.'
+      - 'Minimal experiment: 340M models with ε caps at several values vs unconstrained, same data/seed; measure Table-9 style top-1 agreement at 4K–32K, SWDE/FDA, and the N-sweep from 0 to 10.'
+      - 'Also measure empirical contraction (ratio of successive ‖D[n] − D[n−1]‖∞) per layer to see if it tracks ε.'
+      - 'Falsified if capped models show no better agreement/N-robustness, or if the empirical contraction is already below 1 in the unconstrained regime (meaning the bound is loose, not the models unstable).'
+---
+
+**TL;DR.** In a test-time-training (TTT) layer the recurrent state is the **weights of a small network** that takes one gradient step per token. With a linear network this is exactly (Gated) DeltaNet and parallelizes perfectly; with a hidden nonlinear layer each token's gradient depends on all earlier updates, so prior work (TTT-MLP, Titans, LaCT) evaluates whole blocks at stale weights. **ParaTTT** ([arXiv 2610.38255](https://arxiv.org/abs/2610.38255); v1 **October 28, 2026**, v3 **December 16, 2026**; Liquid AI [blog](https://www.liquid.ai/blog/parattt) **December 18, 2026**) instead guesses every token's hidden gradient, runs three chunkwise-parallel passes to check the guess, and repeats. The exact sequential recurrence is the fixed point. With two rounds, a 340M model trains **7.3× faster than TTT-MLP** and beats Gated DeltaNet and Mamba-2 on SWDE/FDA recall at 340M and 1.3B. Curated **December 19, 2026 (IST)**. **First pass:** read §2.2, §3.2 (three passes), Proposition 1, Table 1, Table 4 and Table 6; skip the Theorem 1 proof, the kernel appendix (G) and the synthetic group tasks until later.
+
+## The idea in plain language
+
+A linear-attention or delta-rule layer stores key→value associations in a matrix $S$. The delta rule asks "what does memory currently predict for this key?", measures the error, and nudges $S$ to fix it. That nudge is **one SGD step** on $\tfrac12\lVert S k_t - v_t\rVert^2$:
+
+$$S_t = S_{t-1} - \beta_t (S_{t-1}k_t - v_t)k_t^\top = S_{t-1}(I-\beta_t k_t k_t^\top) + \beta_t v_t k_t^\top.$$
+
+So the layer **trains a linear model while it reads** (fast weights). TTT generalizes this: make the memory $f_W$ an MLP, $f_W(k)=W^{(2)}\sigma(W^{(1)}k)$, so it can learn its own features, not just the readout. The catch is speed. A matrix memory's update is affine in the state, so a 64-token chunk can be collapsed into one matrix product. An MLP memory's update is not: the gradient for token $t$ passes through $\sigma$ at weights that every earlier token changed.
+
+ParaTTT's trick is to notice **what is actually unknown**. Every hidden-layer update is an outer product
+
+$$\Delta W^{(1)}_t = \alpha_t \Delta W^{(1)}_{t-1} - \eta^{(1)}_t\, \delta z_t\, h_t^{\top},$$
+
+where $h_t$ is the layer input (the key for $L=2$) and $\delta z_t=\partial\ell_t/\partial z_t$ is the gradient at the hidden pre-activation. If you knew all the $\delta z_t$ vectors, this is **gated linear attention** (keys $h$, values $-\eta\,\delta z$, gates $\alpha$), and the readout becomes an ordinary **Gated DeltaNet** on the resulting features. At width 128 that is 128 unknowns per token, not a 128×128 update.
+
+## Terms
+
+- **Fast weights / inner loop:** the per-sequence weights $\Delta W_t$ updated by the inner loss $\ell_t(W)=\tfrac12\lVert f_W(k_t)-v_t\rVert^2$. They reset to zero at each sequence.
+- **Slow weights / outer loop:** projections, gates $\alpha_t$, learning rates $\eta^{(l)}_t$ and $W_0$, trained by ordinary backprop through the inner updates.
+- **Block (mini-batch) TTT:** for a block starting at $s$, every gradient is taken at $W_s$: $W^{\text{blk}}_t = W_s - \sum_{j=s+1}^{t}\eta_j\nabla\ell_j(W_s)$. Parallel inside the block, but gradients are stale. TTT-MLP uses $b=16$; LaCT uses thousands of tokens plus sliding-window attention.
+- **Shifted vs unshifted read:** the **key** at token $t$ is read from the weights **before** token $t$'s own write (the memory must predict before it learns the answer); the **query/output** is read **after** it. In the blog's mask picture, only the diagonal differs.
+
+## The ParaTTT iteration
+
+Start from $D=0$ (all hidden gradients zero, so only the readout learns). Each round:
+
+1. **Parallel forward (features).** For each hidden layer, a shifted chunkwise scan computes the fast contribution
+   $$\alpha_t\Delta W^{(l)}_{t-1}h_t = -\sum_{j<t}\Big(\prod_{i=j+1}^{t}\alpha_i\Big)\eta^{(l)}_j\,\delta z_j\,(h_j^\top h_t),$$
+   then adds $W_0 h_t + b$ and applies $\sigma$ (and the unit-ball projection) to give features $\phi_t$.
+2. **Exact readout + feature gradient.** With $\phi$ fixed, the readout is a Gated DeltaNet with keys $\phi_t$. A modified GDN kernel (**DeltaRuleGrad**) also returns $e_t=\eta^{(L)}_t\,\partial\ell_t/\partial\phi_t$.
+3. **Parallel backward (new $\hat D$).** Backprop $e_t/\eta_t$ through $\sigma$ to get $\hat{\delta z}_t$ for every token at once (deeper memories need a transposed shifted scan per extra layer).
+4. **Damped update.** $D^{[n]} = D^{[n-1]} + \lambda(\hat D - D^{[n-1]})$ with $\lambda = 0.8$.
+
+After $N$ rounds (default $N=2$), a final forward pass (shifted for keys, unshifted for queries) and one gated-delta-rule pass produce the output. **Decoding needs no iteration**: one new token is one exact gradient step from the cached weights. Each round costs a constant number of chunkwise scans, so sequential depth stays $O(T/C)$ with chunk size $C=64$.
+
+## Worked toy: why round $k$ fixes token $k$
+
+Take a scalar memory $f(k)=w_2\tanh(w_1k)$, no decay, $\eta=0.5$ for both layers, slow weights $w_1=w_2=1$, and two tokens $k_1=k_2=1$, $v_1=0$, $v_2=1$ (uncentered readout, for simplicity).
+
+**Exact sequential run.** Token 1: $z_1=1$, $\phi_1=\tanh 1\approx0.762$, error $0.762$, $\delta z_1 = 0.762\cdot w_2\cdot(1-\phi_1^2)\approx0.320$. So $w_1 \leftarrow 1-0.5\cdot0.320=0.840$. Token 2 must therefore see $z_2=0.840$, giving $\delta z_2\approx-0.193$.
+
+**ParaTTT, undamped.**
+
+| round | $z_2$ used | $\delta z_1$ | $\delta z_2$ | status |
+|---|---|---|---|---|
+| 1 (from $D=0$) | 1.000 | 0.320 ✓ | −0.137 | token 1 exact (no predecessors) |
+| 2 | 0.840 ✓ | 0.320 ✓ | −0.193 ✓ | token 2 exact (uses exact $\delta z_1$) |
+| 3 | 0.840 | 0.320 | −0.193 | fixed point: nothing changes |
+
+Token 2's gradient depends on token 1's hidden update, which round 1 did not have. The readout part of token 2 was already exact given its features. This is **Proposition 1**: the map is strictly causal, so with $\lambda=1$ each round makes one more token exact and $N\ge T$ rounds reproduce the sequential recurrence. Two caveats follow directly:
+
+- **Damping breaks finite exactness.** With $\lambda=0.8$, token 1's estimate after $n$ rounds is $(1-0.2^n)\delta z_1^{\star}$, still 4% off after two rounds. The fixed point is the same; the path to it is not.
+- **The useful claim is not "exact after $T$ rounds".** At $T=4096$ that would be hopeless. The claim is that late tokens improve long before they are exact, because the error contracts everywhere at once.
+
+## Convergence theorem and its limits
+
+Theorem 1 ($L=2$, linear-attention hidden update, uncentered readout, the hard unit-ball projection replaced by a soft clip $x/\sqrt{1+\lVert x\rVert^2}$) assumes $\lVert k_t\rVert\le1$, $\lVert v_t\rVert\le V$, decay $\alpha_t\le\bar\alpha < 1$, a shared learning rate $\eta_t\le\bar\eta\le1$ and bounded $\sigma'$, $\sigma''$. With $\epsilon=\bar\eta/(1-\bar\alpha)$ and $Q=V+w_0$, the iteration map is Lipschitz in the max-over-tokens norm with constant
+
+$$\rho \le (10c_\sigma^2+3h_\sigma)\,\epsilon Q^2 \quad (\epsilon\le\tfrac14).$$
+
+If $\rho < 1$ the errors shrink as $(1-\lambda(1-\rho))^n$, **independent of sequence length**. Appendix B extends this to the hidden-layer delta rule and centering. But the paper is explicit that **trained models are far outside these conditions**: median $\eta/(1-\alpha)$ is about 4 for the readout and 7 to 9 for the hidden layer, with layer medians up to 100 (Table 10), and they use RMS-normalized keys ($\lVert k\rVert=\sqrt d$) and a hard projection. Agreement is therefore measured, not proved.
+
+## Two design choices that matter
+
+- **Hidden-layer delta rule.** Instead of only summing writes (linear attention), the hidden scan erases stale writes from previous rounds; the correction vanishes at the fixed point, so the target recurrence is unchanged. At 340M, swapping back to linear attention keeps perplexity similar but SWDE drops from 41.9 to 28.4.
+- **Centering.** Since $e_t\propto \bar W^{(L)\top}_{t-1}$, a zero readout gives the hidden layer no gradient at the start of a sequence. Centering uses $f_W(k_t)=W^{(L)}\phi_t - W^{(L)}_0\phi_{0,t}$: output zero at the start, Jacobian nonzero. Table 7: zero-init readout gives SWDE 36.6, learned-but-uncentered 37.7, centered 41.9 (single seed each).
+
+## Results (paper, v3)
+
+Setup: 24-layer models; 15.7B SlimPajama tokens at 340M, 100B at 1.3B; 4K training context; **one seed per ParaTTT configuration**; data and steps matched, **compute and state size not matched**.
+
+| model | Wiki ppl | LAMBADA ppl | SWDE | FDA | NIAH 32K |
+|---|---|---|---|---|---|
+| 340M GDN | 26.57 | 29.66 | 32.5 | 17.8 | 9.3 |
+| 340M Mamba-2 | 26.99 | 45.87 | 25.8 | 5.7 | 1.2 |
+| 340M TTT-MLP | 26.12 | 40.35 | 33.1 | 16.2 | 12.4 |
+| 340M Transformer | 25.34 | 39.25 | 54.6 | 28.4 | 10.5 |
+| **340M ParaTTT (N=2)** | **25.46** | **26.93** | 41.9 | 20.3 | **16.0** |
+| 1.3B GDN | 15.78 | 10.56 | 59.0 | 27.0 | 17.5 |
+| 1.3B Mamba-2 | 15.42 | 11.62 | 56.7 | 21.5 | 4.9 |
+| 1.3B Transformer | 15.04 | 10.91 | 75.3 | 31.9 | 17.4 |
+| **1.3B ParaTTT (N=2)** | 15.21 | **9.00** | 62.8 | 28.1 | 14.7 |
+
+Attention still leads on most recall. **Speed** (8× AMD MI325X, bf16, 340M, Table 11): ParaTTT N=2 trains at 56.9k tok/s vs 7.8k for TTT-MLP (**7.3×**) and 112.1k for GDN (about half), but uses **125 GiB peak memory per GPU vs 58 for GDN**, since activations are stored across rounds. One layer at N=2 costs 2.9× a GDN layer. In isolation, on a random inner MLP at $T=4096$, two rounds match TTT-MLP's error at block size about 5 in **38× less time** (the blog notes the TTT-MLP point is interpolated between block sizes 4 and 8). Decode at batch 1 is about 10% slower than GDN and less than half of TTT-MLP and LaCT.
+
+**The model adapts to its approximation.** Table 4 (1.3B, trained at N=2): raising evaluation rounds to 10 drops SWDE **62.8 → 44.4** and raises LAMBADA ppl 9.00 → 10.38. A variant sampling $N$ per layer from a Poisson with parameter 2 (zeros resampled, capped at 5; 2.3 rounds on average) only moves 63.6 → 61.9 and cuts the prefill-then-exact-decode perplexity penalty to below 2% even at 4× the training length (vs 10.4% at 16K + 16K for fixed N=2, Table 8).
+
+**Sliding window ablation (Table 6, 340M).** LaCT without a window collapses (Wiki ppl 463, SWDE 0.1). With a normalized 2048-token window, ParaTTT 59.8 vs LaCT 58.4 vs GDN 58.5 on SWDE, ParaTTT ahead on perplexity. Without a window ParaTTT keeps 41.9.
+
+## Caveats
+
+- **Single seed** per ParaTTT configuration; several gaps (e.g., 1.3B FDA 28.1 vs 27.0) are within plausible seed noise.
+- **The model runs an approximation, not the fixed point.** Whole-document top-1 agreement between N=2 prefill and exact recurrence is 89.5% at 4K and 86.8% at 32K for the 1.3B model (Table 9), and drift grows past the 4K training length. For reference, GDN's own chunkwise vs recurrent kernels agree on 99.0 to 99.3% of tokens in bf16.
+- **Memory cost** grows with $N$ (190 GiB per GPU at N=5, 340M).
+- **The "SWA crutch" framing is the blog's**; the paper says these observations "do not isolate an inherent synergy between LaCT and SWA", notes LaCT omits short convolutions (adding one made training unstable), and that normalizing the window helped GDN and ParaTTT more.
+- **Version drift:** v1 reported 32× and 4.9×; v3 reports 38× and 7.3× after re-profiling. Use v3 numbers.
+- **Upstream status:** the [FLA PR #2157](https://github.com/fla-org/flash-linear-attention/pull/2157) (opened December 16, 2026) was open at curation time. Its own microbenchmark (B=4, H=4, D=128) shows N=2 fwd+bwd at 5.26× GDN, versus 2.9× in the paper's layer benchmark (batch 8, 8 heads); the shapes differ, so treat per-layer overhead as shape-dependent.
+- Benchmarks are on AMD MI325X only; scale tops out at 1.3B / 100B tokens.
+
+## Connections
+
+- [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/): the $L=1$ case; ParaTTT's readout pass is literally a GDN kernel, and $N=0$ is GDN on frozen MLP features.
+- [Mamba](/learning-stack/pretraining/architecture/mamba/): the scalar-gated linear scan that the hidden-layer pass reduces to once $\delta z$ is fixed.
+- [Looped transformers](/learning-stack/pretraining/architecture/looped-transformers/): same pattern of training through a finite number of fixed-point iterations, and the same question of whether the model learns the fixed point or the truncated loop.
+- [Recurloop](/learning-stack/pretraining/architecture/recurloop/): finite-pass training and train-aligned decoding, here mirrored by the prefill (N rounds) vs exact decode mismatch.
+- [RULER](/learning-stack/llm/long-context/ruler/) and [YaRN](/learning-stack/llm/long-context/yarn/): the NIAH evaluation and the attention baseline's extension method used in Table 1.

@@ -1,0 +1,133 @@
+---
+title: 'jina-embeddings-v5-omni and v5.1-omni: adding modalities without moving the text index'
+description: Jina freezes its v5 text embedder and attaches frozen Qwen3.5 vision and Qwen2.5-Omni audio encoders through small trained projectors (GELATO). Text vectors stay bit-identical, so existing text indexes stay valid. The v5.1 small and nano release (Dec 18, 2026) adds encoder LoRAs and keeps retrieval text vectors unchanged.
+sidebar:
+  order: 99
+  label: jina-v5-omni / v5.1-omni
+paper:
+  kind: paper
+  authors: Florian Hönicke, Michael Günther, Andreas Koukounas, Mohammad Kalim Akram, Saba Sturua, Han Xiao
+  year: 2026
+  venue: arXiv (Jina by Elastic); v5.1 model cards Dec 18, 2026
+  arxiv: '2605.08384'
+  links:
+    paper: https://arxiv.org/abs/2605.08384
+    blog: https://jina.ai/news/jina-embeddings-v5-omni-multimodal-embeddings-for-text-image-audio-and-video/
+    site: https://jina.ai/models/jina-embeddings-v5.1-omni-small/
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [ir/embeddings/matryoshka, llm/adaptation/lora]
+  tags: [dense-retrieval, embeddings, multimodal, frozen-towers, lora, matryoshka, quantization, index-compatibility, bookmark]
+  minutes: 15
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Jina reports (vendor-reported, nano model page) that 768-dim BBQ one-bit vectors score 62.1 on text retrieval versus 61.9 for 256-dim float vectors. (a) Show where 96 bytes and 1,024 bytes come from. (b) For a 100M-chunk text index, compute the vector storage for 768-dim BBQ, 256-dim float32 and full 768-dim float32. (c) The small model page says one-bit BBQ stays within 0.5 points only when the top candidates are rescored with full-precision vectors. How does rescoring change your storage and latency accounting?'
+    covers:
+      - '(a) BBQ stores 1 bit per dimension: 768 / 8 = 96 bytes. float32 stores 4 bytes per dimension: 256 × 4 = 1,024 bytes. The ratio is about 10.7×.'
+      - '(b) 100M × 96 B = 9.6 GB; 100M × 1,024 B ≈ 102 GB; 100M × 768 × 4 B ≈ 307 GB.'
+      - 'So under a fixed byte budget, more dimensions at lower bit width wins here (62.1 vs 61.9 at about a tenth of the bytes), which matches the vendor advice.'
+      - '(c) Rescoring needs the full-precision vectors somewhere (often disk or a cheaper tier), plus a second read for the top-k. RAM holds the 9.6 GB binary index; total storage still includes about 307 GB, and latency adds k full-precision fetches.'
+      - 'Caveat: the nano page does not say whether the 62.1 includes rescoring, and these are vendor-run numbers.'
+  - type: mechanism
+    q: 'In v5-omni, the text transformer and its task LoRAs are frozen and only fc_vision_2, fc_audio and a few delimiter-token embeddings are trained (0.35% of weights). Explain why this guarantees that text embeddings are bit-identical to jina-embeddings-v5-text, and why image or audio vectors can still land near the matching text. Then explain why v5.1 can retrain projectors and encoder LoRAs yet keep retrieval text vectors unchanged, while text-matching and classification text vectors change.'
+    covers:
+      - 'A pure-text input never touches the projectors, encoders or delimiter tokens. It flows through the same frozen weights and the same LoRA, with last-token pooling and L2 normalisation, so the function on text is literally unchanged.'
+      - 'Alignment comes from InfoNCE (τ = 0.02, summed over Matryoshka prefixes): the projector learns to map encoder features into inputs that the frozen text model turns into vectors close to the paired caption. The text side is a fixed target, so the media side moves toward it.'
+      - 'Because the target never moves, old text vectors and new media vectors share one space, so a v5-text index can be queried with images, audio or video without re-embedding.'
+      - 'v5.1 retrieval adapter: only encoder LoRAs and projectors differ from v5-omni (small: vision and audio encoder LoRAs; nano: vision encoder LoRA only, no audio-encoder LoRA); there is no new text LoRA, so retrieval text vectors stay identical. Phase 3 anchors to the frozen v5-omni text embeddings.'
+      - 'text-matching, clustering (small) and classification ship a new text LoRA, so their text function changes and indexes built with them must be re-embedded. On nano, clustering text is also unchanged.'
+  - type: ablation
+    q: 'The v5-omni ablations (retrieval variant; 5,000-step runs, with the continuation getting another 5,000 steps after the initial 5,000) report: vision projector only 0.158, also unfreezing the vision encoder from step 0 0.079, projector then encoder continuation 0.159; audio projector only 0.398, encoder from step 0 0.367, projector then encoder continuation 0.419. Explain why unfreezing from step 0 hurts, why the two-stage continuation is safe, and how the v5.1 recipe (phase 1 projectors, phase 2 encoder LoRAs per branch, phase 3 joint) follows from these results. What would you check before trusting the v5.1 gains?'
+    covers:
+      - 'At step 0 the projector is random, so gradients reaching the encoder are noise; the encoder drifts away from its language-aligned pretraining before the projector converges. The paper sees a monotone decline even at a 20× lower learning rate.'
+      - 'After the projector converges, encoder gradients carry signal, so a continuation can only refine. Vision gains 0.001 (noise), audio gains 0.022, which the paper flags as a promising next step. The continuation uses 5k + 5k steps, so it is not an equal-budget test of unfreezing.'
+      - 'v5.1 orders training exactly this way: projectors first, then LoRA inside the encoders (low-rank, so drift is bounded), then joint training. The vendor-reported MAEB gain is 50.4 → 55.1 (small) and 50.1 → 53.9 (nano).'
+      - 'Costs visible in v5.1: multilabel text classification drops 2.9 (small) and 3.4 (nano), and image/audio/video vectors change, so media indexes must be rebuilt.'
+      - 'Checks: the v5.1 tables are vendor-run, the v5-omni baselines differ from the paper (MIEB small 58.2 vs 58.00, MAEB 50.4 vs 49.96), MVEB is not the paper''s 18-task MMEB-Video, and nano''s data recipe was selected by 1,920 harness runs on a proxy benchmark, which risks overfitting to it.'
+---
+
+import KeyPoints from '../../../../components/KeyPoints.astro';
+
+**TL;DR.** *jina-embeddings-v5-omni* (arXiv 2605.08384, v1 May 8, 2026; v4 Aug 17, 2026) turns Jina's two text embedders into text + image + audio + video embedders **without touching the text model**. The vision encoders come from Qwen3.5 and the audio encoder from Qwen2.5-Omni. Both stay frozen and plug into the frozen text model through new linear projectors. Only 0.35% of weights are trained. Text vectors stay bit-identical to *jina-embeddings-v5-text*, so an existing text index keeps working. On **Dec 18, 2026** Jina released **v5.1-omni small (1.56B) and nano (0.95B)**. They add task LoRAs inside the vision and audio encoders and report large video and audio gains (all vendor-reported). Retrieval text vectors are still unchanged. Curated **December 19, 2026 (IST)**.
+
+**First pass:** read §3 (architecture) and §6.1 (what to freeze) of the paper, then the "Best Practice" and "Compatibility" sections of the v5.1 model pages. Skip the per-language figures.
+
+## Key idea: lock the text tower, train the bridges
+
+Usually, adding images to a text embedder means retraining the language model. That changes every text vector, so you have to re-embed the whole corpus. GELATO (Geometry-preserving Embeddings via Locked Aligned TOwers) avoids this:
+
+- **Text path.** Tokens go through the frozen v5-text transformer and its task LoRA (retrieval, text-matching, clustering or classification). Then come last-token pooling and L2 normalisation. These weights are copied bit-for-bit from v5-text.
+- **Vision path.** The vision encoder comes from Qwen3.5-2B (small) or Qwen3.5-0.8B (nano). Its outputs go through a frozen LayerNorm, a 2×2 patch merge, a frozen `fc_vision_1` and GELU. Then a **new** `fc_vision_2` (4096→1024 for small, 3072→768 for nano) maps them into the text model's input space.
+- **Audio path.** The Qwen2.5-Omni audio encoder (1280-dim) is followed by a **new** linear `fc_audio` (1280→1024 or 768).
+- Media features overwrite placeholder tokens between learned delimiters such as `<|vision_start|>`. The frozen text transformer then reads the whole sequence like text.
+
+Training uses bidirectional in-batch InfoNCE with τ = 0.02, summed over the Matryoshka prefixes:
+
+$$\mathcal{L}=\sum_{k\in\mathcal{K}}\mathcal{L}^{(k)}_{\text{NCE}},\qquad \mathcal{K}_{\text{small}}=\{32,\dots,1024\}$$
+
+There are 16 runs in total (2 sizes × 4 tasks × 2 modalities). Each runs for 15k steps with batch 256 on 4 H100s.
+
+**Why this preserves the text geometry.** A pure-text input never passes through a projector. The function on text is the same function as before, so every stored text vector is still valid. The text space is a *fixed target*, and contrastive training only moves the media side toward it.
+
+<KeyPoints>
+- **v5-omni results (paper).** Small (1.57B) has a four-modality average of 54.04, against 53.83 for LCO-Omni-3B and 54.43 for LCO-Omni-7B (8.93B). Its MTEB text score is 67.00. Visual-document retrieval is 79.25 for both small and nano (ViDoRe-in-MIEB subset).
+- **Where it is weak (paper).** Video: MMEB-Video is 39.83 for small, against 67.15 for Qwen3-VL-Embedding-8B. Audio clustering is 6.13, against 22.74 for CLAP. Audio–text recall trails LCO-7B by about 11–15 points.
+- **Ablations (paper §6.1).** Unfreezing an encoder while the projector is still random breaks it: vision drops to 0.079 against 0.158 for projector-only, and audio to 0.367 against 0.398. A projector-then-encoder continuation (another 5,000 steps after the initial 5,000, so not budget-matched) adds +0.022 on audio and +0.001 on vision.
+- **Cost (paper §6.3).** Training is 1.8× faster for vision and 3.2–3.9× faster for audio than full training, with lower peak memory.
+</KeyPoints>
+
+## v5.1-omni (Dec 18, 2026): encoder LoRAs, same retrieval text space
+
+The model pages and HF cards describe the recipe. Training starts from v5-omni with all shared base weights frozen. Small has a 596M 28-layer text tower, a 306M vision encoder and the 635M audio encoder. Nano has a 212M 12-layer EuroBERT text tower, an 88M vision encoder and the same 635M audio encoder. Each of the four task adapters goes through **3 phases / 5 stages, 20 stages in total**:
+
+1. Train the vision and audio projectors.
+2. Add LoRA adapters *inside* the vision and audio encoders and train each branch separately.
+3. Merge the two branches and train them jointly with the task text LoRA, anchored to the frozen v5-omni text embeddings.
+
+On top of this, document-selective self-distillation protects visual-document retrieval, and classification adds supervised and label-anchored contrastive losses. For nano, an automated harness ran 1,920 experiments and kept a stage only if it gained at least 0.5 points on a proxy benchmark with no VisDoc regression. Nano's retained stages processed 34.8B tokens. Small reused nano's settings (Matryoshka ceiling 1024) and processed 29.6B tokens in 1,721 GPU-hours. This phase order is what the paper's ablation suggested: let the projector converge before touching the encoder.
+
+**Vendor-reported results** (HF card; v5-omni → v5.1-omni):
+
+| Benchmark | nano | small |
+| --- | --- | --- |
+| MTEB (Multilingual v2) | 65.5 → 65.5 | 67.0 → 67.1 |
+| MIEB | 47.9 → 55.4 | 58.2 → 60.2 |
+| MAEB | 50.1 → 53.9 | 50.4 → 55.1 |
+| MVEB (video, 23 tasks) | 37.5 → 49.5 | 46.8 → 55.2 |
+| MMEB-V3 | 39.0 → 42.2 | 42.3 → 43.5 |
+| **Five-benchmark mean** | **48.0 → 53.3** | **52.9 → 56.2** |
+| VisDoc | 72.4 → 72.5 | 71.9 → 73.1 |
+
+Regression: **multilabel text classification drops 2.9 (small) and 3.4 (nano)**. 8-bit and 4-bit quantization cost at most 0.2 and 0.4 retrieval points at full width.
+
+## Worked example: what "index compatibility" means operationally
+
+Suppose you run 100M text chunks indexed with `jina-embeddings-v5-text-small` (retrieval) and now want to add photos and podcasts.
+
+| What you have / add | v5-omni | v5.1-omni |
+| --- | --- | --- |
+| Text indexed with the retrieval adapter | keep | keep (identical vectors) |
+| Text indexed with text-matching or classification | keep | **re-embed** |
+| Text indexed with clustering | keep | small: re-embed; nano: keep |
+| Image, audio and video vectors | new | **re-embed** if made with v5-omni |
+
+"Compatible" means that the same input gives the same vector, so old documents and new queries are scored in one space. It does not mean the quality is the same. Images are scored against your old text through a trained bridge.
+
+**Bytes per vector** (nano, vendor-reported): one-bit BBQ at 768 dims takes $768/8 = 96$ bytes and scores 62.1 on text retrieval. float32 at 256 dims takes $256 \times 4 = 1{,}024$ bytes and scores 61.9. For 100M chunks that is 9.6 GB against about 102 GB, and about 307 GB for full 768-dim float32. Under a fixed byte budget, keep more dimensions at fewer bits. The small page says one-bit BBQ stays within 0.5 points *when the top candidates are rescored with full-precision vectors*, so you still store those vectors somewhere.
+
+## Caveats
+
+- **All v5.1 numbers are vendor-reported**, and the v5.1 paper is "submitted to arXiv" (per the HF card) but not yet readable. MVEB, MMEB-V3 and the "five-benchmark mean" are Jina's aggregates.
+- **The baselines moved.** The v5.1 card lists v5-omni-small at MIEB 58.2 and MAEB 50.4. The v5-omni paper reports 58.00 (125 tasks) and 49.96. Nano MAEB is 50.1 on the card and 49.69 in the paper. Task compositions differ (the card says MIEB has 130 tasks). MVEB (23 tasks) is not the paper's 18-task MMEB-Video.
+- Nano's recipe was selected with a proxy benchmark over 1,920 runs, so some of the gain may be overfitting to that proxy.
+- **Metadata differences.** The HF citation adds Scott Martens as an author, and the HF paper page shows a different title ("Text-Geometry-Preserving Multimodal Embeddings via Frozen-Tower Composition"). This page follows arXiv v4. Licence: CC BY-NC 4.0.
+- Matryoshka hurts video and visual documents most. Below about 64 dims, video falls fastest (paper §6.2).
+
+## Connections
+
+- [EmbeddingGemma 2](/learning-stack/ir/embeddings/embeddinggemma-2/) compares directly with jina-v5-omni-nano. It trains its towers rather than freezing the text model, and it wins MMEB-v2 overall while losing on VisDoc.
+- [WeMM-Embedding-Omni](/learning-stack/ir/embeddings/wemm-omni/) is a jointly trained omni embedder, the opposite design choice. A WeMM-Embedding-8B model is the strongest video-QA baseline in the paper's Table 4 (71.66 against 44.52 for small).
+- [Matryoshka (MRL)](/learning-stack/ir/embeddings/matryoshka/): the prefix loss that projectors inherit. Text and image truncation curves overlap almost exactly.
+- [Bit-aware scaling](/learning-stack/ir/embeddings/bit-aware-scaling/) asks whether to spend memory on dimensions or on precision, the same trade-off as the BBQ-768 vs float-256 comparison above.
