@@ -1,0 +1,78 @@
+---
+title: 'FlowShard: keep visited claims shared and split the GPU search frontier'
+description: FlowShard attacks contention before and after distance scoring, trading per-edge metadata for higher GPU graph-search throughput at matched recall.
+sidebar:
+  label: FlowShard
+paper:
+  kind: paper
+  authors: Kejing Lu, Yusuke Matsui, Yoshiharu Ishikawa, Chuan Xiao, Jianbin Qin
+  year: 2026
+  arxiv: '2612.28755'
+  links:
+    paper: https://arxiv.org/abs/2612.28755
+    site: https://arxiv.org/html/2612.28755v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/eval/fixed-quality-ann]
+  tags: [approximate-nearest-neighbors, graphs, gpu, matched-recall]
+  minutes: 28
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In the paper’s projection test, each directed edge stores L four-bit codes and two extra BF16 values for cosine or three for Euclidean distance. For a graph of one million nodes with 64 outgoing edges each and L = 32, derive both metadata footprints in decimal GB.'
+    covers:
+      - 'Codes cost 32 × 4 / 8 = 16 bytes per directed edge.'
+      - 'BF16 corrections add 4 or 6 bytes, giving 20 or 22 bytes per edge.'
+      - 'There are 64M directed edges, hence 1.280 GB for cosine and 1.408 GB for Euclidean, excluding vectors, graph IDs, resident overhead and workspace.'
+  - type: mechanism
+    q: 'Why does FlowShard place its cheaper admission test before shared visited claiming, then route successful claims to local frontiers instead of making visited state local too?'
+    covers:
+      - 'An early reject avoids a visited-state access and leaves the vertex eligible if seen again through another edge.'
+      - 'A claim must be visible query-wide so different shards do not independently accept the same vertex.'
+      - 'Ordering need only be local along each expansion path; balanced routing and separate frontiers keep survivors from reconverging on one ordered update.'
+  - type: ablation
+    q: 'In the Table I fixed-budget GIST experiment, how do the profiler signatures distinguish dropping flow control from centralizing the frontier? Why is neither a standalone matched-recall speedup?'
+    covers:
+      - 'Dropping flow control increases L2 atomic traffic to 5.79× and kernel time to 3.25× the full design.'
+      - 'Removing sharding drops eligible warps from 0.160 to 0.070 despite lower L2 atomic traffic, and kernel time rises to 5.72×.'
+      - 'The graph and search budget are matched in this control, not quality; use the QPS–recall curves for matched-recall claims.'
+  - type: design
+    q: 'You must serve a billion-edge graph near the GPU memory limit. Design a comparison of projection width and graph degree that weighs recall, throughput and whether the index actually fits.'
+    covers:
+      - 'Count metadata per edge along with vector payload, adjacency, resident overhead and peak query workspace.'
+      - 'Sweep search budget across fits-in-memory configurations and compare throughput and tail latency at the same recall.'
+      - 'Report unattainable targets separately rather than dropping hard datasets from coverage silently.'
+  - type: critique
+    q: 'What evidence would you need before using the reported 6.6× maximum to estimate service capacity for small query batches or a different graph construction?'
+    covers:
+      - 'Report batch-size sensitivity, latency distribution and steady-state throughput on the deployment hardware.'
+      - 'Separate graph differences, search settings and resident memory; reproduce at a shared recall and include builds.'
+      - 'The maximum is not the seven-dataset geometric mean; some targets and low-budget settings favor different methods.'
+---
+
+**Intuition.** The GPU can compute many neighbor distances at once, but it can still stall while threads record which vertices they have seen or update one shared priority list. FlowShard shares the state that must be consistent across the query and partitions the state that only guides each shard's next expansion.
+
+**Source:** [Lu et al., arXiv v1](https://arxiv.org/abs/2612.28755), December 17, 2026 ([full text](https://arxiv.org/html/2612.28755v1)); the arXiv record notes HPCA 2027 acceptance. **First read:** Figure 1, Table I and §VI-B–C. Skip warp-level implementation details until you need to profile a search kernel.
+
+## What has to be shared?
+
+A cooperative thread array (CTA, a GPU thread block) handles one query by default. Each warp shard expands a local frontier head and scans its neighbors. It estimates distances from compact edge metadata and compares them with the worst valid active distance in that source shard (no valid entry means an unbounded threshold).
+
+- **Before scoring:** reject cheaply before touching the query's visited structure. A rejected vertex is not marked visited and can be reconsidered. Survivors try to claim query-wide visited state; compact the successful claims and stripe them across destination shards for exact-distance evaluation.
+- **After scoring:** each shard inserts the retained candidates into lane-owned micro-frontiers. Active windows supply immediate expansions, and deferred windows refill them when active work is exhausted. A final merge produces query results; the algorithm does not maintain a globally ordered frontier throughout the search.
+
+Exact distance for survivors does not make this exact nearest-neighbor search. The test can reject a useful vertex, and the budget and sharded traversal can limit exploration.
+
+## More metadata, fewer contested updates
+
+With four bits per projection component, width $L$ costs $L/2$ bytes per edge, plus 4 bytes for cosine or 6 for Euclidean BF16 corrections. At width 32, a million vertices with 64 outgoing edges each therefore need **1.280 GB** or **1.408 GB** in edge metadata alone, respectively (decimal GB).
+
+On a fixed GIST graph and search budget, the authors' Table I shows different signatures for the two bottlenecks: disabling admission control produced **5.79×** the L2 atomic traffic and **3.25×** the kernel time; replacing sharding with an optimized centralized frontier reduced eligible warps from **0.160 to 0.070** and raised kernel time **5.72×**.
+
+At **0.98 recall**, on the RTX PRO 6000, the authors report a **2.7× geometric-mean throughput speedup** at both $k=10$ and $k=100$, up to **6.6×**, against the better of CAGRA and Jasper on the **seven comparable datasets**. On the A100 the reported mean is **2.5×** at $k=100$ for the same recall target, also over seven comparable datasets. AmazonBooks did not qualify at that target. Graphs are not held identical across all methods and datasets. At low budgets the extra bookkeeping can outweigh the savings; report memory, the search envelope and which targets each index reaches, not just peak QPS.
+
+## Connections
+
+- [Fixed-quality ANN evaluation](/learning-stack/ir/eval/fixed-quality-ann/) explains why comparing equal search budgets does not establish equal quality.
+- [FlashRetrieve](/learning-stack/ir/late-sparse/flashretrieve/) uses an exact block bound for sparse retrieval, unlike this approximate admission test.

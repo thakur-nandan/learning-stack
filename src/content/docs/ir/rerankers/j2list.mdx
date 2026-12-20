@@ -1,0 +1,85 @@
+---
+title: 'J2List: select evidence within documents, then compare documents'
+description: A two-level JEV reranker uses one shared context per document to select blocks, then compares evidence views without carrying over the block scores.
+sidebar:
+  label: J2List
+paper:
+  kind: paper
+  authors: Minghan Li, Eric Gaussier
+  year: 2026
+  arxiv: '2612.29110'
+  links:
+    paper: https://arxiv.org/abs/2612.29110
+    site: https://arxiv.org/html/2612.29110v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/rankgpt, ir/reasoning/soars-and-searchjev]
+  tags: [reranking, decision-models, long-documents, evidence-selection]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For grades 0 through 3, document A gets probabilities (0.50, 0, 0, 0.50) and B gets (0, 0.60, 0.40, 0). Compute each normalized expected relevance. If the ties for most-likely grade go to the lower grade, how does the order change?'
+    covers:
+      - 'A has (3 × 0.50) / 3 = 0.50; B has (0.60 + 2 × 0.40) / 3 ≈ 0.467. Expected relevance prefers A.'
+      - 'Most-likely grade assigns 0 to A under the stipulated tie rule and 1 to B, so B comes first.'
+      - 'The expectation resolves probability mass across grades; it is not confidence in the most probable grade.'
+  - type: mechanism
+    q: 'Why can two document views change order when the same JEV model sees different window neighbors, even though no selected evidence text changed? Explain why carrying inner scores forward would not solve this.'
+    covers:
+      - 'Each document question sees the shared window; its grade distribution is conditioned on that context, although grades sum to one per document.'
+      - 'The inner question grades evidence for a particular document, not whether the document beats other candidates.'
+      - 'Ordering is local to a window; exposing the inner confidence cannot make those local grades globally comparable.'
+  - type: ablation
+    q: 'How does the evidence in Table 2 distinguish the effect of jointly comparing documents from the effect of jointly selecting their blocks? Which cost conclusion survives even if ranking gains from the inner stage do not?'
+    covers:
+      - 'On DL19 with listwise inner evidence fixed, switching the outer stage to listwise changes nDCG@10 from 0.708 to 0.759.'
+      - 'With the listwise outer stage fixed, switching the inner stage changes 0.753 to 0.759; the two comparisons answer different questions.'
+      - 'Joint inner scoring still reduces requests and input tokens relative to individually scored blocks. Neither metric measures latency.'
+  - type: critique
+    q: 'An answer lives past token 4,096 in half your relevant documents. How could a reranker improve the published metric on the pool yet fail your application, and what controlled test would reveal that gap?'
+    covers:
+      - 'No evidence selector can recover text excluded by the initial body prefix or documents excluded by first-stage retrieval.'
+      - 'Hold the candidate pool and outer reranker fixed while changing the evidence-access method; stratify queries by evidence position.'
+      - 'Measure evidence recall alongside ranking quality, payload size and latency.'
+  - type: design
+    q: 'You must rerank 100 candidates under an interactive deadline. How would you choose between fewer shared windows, a narrower evidence budget and parallel inner calls without attributing queueing gains to the scoring method?'
+    covers:
+      - 'Sweep windows and evidence budgets independently against the same candidate pools and gold labels.'
+      - 'Report input tokens, request count, in-flight concurrency, and end-to-end tail latency separately.'
+      - 'Track evidence coverage and ranking under several input orders to catch context or position effects.'
+---
+
+**Intuition.** A useful paragraph can be buried in a long document, but a relevant paragraph does not make its document the best answer. J2List asks a decision model both questions: first which blocks are worth keeping, then which documents are strongest given those blocks. The second stage receives **original text**, not the first stage's scores.
+
+**Source:** [Li and Gaussier, arXiv v1](https://arxiv.org/abs/2612.29110) (December 17, 2026); [full text](https://arxiv.org/html/2612.29110v1). The arXiv record notes ECIR 2027 acceptance. **First read:** Figure 1 and §4.3; skip the request templates on a first pass.
+
+## One scoring interface, two different contexts
+
+1. **Within a document**, segment the first 4,096 body tokens into blocks of at most 63 tokens, favoring natural boundaries. The query, optional title and all visible blocks share one request to JEV 1.13.0. Ask one question per block, sort by expected relevance, and keep up to six blocks within a 384-token evidence budget. Restore their source order.
+2. **Across documents**, expose the evidence views of 50 candidates at a time and ask one question per document. Starting from the tail of the top-100 pool, use windows of positions 51–100, 26–75 and 1–50 on the successively updated list. Sort each window by its own scores. Overlap allows candidates to move between windows; scores from separate windows are not averaged.
+
+Each question returns its own distribution over grades 0, 1, 2 and 3. For item $x$ and shared context $C$, the score is the expected grade divided by the maximum:
+
+$$
+r(x\mid q,C)=\frac{1}{3}\sum_{g=1}^{3} g\,p_g(x\mid q,C).
+$$
+
+This scaling preserves the order; it does not normalize scores across candidates. For example, an item with half its probability on grade 0 and half on grade 3 scores 0.50; probabilities of 0.60 on grade 1 and 0.40 on grade 2 give about 0.467. Taking only the most probable grade, breaking ties toward the lower grade in this example, flips the ranking.
+
+## What buys quality and what buys fewer requests
+
+| Author-reported comparison | Finding | Boundary |
+|---|---|---|
+| Full system on official top-100 document pools | nDCG@10 **0.759** on TREC DL19 and **0.481** on DL23 | 43 and 82 queries respectively; different MS MARCO document sets; not first-stage retrieval |
+| Fixed listwise inner scorer, pointwise vs. listwise outer scorer on DL19 | **0.708 → 0.759** nDCG@10 | Same evidence budget; the outer joint comparison makes the larger difference in these controls |
+| Inner listwise vs. independently scored blocks on DL19 | **97.4% fewer requests; 57.3% fewer input tokens** | Inner stage only; one shared request still contains many questions, and latency was not established |
+
+Across 43 DL19 queries with 100 candidates, the paper reports **129 vs. 4,300** outer requests for the windowed and pointwise variants, despite **4.04 vs. 3.84 million** input tokens. Repeated evidence in overlapping windows helps explain why request reductions need not yield token reductions. The paper tuned on DL19 and transferred that configuration to DL23; paired significance tests were unadjusted. Audit rankings by evidence position and vary candidate order before relying on local window comparisons.
+
+## Connections
+
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/) distinguishes jointly visible candidates from pointwise decisions.
+- [SOARS and SearchJEV](/learning-stack/ir/reasoning/soars-and-searchjev/) also uses typed relevance grades, in a different search pipeline.
+- [Yuanbao Search](/learning-stack/ir/rerankers/yuanbao-search/) treats the utility of selected evidence for a reader as a separate objective.

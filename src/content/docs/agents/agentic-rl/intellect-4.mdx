@@ -1,0 +1,85 @@
+---
+title: 'INTELLECT-4: post-training the model and its long-running harness together'
+description: A native recursive language model learns to persist executable state, hand off subtasks and compact context, while bounded asynchronous RL keeps long rollouts moving.
+sidebar:
+  label: INTELLECT-4
+paper:
+  kind: paper
+  authors: Prime Intellect Team
+  year: 2026
+  links:
+    paper: https://www.primeintellect.ai/papers/intellect-4.pdf
+    blog: https://www.primeintellect.ai/blog/intellect-4
+    site: https://huggingface.co/PrimeIntellect/INTELLECT-4
+    code: https://github.com/PrimeIntellect-ai/prime-agent
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [agents/paradigms/recursive-language-models, agents/memory/context-folding, agents/agentic-rl/landscape]
+  tags: [agentic-rl, recursive-language-models, compaction, harnesses, asynchronous-rl]
+  minutes: 30
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'The report discards trajectories dispatched more than 64 optimizer steps earlier. At step 200, which of the rollouts dispatched at steps 128, 136 and 168 pass this check? If steps later come twice as fast, how does the same cap change wall-clock eligibility?'
+    covers:
+      - 'The ages are 72, 64 and 32 steps; the first is discarded and the other two pass this gate.'
+      - 'At constant step rate, doubling that rate halves the wall-clock time spanned by 64 steps.'
+      - 'An admitted trajectory is not necessarily on-policy or within the same distributional distance.'
+  - type: mechanism
+    q: 'Why does refreshing the model’s conversational context not restart the computation in the native harness? Trace which information is present to the model immediately and which it must recover from outside its window.'
+    covers:
+      - 'The new prompt starts with a model-written handoff summary, not the entire interaction.'
+      - 'The persistent Python state, sub-agents and background work survive context compaction; the archived log is available for exact retrieval.'
+      - 'Forgotten instructions or tool results can still be missed if not summarized or retrieved.'
+  - type: ablation
+    q: 'How would you isolate the effect of persisting non-text state across compactions from the benefit of the learned summary itself?'
+    covers:
+      - 'Use a factorial comparison of persistent versus reset runtime and model-written versus controlled summaries.'
+      - 'Match the task distribution, checkpoint, compaction threshold and total token budget; record restoration failures separately.'
+      - 'Evaluate tasks that require a saved variable or earlier result after the boundary, plus tasks that do not.'
+  - type: critique
+    q: 'Why does a comparison with another model derived from the same pretrained checkpoint still fail to identify the effect of native RLM training alone?'
+    covers:
+      - 'The published comparison changes the harness and post-training recipe together; it also selects stronger reported versus in-house baseline scores.'
+      - 'A crossed checkpoint-by-harness comparison needs compatible tool interfaces, matched budgets and identical evaluation conditions.'
+      - 'Report system-level results separately from measurements that isolate the training change.'
+  - type: design
+    q: 'Your faster trainer is discarding most long tasks as stale. Design an experiment that preserves coverage of those tasks without mistaking higher acceptance for stable policy updates.'
+    covers:
+      - 'Log age and rejection rates by task duration and difficulty, not just throughput or aggregate age.'
+      - 'Vary concurrency or the staleness cap with the same tasks and rollout token budget; track behavior-policy mismatch and held-out success.'
+      - 'Check for selection bias toward short tasks and report total wall-clock training cost.'
+---
+
+**Intuition.** An agent can continue past a chat window if that window is not where all of its state lives. INTELLECT-4 is post-trained to act in a harness where a Python session and other ongoing work survive when the conversation is compacted. The training challenge is that such an agent's episodes can take hours: waiting for the slowest wastes accelerator time, but learning from older episodes introduces policy mismatch.
+
+**Source:** Prime Intellect's [December 18, 2026 launch](https://www.primeintellect.ai/blog/intellect-4), [technical report](https://www.primeintellect.ai/papers/intellect-4.pdf) and [model card](https://huggingface.co/PrimeIntellect/INTELLECT-4). **First read:** report §2.1.1 and §3.1 on asynchronous training and runtime structure. Skip the full benchmark grid initially.
+
+## Context is not runtime state
+
+The base is DeepSeek-V4-Flash-Base, with **284B total and 13B active parameters** and a **1M-token model context**. The report describes agentic supervised fine-tuning followed by asynchronous RL. At training time, `nano-rlm` supplies the model with the interface it later uses in Prime Agent.
+
+| What the agent relies on | What happens when context is compacted |
+|---|---|
+| Current conversation | The model writes a handoff summary that starts the fresh context. |
+| Earlier messages and tool outputs | The transcript stays on disk; the agent can look up details rather than trusting that the summary preserved them. |
+| Runtime state | The Python kernel, sub-agents and background work continue. Code can reuse objects created before the context reset. |
+
+This makes context length different from the episode's token budget. It does not imply perfect memory or unlimited computation. A plausible benchmark checks whether the model actually retrieves a lost detail after compaction, not just whether the process survives.
+
+## Throughput versus rollout age
+
+Inference, training and orchestration advance independently. The report says rollouts can run **up to 48 hours**, and the orchestrator records the dispatch policy version and discards rollouts dispatched **more than 64 steps** before the current policy. At train step 200, a rollout from step 136 still passes the age gate, while one from 128 does not. This bound is in optimizer steps, not elapsed time or a direct bound on divergence. A fast trainer can reject long tasks more often even when their wall-clock duration has not changed.
+
+Prime Intellect reports **1,130 RL steps over 9.5 days on 456 B200s**, with more than 5M rollouts. On the online DeepSWE training evaluation, maximum-effort pass@1 went from **38.0% to 56.6%** (mean over the last five checkpoints). This is not the final release table's **58.0% on DeepSWE 1.1**.
+
+## Read benchmark comparisons as systems comparisons
+
+The vendor reports **64.3% on APEX-Agents 1.1 pass@1** versus **55.3%** for DeepSeek-V4-Flash-0731, but **81.0% vs. 82.7%** on Terminal-Bench 2.1. The models share a base, not post-training or a harness. Prime Intellect evaluates its model in its native harness and uses other production harnesses for comparison models, selecting the higher of published and in-house baseline scores in its launch comparison. The plotted cost is a theoretical token-and-active-parameter proxy, not a measured invoice or latency.
+
+## Connections
+
+- [Recursive Language Models](/learning-stack/agents/paradigms/recursive-language-models/) introduces the external execution environment and recursive calls.
+- [Context-Folding & AgentFold](/learning-stack/agents/memory/context-folding/) studies learning which conversational information to preserve.
+- [Agentic RL landscape](/learning-stack/agents/agentic-rl/landscape/) compares orchestration and off-policy training choices.
