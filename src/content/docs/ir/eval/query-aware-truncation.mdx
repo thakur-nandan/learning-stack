@@ -1,0 +1,72 @@
+---
+title: 'Query-aware truncation: measure which evidence survives the token budget'
+description: Treat overflow as a retrieval policy and use matched packing controls and an oracle to separate missing evidence from reading failures.
+sidebar:
+  label: Query-aware truncation
+paper:
+  kind: paper
+  authors: Engin Deniz Dogu, Adarsh Vatsa, William Eiers
+  year: 2026
+  arxiv: '2612.27807'
+  links:
+    paper: https://arxiv.org/abs/2612.27807
+    code: https://github.com/engindenizdogu/query-aware-truncation
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [evals/methods/retrieval-vs-reasoning]
+  tags: [long-context, evidence-recall, rank-fusion, evaluation]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A reader receives the complete target in 80 of 100 prompts and reproduces it exactly 48 times on those prompts. It also reproduces it five times among the other 20. Compute evidence recall, both conditional success rates and overall exact match.'
+    covers:
+      - 'Evidence recall is 80%; the conditional success rates are 48/80 = 60% and 5/20 = 25%.'
+      - 'Overall exact match is 0.80 × 0.60 + 0.20 × 0.25 = 53%; the second term may not be zero.'
+  - type: mechanism
+    q: 'Why can a document floor help a query about several documents even if it puts a lower-ranked chunk ahead of another document’s second chunk?'
+    covers:
+      - 'A high-ranked document can monopolize the budget while a needed fact sits in another source.'
+      - 'The floor purchases coverage at the risk of taking irrelevant material; original order is restored after selection.'
+  - type: ablation
+    q: 'Which controls would isolate the contribution of the query from the contribution of smaller chunks and fill packing at the same context budget?'
+    covers:
+      - 'Table 3 compares fusion and position recipes on AA-LCR with identical chunking, packing and rendering; their ranking rule differs.'
+      - 'Compare default position with the position recipe to test the combined changes without the query. Table 9 adds recipe components cumulatively under query-aware rankings; it does not estimate every interaction. Log actual packed lengths too.'
+  - type: critique
+    q: 'On the same subset where the recipe preserves the MRCR target, why compare the oracle on those same questions rather than comparing conditional recipe accuracy with all-question oracle accuracy?'
+    covers:
+      - 'Evidence retention can select easier or harder examples, so changing the question set changes the reading problem.'
+      - 'Both restore source order, but distractor selection, target position in the packed prompt and realized lengths can still differ.'
+  - type: design
+    q: 'Design an overflow evaluation for 50 long multi-document tasks with annotated evidence, allowing two calls per task and token budgets well below the full input.'
+    covers:
+      - 'Pair a declared regular overflow policy with an oracle that preserves the necessary evidence under the same token cap.'
+      - 'Report complete evidence recall and accuracy on matched questions; stratify by whether the minimal supporting set even fits.'
+---
+
+**Intuition.** Cutting the middle of a long prompt is retrieval by location. If an answer disappears with the middle, its failure says little about whether the model could have used the evidence.
+
+**Source:** [December 17, 2026 arXiv v1](https://arxiv.org/abs/2612.27807), with [full methods and tables](https://arxiv.org/html/2612.27807v1). **First read:** the fusion recipe and Tables 3–4. Leave the alternate serving configurations for a second pass.
+
+## Compare selection policies at the same cap
+
+The paper keeps instructions and the question, chooses source chunks under a shared rendered-token cap, then restores source order. The primary recipe fuses BM25 and dense ranks, widens selected short chunks with neighbors, fills spare budget and gives each document's best chunk priority over any second chunk. The position recipe uses the same packing and chunking but ranks without the question. Equal caps need not mean identical numbers of tokens actually sent.
+
+In the authors' Table 3, at 64K on AA-LCR with non-thinking Qwen3.6, middle truncation gets **40.0%**, position recipe **52.0%**, fusion recipe **64.0%**, and the 262K full-context reference **65.0%**. The first 12-point step does not use the question; it is a joint chunking, ranking and packing change relative to whole-prompt truncation. The next 12 compares query-aware and position rankings under the same recipe. The gains do not generalize uniformly across benchmarks and windows.
+
+## Locate the lost evidence
+
+MRCR v2 asks the model to reproduce a known turn. Let $E$ mean the whole target survives packing and $C$ mean the output matches exactly:
+
+$$
+P(C)=P(E)P(C\mid E)+P(\neg E)P(C\mid\neg E).
+$$
+
+For 60 complete prompts out of 100, 45 successes among those and two among the remaining prompts, overall exact match is 47%, not 75%. The oracle prioritizes the target and then the other needles. In Table 4 at 262K the fusion recipe retains the full target on **100%** of the 120 cases and both recipe and oracle get **61.7%**. At 32K, evidence recall is **57/120** (48%, rounded). To compare reading, restrict both policies to those same 57 questions: exact match is **77.2%** for fusion and **68.4%** for the oracle. Measure recall over the full set, not just the retained subset. The 120 questions come from four synthetic conversations, and the reported MRCR intervals condition on those conversations. AA-LCR lacks equivalent target spans and uses a judge rather than exact match.
+
+## Connections
+
+- [Retrieval vs reasoning](/learning-stack/evals/methods/retrieval-vs-reasoning/) uses a similar oracle distinction downstream of evidence selection.
+- [LexBench-Web-Fetch](/learning-stack/ir/eval/lexbench-web-fetch/) isolates an earlier boundary: whether an evidence-bearing artifact arrives before it can be packed.
