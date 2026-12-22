@@ -1,0 +1,54 @@
+---
+title: 'LFM3-DFlash2: size a speculative tree for the device'
+description: A larger verification tree helps when reading weights dominates the target pass, not whenever the draft accepts more tokens.
+sidebar:
+  label: LFM3 DFlash2
+paper:
+  kind: blog
+  authors: Liquid AI
+  year: 2026
+  links:
+    blog: https://www.liquid.ai/blog/lfm3-dflash2
+    code: https://github.com/Liquid4All/lfm3-metal
+  track: llm
+  tier: extended
+  era: frontier
+  prereqs: [llm/efficiency/speculative-decoding]
+  tags: [speculative-decoding, edge-inference, quantization, attention-mask]
+  minutes: 15
+  rubric: { F: 1, S: 2, L: 1, T: 2, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'Liquid AI reports 400 to 1,353 text decode tokens/s on M5 Max and 40 to 178 on Galaxy S26 Ultra. Compute the speedups and explain why the phone can have the larger speedup but remain slower.'
+    covers:
+      - '1,353/400 ≈ 3.38×, while 178/40 = 4.45×; the two denominators differ by 10×.'
+      - 'The ratios compare each device with its own unassisted decode, not the devices with each other or end-to-end request time.'
+  - type: mechanism
+    q: 'Why does each draft-tree row attend only to the shared prefix and its own path through that node? Explain what goes wrong if it can attend to a sister branch.'
+    covers:
+      - 'The parent row scores the proposed child token; the child row includes that token so it can score what comes next.'
+      - 'A sibling is an alternative, not a token in that history; letting it affect attention changes the conditional probabilities used for verification.'
+  - type: design
+    q: 'You are porting the model to a device with different matrix tile sizes. How would you choose tree width without assuming the previous device’s verification pass remains cheap?'
+    covers:
+      - 'Sweep node budgets with the same quantized target, prompts and sampling, recording accepted tokens, draft and verify time, and thermal stability.'
+      - 'Choose by sustained output tokens per second or measured latency, not accepted length alone; report prompt processing separately.'
+---
+
+**Intuition.** Speculation pays when extra verified tokens cost less than extra decoding passes. A phone can profit from a wider tree than a faster laptop if loading weights dominates the phone's pass.
+
+**Source:** Liquid AI's [December 21, 2026 engineering report](https://www.liquid.ai/blog/lfm3-dflash2), its [Hugging Face release](https://huggingface.co/blog/LiquidAI/lfm3-dflash2) and the [Apple silicon reference engine](https://github.com/Liquid4All/lfm3-metal). **First pass:** read the tree diagrams and device comparison; skip drafter-loss details initially.
+
+The drafter proposes a block in parallel and a lightweight selector assigns conditional scores using the preceding token. A child's path probability is its parent's multiplied by a probability no larger than one, so higher-priority paths can be kept as a tree (put ancestors first when scores tie). The target verifies the branches together: each row attends to the shared prefix, its ancestors and itself, not other branches. The logits at that row then score the next token. With correct speculative sampling, the intended output distribution is that of the **quantized target alone** at the same sampling settings, not the BF16 model used to generate drafter training data. Liquid AI selected checkpoints using acceptance against the deployed 4-bit target.
+
+| Device | Draft nodes checked | LFM3-1.7B text decode, no draft → tree | Vendor explanation |
+|---|---:|---:|---|
+| Apple M5 Max | 15 | 400 → 1,353 tokens/s (3.38×) | Fifteen draft rows and the current token fit a 16-row tile. |
+| Galaxy S26 Ultra | 34 | 40 → 178 tokens/s (4.45×) | The phone's verification pass is dominated by reading weights; extra rows add little measured cost in this setup. |
+
+These are vendor results with custom kernels, device-specific 4-bit formats and recommended non-greedy settings, not cross-device comparisons at matched precision. The phone's unassisted baselines use smaller prompt subsets; the linked reference engine is for Apple silicon. The numbers cover decoding, not vision processing, prompt prefill or a general serving stack.
+
+## Connections
+
+- [Speculative decoding](/learning-stack/llm/efficiency/speculative-decoding/) derives why correct rejection sampling preserves the target distribution, and explains the draft-cost term.
+- [LoopMax](/learning-stack/llm/efficiency/loopmax/) likewise separates proposing tokens from the computation that commits them.

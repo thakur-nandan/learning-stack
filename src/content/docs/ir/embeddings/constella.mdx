@@ -1,0 +1,74 @@
+---
+title: 'Constella: change the query encoder without rebuilding the index'
+description: Distill cheaper query encoders into the stored document space, then measure how they change HNSW search cost and relevance.
+sidebar:
+  label: Constella
+paper:
+  kind: paper
+  authors: Dylan Couzon, Evgeniya Sukhodolskaya, Kumar Shivendu
+  year: 2026
+  arxiv: '2612.32363'
+  links:
+    paper: https://arxiv.org/abs/2612.32363
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/eval/fixed-quality-ann]
+  tags: [dense-retrieval, distillation, frozen-index, hnsw, latency]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'On the binary index, Stella takes 21.335 ms at nDCG@10 0.7226; Zero takes 1.113 ms at 0.6116 and Nano 2.484 ms at 0.6893. Compute each student’s speedup and relevance retention and choose one if retention must be at least 90%.'
+    covers:
+      - 'Zero: 21.335/1.113 ≈ 19.2× and 0.6116/0.7226 ≈ 84.6%.'
+      - 'Nano: 21.335/2.484 ≈ 8.59× and 0.6893/0.7226 ≈ 95.4%; only Nano clears 90%.'
+      - 'These are Table 2 point estimates on a specific index, not uncertainty bounds or production p95.'
+  - type: mechanism
+    q: 'Why can two query vectors with high cosine similarity to their teacher vectors still give poor retrieval from the original index? Explain what centering can change without rewriting documents.'
+    covers:
+      - 'A shared direction can dominate cosine similarity even when the student poorly preserves distinctions that separate queries.'
+      - 'Subtracting the teacher’s mean query vector and renormalizing changes dot products against fixed document vectors; it helped many exploratory ridge fits, not the released Zero checkpoint.'
+  - type: ablation
+    q: 'What would be lost if the comparison held HNSW search breadth fixed across encoders instead of selecting settings that approach each encoder’s exact-search relevance? What does the fixed-breadth test still tell you?'
+    covers:
+      - 'Fixed breadth estimates drop-in behavior but mixes encoder-induced rank changes with approximate search misses.'
+      - 'Within-encoder exact search isolates ranking quality; comparing approximate settings at similar retention exposes extra traversal or rescoring work.'
+  - type: critique
+    q: 'Why should a team not use the reported 19× median as its production capacity estimate? Identify two workload differences and how to measure them.'
+    covers:
+      - 'The experiment used a sampled one-million-passage index retaining judged relevant documents, one machine, and per-query sums from separate encoding and search passes.'
+      - 'Time the real service with concurrency and batching, and measure p50/p95 along with held-out relevance on the full production-like corpus.'
+  - type: design
+    q: 'An existing travel index receives both simple destination keywords and direction-sensitive itinerary queries. Design a rollout that uses all three encoders only where each is safe for retrieval quality.'
+    covers:
+      - 'Use a judged validation set split by query class; include direction reversals, which Zero cannot distinguish when token counts match.'
+      - 'Compare matched exact and approximate runs, use a holdout for the chosen policy, and keep the original encoder as a fallback while tracking per-slice quality and tail latency.'
+---
+
+**Intuition.** An embedding index has two sides. The corpus is encoded once, but every cache miss runs the query encoder. A cheaper model can take over the query side if it learns coordinates compatible with the vectors already stored. Having the same output dimension is not enough.
+
+**Primary source:** [arXiv v1, December 19, 2026](https://arxiv.org/abs/2612.32363); [full paper](https://arxiv.org/html/2612.32363v1). **First pass:** Figure 1 and §§3–5; return to the teacher screening experiment later.
+
+## What stays fixed, and what learns
+
+The document encoder is Stella (400M parameters); the corpus vectors never change. **Nano** is a 34.5M-parameter query encoder, including the projection. It pools three layers of a small transformer, projects into Stella's 1,024-dimensional space, and trains both backbone and projection to match Stella's normalized vectors. **Zero** instead sums learned WordPiece vectors, weighting each distinct token by the square root of its frequency before normalization. It learns from Stella's vectors and candidate scores, then directly from relevance labels. Reordering the same tokens changes neither the weighted sum nor the ranking for Zero: “Paris to Rome” and “Rome to Paris” look identical to it.
+
+In the paper's earlier screening experiment, the best original teacher did not produce the best fitted table. A shared direction can dominate raw cosine similarity even if the student misses the small differences between queries. Centering helped many exploratory ridge-fitted tables, but not the separately trained Zero release. Choose a replacement on judged rankings, not on vector imitation alone.
+
+## Time encoding and search together
+
+Author-reported Table 2, binary-quantized HNSW with full-vector rescoring on a sampled million-passage MS MARCO index (Apple M5 Pro). The authors picked the fastest settings retaining at least 99% of **each encoder's own exact-search** nDCG@10. Oversampling sets how many candidates are rescored relative to the requested result count.
+
+| Query encoder | HNSW breadth | Oversampling | nDCG@10 | Median encoding + search |
+|---|---:|---:|---:|---:|
+| Stella | 128 | 1× | 0.7226 | 21.335 ms |
+| Nano | 256 | 4× | 0.6893 | 2.484 ms |
+| Zero | 512 | 2× | 0.6116 | 1.113 ms |
+
+Zero retains $0.6116/0.7226\approx84.6\%$ of Stella's approximate-index score and cuts the measured median by $21.335/1.113\approx19.2\times$. Nano retains about 95.4% at 8.59×. A breadth of 512 does not mean four times the wall time: encoding, traversal and rescoring have different costs. Table 1's exact BEIR mean uses a different workload; the ratios above are not estimates for BEIR, networked service latency or concurrent throughput. The MS MARCO sample kept all passages judged relevant to its development queries, so the index is not simply a uniform shrink of the full corpus.
+
+## Connections
+
+- [Fixed-quality ANN](/learning-stack/ir/eval/fixed-quality-ann/) compares serving costs after freezing configurations under a relevance constraint.
+- [Jina v5-omni](/learning-stack/ir/embeddings/jina-v5-omni/) preserves existing text vectors by freezing components; Constella instead learns a query-side replacement into a frozen space.
