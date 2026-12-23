@@ -1,0 +1,67 @@
+---
+title: 'BandRank: anchoring reranker scores for threshold transfer'
+description: Learn ranking within a query without leaving the absolute score origin unconstrained across queries.
+sidebar:
+  label: BandRank
+paper:
+  kind: paper
+  authors: Yixin Qin, Shi-Zhe Chen, Zhiqi Yu, Siyuan Cheng, Jinwen Luo, Zheng Wei
+  year: 2026
+  arxiv: '2612.36574'
+  links:
+    paper: https://arxiv.org/abs/2612.36574
+    code: https://github.com/qyx1121/BandRank
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/reranker-map]
+  tags: [reranking, listmle, score-calibration, threshold-transfer]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'For logits (1, 0), compute the Plackett–Luce probability of selecting the first result and repeat for (−1, −2). Which logits pass a cutoff of 0.5 in each pair?'
+    covers:
+      - 'Both first-choice probabilities equal 1/(1 + exp(−1)) ≈ 0.731 because the additive shift cancels.'
+      - 'The cutoff keeps just the first document in the first pair and neither document in the second.'
+  - type: mechanism
+    q: 'Why does putting a soft penalty around a band in logit space work differently from training every result in a grade toward one target score?'
+    covers:
+      - 'A band anchors the score origin without requiring identical scores for candidates of the same grade.'
+      - 'The softplus terms push back toward the band and do not multiply their derivative by a saturated output sigmoid.'
+      - 'An interval is soft: the penalty is not exactly flat inside it.'
+  - type: ablation
+    q: 'How would a matched point-anchor comparison distinguish the effect of restoring force from the width of the band?'
+    covers:
+      - 'Use the same scorer, data and rank supervision, then match the target locations and vary local curvature and band width separately.'
+      - 'Compare both nDCG and frozen-threshold balanced accuracy; Appendix D.5 separates curvature from flatness.'
+  - type: critique
+    q: 'Explain how treating unjudged videos as irrelevant can bias the comparison of two filters that keep different numbers and types of candidates.'
+    covers:
+      - 'A retained unlabeled positive is counted as a false positive, while rejecting it is counted as a correct negative.'
+      - 'Audit kept and rejected unjudged items for each model, especially near the threshold; report judged-only and full-pool proxy results separately.'
+  - type: design
+    q: 'A service can label only 30 queries before setting a global evidence cutoff. Design a test that can tell ranking loss from cutoff drift on a later domain.'
+    covers:
+      - 'Choose and freeze the cutoff on validation queries; report uncertainty across validation draws and subgroup performance.'
+      - 'Report nDCG and operating-point errors separately, and check a newly calibrated cutoff as a diagnostic rather than mixing it into the transfer score.'
+---
+
+**Intuition.** Two users can get equally good rankings, but a shared score threshold could keep one result for the first user and every result for the second. A reranker trained to get the order right has no reason to put the two lists on a common scale.
+
+**Primary source:** [arXiv v1](https://arxiv.org/html/2612.36574v1), **December 22, 2026**. **First pass:** read §3.2 and the judged versus full-pool evaluation before the annotation appendices.
+
+## Relative ordering and absolute bands
+
+The pointwise scorer evaluates candidates independently. During training, ListMLE treats the target order as successive softmax choices from the remaining candidates. Adding a constant to all logits for one query cancels from each choice. For logits 2 and 0, or 5 and 3, the first-choice probability is about 0.881, but a logit cutoff of 1 retains a different set.
+
+BandRank assigns each relevance grade a shared interval, bounded by scores 0, 0.4, 0.6, 0.8 and 1. It converts the endpoints to logits and uses two softplus penalties to push predictions away from violations of the lower and upper bounds. The outermost grades have only one finite bound. The anchor and listwise objective operate on the same logits; at inference there is still one score per candidate, not an autoregressive ranking across the list.
+
+## Transfer is not probability calibration
+
+In the paper's MultiVENT 2.0 comparison, lower-boundary balanced accuracy (mean of sensitivity and specificity) distinguishes Grade 2 from Grade 0. At a frozen validation threshold, BandRank scores **70.4% versus 68.3%** for judged negatives and **85.6% versus 79.5%** in the full-pool proxy that treats unjudged candidates as negatives, against the controlled BCE baseline. The latter is not a better-judged estimate of the same quantity. MMDocIR and TREC DL use separate training runs with the same objective and bands, not one threshold or model carried across collections.
+
+## Connections
+
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/) distinguishes scoring candidates independently from comparing them at inference.
+- [Hidden positives](/learning-stack/ir/eval/hidden-positives-code-search/) shows how unjudged items can change an evaluation when treated as negatives.

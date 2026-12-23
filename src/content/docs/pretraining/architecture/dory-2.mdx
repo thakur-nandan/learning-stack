@@ -1,0 +1,65 @@
+---
+title: 'Dory2.0: train and serve one checkpoint at multiple depths'
+description: Follow delayed mixed-depth training, self-distillation across loop counts, and the trade-off between cache footprint and solve cost.
+sidebar:
+  label: Dory2.0
+paper:
+  kind: blog
+  authors: Faisal Ladhak, Shantanu Acharya, Adi Renduchintala, Brian Chmiel, Santiago Akle Serano, Simeng Sun, Krishna C Puvvada, Boris Ginsburg
+  year: 2026
+  links:
+    site: https://research.nvidia.com/labs/nemotron/dory2.0/
+    paper: https://arxiv.org/abs/2610.12582
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/looped-transformers, llm/efficiency/serving-systems]
+  tags: [latent-recurrence, mixed-depth-training, distillation, kv-cache]
+  minutes: 30
+  rubric: { F: 2, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A model has 28 non-repeated layers and a shared 24-layer block. At three loops, compute layer visits and attention KV footprint relative to one loop, assuming three fixed attention layers and three recurrent ones with equal-size per-layer per-loop caches.'
+    covers:
+      - 'Three loops give 28 + 3 × 24 = 100 layer visits; the block weights do not multiply.'
+      - 'Three fixed layers and three recurrent layers times three give 12 attention-layer caches versus six, or 2×.'
+  - type: mechanism
+    q: 'Why does the second loop of a two-loop request need different conditioning from the second loop of a four-loop request even though it runs the same shared layers?'
+    covers:
+      - 'Its progress fraction is 1 instead of 0.5; its normalized budget is 0.5 instead of 1 when the maximum is four.'
+      - 'Conditioning lets layers learn different revisions when they have to finish versus when later loops can refine their output.'
+  - type: ablation
+    q: 'If later pretraining sampled depths uniformly without a rotating one-loop rank override, what would you expect to see at each serving depth and how would you control the comparison?'
+    covers:
+      - 'Deeper optimizer updates would no longer necessarily receive a one-loop gradient; the release reports that uniform sampling alone hurt one-loop accuracy.'
+      - 'Keep data and initialization fixed, account for executed layer compute, and compare the entire accuracy-by-depth curve.'
+  - type: critique
+    q: 'Why can four loops reduce output tokens and improve solve rates but still cost more per correct completed task in a production workload?'
+    covers:
+      - 'More work per token can outweigh shorter outputs; prefill length, batching, cache mode and hardware change the balance.'
+      - 'Include failed attempts, tool costs and tail latency; single-run vendor accuracy does not establish a production cost frontier.'
+  - type: design
+    q: 'Design a routing experiment for a service that can run one, two or four loops and has a long-context memory cap.'
+    covers:
+      - 'Compare static depths against a held-out routing policy at matched memory and task mix, accounting for routing overhead and retries.'
+      - 'Measure throughput, tail latency, memory, success and cost per solve; ablate last-loop KV caching separately from depth.'
+---
+
+**Intuition.** A deeper model can improve answers by writing more reasoning tokens or by doing more computation *before* each token. Dory2.0 lets one checkpoint repeat a block, then uses its deeper predictions to improve its shallower modes.
+
+**Primary sources:** [NVIDIA release, December 22, 2026](https://research.nvidia.com/labs/nemotron/dory2.0/), [BF16 model card](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16), and [Elastic Latent Recurrence paper, October 8 UTC](https://arxiv.org/abs/2610.12582). That earlier paper presents the training recipe and Koi results, not the December Dory2.0 benchmark suite. **First pass:** read the architecture, depth distillation and cost figures; leave individual benchmark rows for later.
+
+## Keep shallow depth useful
+
+The dense 4B model combines Gated DeltaProduct layers with full attention. An input block and an output block each run once. Between them a 24-layer block runs $k$ times, so depth in layer visits is $28+24k$: 52 at one loop, 76 at two and 124 at four. It is not a FLOP or latency ratio because layer types have different costs. A learned per-token, per-channel gate and a loop-dependent exit gate control how far the current state moves toward the proposed update. Conditioning tells each loop both its progress fraction and the requested budget.
+
+NVIDIA reports 3.5T pretraining tokens at one loop, then 3.5T at mixed depths before context extension. A rotating 10% of data-parallel ranks stay at one loop per mixed-depth microbatch. After supervised and reinforcement learning, a shallow student samples its own responses; the next-deeper teacher scores the sampled tokens. Two- and three-loop teachers use current weights; the four-loop teacher is frozen at the start of distillation. NVIDIA's 13-benchmark average at one loop moves from **38.5 to 43.3**; not every benchmark improves.
+
+## Separate compute, cache and cost
+
+Only three of six attention layers repeat. With per-loop caches, four loops require 15 attention-layer cache instances compared with six at one loop (**2.5×** for attention KV). The last-loop cache option holds attention KV at its one-loop size; recurrent GDP states still occupy space per loop. NVIDIA estimates lower cost per solve on **10 of 13** tasks at two loops versus one, and on six at four loops. This is a vendor estimate under its setup, not an end-to-end price guarantee. Self-speculation is another knob: draft at one loop and verify at four; the reported decode speedup depends on prompt length and batch size.
+
+## Connections
+
+- [Looped Transformers](/learning-stack/pretraining/architecture/looped-transformers/) introduces repeated depth and distinguishes it from expert sharing.
+- [LoopMax](/learning-stack/llm/efficiency/loopmax/) studies a different way to exploit shallow drafts before full-depth verification.
