@@ -1,0 +1,78 @@
+---
+title: 'Supernova: compute exact neighbors without scoring every candidate in FP32'
+description: Streaming, shared work and conservative bounds make exact filtered, sparse and dense search usable as large-scale benchmark ground truth.
+sidebar:
+  label: Supernova exact ground truth
+  order: 99
+paper:
+  kind: paper
+  authors: Seth Ockerman, Nathan LeRoy, Athos Georgiou, et al., Shivaram Venkataraman
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.37646'
+  links:
+    paper: https://arxiv.org/abs/2612.37646
+    code: https://github.com/qdrant-labs/supernova
+    site: https://huggingface.co/datasets/Qdrant/FineWeb-10B
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/eval/fixed-quality-ann, ir/late-sparse/lirk-bench]
+  tags: [ann, ground-truth, gpu, filtering, benchmarking]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A dense search has a current kth FP32 score of 0.85. Blocks A and B have maximum approximate scores 0.81 and 0.84, with absolute error bounds of 0.03 and 0.01 respectively. Which block can be skipped, and why is equality different from strict inequality?'
+    covers:
+      - 'The upper bounds are 0.84 and 0.85, so only A is certified removable.'
+      - 'B could tie the current kth score and matter under the tie rule. The bound also requires that k valid candidates have been collected.'
+  - type: mechanism
+    q: 'Why can workers start pruning sooner when they exchange already-observed top candidates, and why would exchanging each worker''s highest score and taking the maximum be unsafe?'
+    covers:
+      - 'The kth score of a pool of distinct observed valid candidates is a lower bound on the final kth score.'
+      - 'The maximum alone supplies no evidence about the other k − 1 candidates. Also account for the paper''s slack for cross-device differences.'
+  - type: ablation
+    q: 'How would you distinguish the effect of processing multiple workloads in one scan from the effect of pruning, when a benchmark is limited by storage bandwidth rather than GPU arithmetic?'
+    covers:
+      - 'Cross shared versus separate scans with pruning on versus off at fixed queries, reader, representation and hardware.'
+      - 'Measure bytes read, candidate rescoring work and wall time; reducing GPU work alone need not make a storage-bound workload faster.'
+  - type: critique
+    q: 'An ANN system has excellent exact-neighbor recall on the FineWeb workload. What conclusions about judged relevance and production request latency are still unsupported, and how would you test them?'
+    covers:
+      - 'The reference is exact for an embedding, metric and filter; user relevance requires separate judgments or task feedback.'
+      - 'The offline scan and its timed scope differ from online request latency. Measure end-to-end tail latency, selectivity and concurrency at matched recall.'
+  - type: design
+    q: 'You need gold neighbors for multiple predicates over one large corpus and only have storage bandwidth for one pass. Design an exact evaluation and a small cross-check that would expose a predicate or mixed-precision bug.'
+    covers:
+      - 'Read once, reuse vector scores when representation and metric permit, but keep eligibility and the running threshold query-specific.'
+      - 'Compare with an unpruned FP32 reference on representative slices, including narrow filters, near ties, and queries with fewer than k eligible rows.'
+---
+
+**Intuition.** To assess an approximate search system you need a point of comparison: the exact neighbors under the same vector score and filters. At billions of rows, reading the corpus repeatedly may cost as much as comparing the vectors. Supernova streams files once for compatible workloads and avoids full-precision scoring where a conservative bound rules out a result.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.37646v1), **December 22, 2026 UTC / December 22 IST**, [search toolkit](https://github.com/qdrant-labs/supernova) and [Qdrant-FineWeb-10B dataset](https://huggingface.co/datasets/Qdrant/FineWeb-10B). **First pass:** read §III-B/C and §IV-B3; skip the kernel details.
+
+## Exact does not have to mean identical work per candidate
+
+`nova-bf` streams batches across shards, scores dense, sparse or token-level vectors and merges top candidates. It shares reads and transfers across searches, but each query retains its own eligibility mask and running bottom-of-top-$k$ score. Shared predicates can discard rows on CPU; per-query filters can use a union batch and apply the right masks during scoring.
+
+For dense block $B$, let $\hat{s}$ be the lower-precision score and $\varepsilon$ a certified bound on its error relative to FP32 for the current inputs and arithmetic. Let $\tau$ be the current kth FP32 score. Once there are $k$ valid candidates, skip a block only if
+
+$$
+\max_{c\in B}\hat{s}(q,c)+\varepsilon < \tau.
+$$
+
+For a cutoff of 0.72 and an error bound of 0.02, a block whose approximate max is 0.69 cannot enter; one at 0.70 may tie. Surviving candidates get FP32 scores. MaxSim extends the bound across query token maxima and accounts for sum rounding. Nonnegative sparse search instead sums query weights times block-wise maximum term weights, with a rounding allowance. Workers exchange real candidate scores to raise the cutoff earlier, using slack for device differences. The implementation falls back to unpruned scoring when it cannot establish its assumptions; v1 says the full written pruning proofs are forthcoming.
+
+## What the large run cost
+
+On Qdrant-FineWeb-10B, the authors report exact top-1,000 for 100,000 dense, 10,000 sparse and 10,000 filtered queries: **41.6 minutes on 20 A10G EC2 instances**, with 1.1 minutes for cross-worker merge and **USD 32.41 in active EC2 compute**. That is for constructing ground truth from existing embeddings, not the bill for creating, storing or serving a 50+ TiB dataset. A separate dense experiment reports up to 2.17× over FAISS and 3.65× over cuVS on Pes2o-VE under the paper's warmed streaming harness, not online serving gains on FineWeb.
+
+**Use the right ground truth.** Exact neighbor overlap diagnoses an index relative to a fixed representation, score, precision and predicate. It does not show whether the neighbors are relevant to a person. Match the production filter distribution and measure relevance and end-to-end latency separately.
+
+## Connections
+
+- [Fixed-quality ANN](/learning-stack/ir/eval/fixed-quality-ann/) explains why exact-neighbor recall and judged relevance can disagree.
+- [FlowShard](/learning-stack/ir/eval/flowshard/) changes the execution of approximate graph search; Supernova builds the exact reference to compare against.
+- [LIRK-Bench](/learning-stack/ir/late-sparse/lirk-bench/) shows why two MaxSim implementations must agree on the score contract before timing is informative.

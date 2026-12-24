@@ -1,0 +1,80 @@
+---
+title: 'Neuron-based attention: make the attention match readable in pairs'
+description: Sparse nonlinear query and key projections expose pairwise contributions to attention without widening its cache, but legibility and fidelity need separate tests.
+sidebar:
+  label: Query and key neurons
+  order: 99
+paper:
+  kind: blog
+  authors: Nick Cammarata, Curt Tigges, Mathilde Papillon, Aidan Lim, Luna, Tom McGrath
+  year: 2026
+  links:
+    blog: https://www.goodfire.com/research/neuron-based-attention-might-just-work
+    site: https://huggingface.co/Goodfire/Inkling-2-Mini-QK-Neurons
+  track: interp
+  tier: core
+  era: frontier
+  prereqs: [interp/mechanistic/circuit-tracing, pretraining/reports/inkling-2-mini]
+  tags: [attention, sparse-features, circuit-tracing, distillation]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'A query neuron fires at strength 3, two key neurons fire at 2 and 4, and their dictionary direction dot products with the query direction are 2 and −1. Compute the raw match and the match after removing the second key neuron. Explain why this does not give the change in attention probability.'
+    covers:
+      - 'The terms are 3 × 2 × 2 = 12 and 3 × 4 × (−1) = −12; the original match is 0 and the ablated match is 12.'
+      - 'The sign comes from the dictionary directions even though the activations are nonnegative.'
+      - 'Position mixing, scaling, bias, and competing logits in the softmax are outside this toy computation.'
+  - type: mechanism
+    q: 'Why can two ordinary query and key coordinate systems implement the same attention match while a general rotation of the new hidden neuron units does not preserve their behavior?'
+    covers:
+      - 'A common orthogonal rotation of projected Q and K preserves the bare dot product.'
+      - 'A generic rotation before an elementwise ReLU does not commute with the nonlinearity. The new units have a basis tied to the computation, but that does not make their interpretation unique.'
+  - type: critique
+    q: 'A dashboard labels every neuron from its five strongest examples. How would you find out whether those labels explain everyday model behavior rather than only its clearest examples?'
+    covers:
+      - 'Use held-out contexts at several activation strengths, including matched tokens that activate in one context but not another.'
+      - 'Intervene on neuron activations and compare against a magnitude-matched control; inspect changes in attention and model predictions separately.'
+  - type: design
+    q: 'With time for two student runs, how would you test whether the firing-rate penalty stops frequently active units from doing most of the work without attributing differences to parameter count or training length?'
+    covers:
+      - 'Match the projection architecture, data, initialization and compute; change only the firing-rate penalty.'
+      - 'Report credit-weighted firing rates and cancellation alongside next-token KL and a task where the teacher already succeeds.'
+  - type: connect
+    q: 'A sparse QK transcoder reproduces a layer closely. Explain what you would still need to transfer its causal explanation to the original model and what executing the replacement directly changes.'
+    covers:
+      - 'Prediction or pattern agreement alone can hide a change of mechanism; compare interventions on matched behaviors.'
+      - 'The replacement runs the neurons being studied, so interventions are direct evidence about that checkpoint, not proof about its teacher.'
+---
+
+**Intuition.** An attention head decides where to look before deciding what to move. A head can look at the right token for several reasons at once. Goodfire replaces the query and key projections in Inkling 2 Mini with sparse nonlinear units so we can inspect a match as a sum of contributions, one for each active query–key pair.
+
+**Source:** [Goodfire research update](https://www.goodfire.com/research/neuron-based-attention-might-just-work), **December 23, 2026**, and the [research checkpoint card](https://huggingface.co/Goodfire/Inkling-2-Mini-QK-Neurons). **First pass:** work through the pair sum, then read the trade-offs. Leave the local dictionary comparison for a second pass.
+
+## What makes a pair contribute?
+
+A common orthogonal rotation of an ordinary query and key leaves their bare dot product unchanged, so the individual projected coordinates need not have special meanings. Goodfire inserts an elementwise ReLU before the final projection; a general rotation of those hidden units does not commute with this nonlinearity. Each unit writes along a learned direction. For activations $a_i$, $b_j$ and directions $u_i$, $v_j$ (with gains folded in), the **raw** match is
+
+$$
+q^\top k = \sum_{i,j} a_i b_j\,u_i^\top v_j.
+$$
+
+A query unit at strength 2 paired with key strengths 3 and 1 and direction dot products 1 and −2 gives contributions 6 and −4. The match is 2; removing the inhibitory pair would raise it to 6. Neither number is an attention probability. Inkling mixes adjacent keys, rescales queries and keys, adds relative-position bias and uses attention sinks; other keys share the softmax denominator. In the post's induction example, key mixing lets the match to an earlier repeat direct attention one token forward.
+
+## What the replacement preserves
+
+Goodfire initializes from signed copies of ICA directions, trains local replacements, then trains the projections jointly against the original model while freezing the rest. The parameterization uses 256 neurons per query or key head and maps back to the original 128-dimensional head vectors. That leaves KV-cache dimensions unchanged; it does not make the larger projections free.
+
+| Author-reported evidence | What it establishes |
+|---|---|
+| About 252M added parameters, under 1% of the text weights; about 11.5% more per-token linear compute excluding the output head | Small checkpoint overhead and active compute are different claims. The post reports roughly 3–7% slower decoding in its generation runs. |
+| Figure 6: MMLU-Pro −4.8 and GPQA Diamond −8.6 percentage points | Similar predictions on common text do not imply unchanged hard-task accuracy. The report distinguishes its initial distillation recipe from the later checkpoint used for the figure. |
+| Separate matched-budget, single-layer Qwen3-1.7B study: the 7% firing-rate-cap variant gives 0.0062 next-token KL and 0.200 attention-pattern KL, versus 0.0087 and 0.197 for QK transcoders | Neither KL substitutes for the other. These are not whole-model Inkling results. |
+
+Strong activations can be easier to name than typical ones. Sparse firing, credit concentration and the effect of removing a unit are also different measures. Test labels and interventions on held-out contexts; the post does not establish that all representations decompose into short, stable circuits or that the interpretability–capability trade-off disappears.
+
+## Connections
+
+- [Inkling 2 Mini](/learning-stack/pretraining/reports/inkling-2-mini/) explains the baseline looped backbone; reusing layers multiplies projection work without multiplying stored weights.
+- [SEAM](/learning-stack/interp/frontier/seam/) sparsifies weights and tests circuit faithfulness; here the sparsity is in Q/K activations.
+- [Circuit tracing](/learning-stack/interp/mechanistic/circuit-tracing/) distinguishes tracing a replacement from tracing the original model.

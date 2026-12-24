@@ -1,0 +1,71 @@
+---
+title: 'MAG: separate search context, compute depth, and weight sharing'
+description: A later-hop ranker needs the bridge found by the agent; a shallow filter and a shared backbone answer different questions about the system.
+sidebar:
+  label: MAG (retrieval, reranking & planning)
+  order: 99
+paper:
+  kind: paper
+  authors: Dongxu Yang, Yuyu Luo, Youmin Chen, Ying Zhao, Xiaojian Liao
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.37124'
+  links:
+    paper: https://arxiv.org/abs/2612.37124
+    code: https://github.com/deeplethe/mag
+    site: https://huggingface.co/DeepLethe/MAG-4B
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/reasoning/baleen, ir/rerankers/grounded-bridge]
+  tags: [agentic-search, reranking, parameter-sharing, cascades]
+  minutes: 24
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A shallow stage retains 6 of 8 gold passages among its top 20 candidates. The deeper stage moves 4 of those 6 into its top 10. Compute actual recall@10 and its ceiling with the filtered candidates held fixed.'
+    covers:
+      - 'The deeper stage achieves 4/8 = 50% recall@10.'
+      - 'Its ceiling is 6/8 = 75%, because two gold passages are no longer available. A perfect ordering does not fix that loss.'
+  - type: mechanism
+    q: 'Why can a passage confirming a person’s birth year be easy to judge given the current query but look irrelevant given the original question, and why might local query context still be insufficient at final evidence selection?'
+    covers:
+      - 'The current query can preserve an entity discovered in an earlier hop that the original question never named.'
+      - 'Several high-scoring passages might confirm the same fact and leave earlier links unsupported; use a record of what is already known when selecting a set.'
+  - type: ablation
+    q: 'Design a comparison that isolates a richer reranker input from an increase in reranker depth and from changes to the retrieved candidates.'
+    covers:
+      - 'Use a factorial comparison of input and depth on the same later-hop candidates, with matched budgets for separately trained judges. Also mask the bridge entity without changing the query-aware judge.'
+      - 'Score recall of previously uncited evidence and report full-loop final recall separately so that changes in later retrieval do not masquerade as better reranking.'
+  - type: critique
+    q: 'Why can lower peak memory from a merged shared adapter coexist with worse relevance or slower search than a modular pipeline?'
+    covers:
+      - 'A single adapter can trade off incompatible training goals, while simpler task-specific models can serve a stage faster.'
+      - 'Memory saved by one resident backbone does not guarantee less work at each call; test time and quality for the complete pipeline.'
+  - type: design
+    q: 'How would you pick the shallow filter depth and retained count for a workload split between single-hop and four-hop questions?'
+    covers:
+      - 'Tune recall ceilings and latency on separate development slices, then freeze operating points and check previously unseen questions.'
+      - 'Report candidate retention, final evidence coverage and downstream answer quality, with uncertainty across queries rather than across individual passages.'
+---
+
+**Intuition.** An agent identifies the architect of a building, then looks up the architect's birthplace. The biography may never mention the building. A reranker given only the original question has to infer a link the agent already knows. Giving it the current query may solve the information problem; it does not tell you how many layers to run or whether a single backbone should do every job.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.37124v1), **December 22, 2026 UTC / December 22 IST**, and the [MAG-4B artifact](https://huggingface.co/DeepLethe/MAG-4B). **First pass:** Figure 4 and §§4.2–4.4; leave training details and the cross-turn appendix for later.
+
+## Change one axis at a time
+
+| Axis | What the authors hold fixed or vary | What the comparison can show |
+|---|---|---|
+| Information | Same candidates for 1,320 later-hop MuSiQue dev searches. Separately trained 12-layer judges score **42.7%** with the original question and **54.0%** with the question and current query. Masking the bridge entity for that same query-aware judge drops recall to **43.5%**. The 32-layer question-only judge gets **50.0%**. | The first comparison tests two trained input configurations. The masking control isolates the bridge within one judge. The metric is recall@10 of **previously uncited** gold evidence, not final answer quality. |
+| Computation | Score 100 candidates shallowly at layer 12, then rescore only the top 20 at layer 32. The reported full-loop change is **860 to 635 ms per reranking call**, with similar final recall@10. | The filter only has to retain the gold evidence. Once discarded it cannot be recovered by deeper rescoring that turn. Reranking time is not total query latency. |
+| Parameters | One merged shared adapter vs. separately trained task adapters on the same backbone and examples. Separate adapters gain **0.7 points** of final test recall@10; merged serving increases peak memory from **13.7 to 20.9 GB** in the authors' setup. | Resident memory and task interference are separate from prompt design. An alternative BGE retriever and reranker also match final recall after refinement in a paired comparison and have lower total latency there. |
+
+MAG retrieves by combining layer-4 token similarities with BM25. Its layer-12 filter and layer-32 reranker can read a relation chain, a record of established facts with sources. The full model also updates the chain and plans actions. The query that found a document can be enough to score its local relevance; the relation chain helps the final selector notice that it has five biographies and still lacks evidence connecting the architect to the building.
+
+With five gold passages in a toy pool, a filter that retains four gives the next stage an 80% recall ceiling. A reranker putting only three of those four in its top ten gets 60%. Improving ordering can recover one passage, but recovering the other calls for changing the cutoff, filter, candidate generator, or a later search. Keep these interventions separate when testing a new system.
+
+## Connections
+
+- [Grounded-Bridge Reranking](/learning-stack/ir/rerankers/grounded-bridge/) studies where the bridge evidence should come from; MAG studies what to carry forward when an agent already found it.
+- [Multi-hop evidence ladder](/learning-stack/evals/methods/multi-hop-evidence-ladder/) separates evidence retrieval from whether the reader uses the evidence.

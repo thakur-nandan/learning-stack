@@ -1,0 +1,76 @@
+---
+title: 'Nested-MoE: shrink resident experts without shrinking each expert'
+description: Nested expert prefixes trade memory against accuracy; recalibrated deletion and selective gradient masking recover smaller budgets.
+sidebar:
+  label: Nested-MoE resident expert budgets
+  order: 99
+paper:
+  kind: paper
+  authors: Chongjun Tu, Wei Cheng, Peng Ye, Yicheng Rong, Gang Yu, Difan Zou, Tao Chen
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.37744'
+  links:
+    paper: https://arxiv.org/abs/2612.37744
+    code: https://github.com/Transl9/Nested-MoE
+    site: https://huggingface.co/collections/Transl/nested-moe
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/mixtral, pretraining/architecture/moe-handbook]
+  tags: [moe, pruning, distillation, memory, gradient-masking]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Under fixed routing, the accumulated deleted-expert output is −2 on one calibration coordinate. Two candidates have weighted outputs +3 and −1. Compute how each deletion changes squared error from its current value, and compare what an energy-only score would select.'
+    covers:
+      - 'The current squared error is 4; deleting +3 gives 1 (change −3), deleting −1 gives 9 (change +5).'
+      - 'Energy alone would prefer −1, whose squared output is 1 versus 9. The signed cross term reverses this.'
+  - type: mechanism
+    q: 'A pair of budgets is trained on the same teacher continuations and the smaller budget answers one prompt correctly. Which gradients are blocked and why can this still fail to preserve the smaller model''s answer?'
+    covers:
+      - 'Suppress only the larger branch''s direct gradient into overlapping routed-expert weight blocks for that prompt.'
+      - 'The smaller branch can still update these weights, while input gradients and updates to routers and other shared trainable weights are not masked.'
+  - type: ablation
+    q: 'Design a compression ablation that tells whether protecting ending positions changes the probability of producing a usable final answer rather than just improving average hidden-state reconstruction.'
+    covers:
+      - 'Hold the expert budget, calibration set, teacher traces and recovery compute fixed; toggle the ending-position gate.'
+      - 'Record valid termination, accuracy conditional on valid termination and unconditional accuracy. Include short and long reasoning traces.'
+  - type: critique
+    q: 'When would the protected-gradient procedure systematically miss good smaller-budget answers, and how would you test that without trusting the format checker as ground truth?'
+    covers:
+      - 'Malformed delimiters and equivalent answers rejected by normalization turn off protection even when the answer is valid.'
+      - 'Audit verifier false negatives across formats and budgets, then compare reference-aware alternatives on held-out prompts.'
+  - type: design
+    q: 'A serving team can store one parent checkpoint but has two GPU memory ceilings. How would you export and evaluate two expert prefixes while separating weight savings from speed?'
+    covers:
+      - 'Export intact expert weights and matching router rows; keep enough experts for the native top-k routing.'
+      - 'Measure resident weights and separately KV cache, runtime buffers, latency, throughput and accuracy at each target context and batch size.'
+---
+
+**Intuition.** A sparse mixture-of-experts model may run only eight experts for a token but still need hundreds of expert weights available. Nested-MoE builds one ordered pool per layer. A smaller deployment loads a shorter prefix, keeping each selected expert full-width and the active count unchanged.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.37744v1), **December 22, 2026 UTC / December 23 IST**, with [code](https://github.com/Transl9/Nested-MoE) and [model artifacts](https://huggingface.co/collections/Transl/nested-moe). **First pass:** §3 and Figure 1; skip per-backbone tables until choosing a budget.
+
+## Remove experts in context
+
+First run the currently retained sub-model to refresh layer inputs at each budget boundary. For those inputs, fix the full parent pool's router gates to evaluate deletion candidates within each layer. If $r$ is the sum of gated contributions of experts already removed and $u$ the contribution of the next candidate, the change in squared reconstruction error at one calibration position is
+
+$$
+\|r+u\|^2-\|r\|^2=\|u\|^2+2\langle r,u\rangle.
+$$
+
+Sum over calibration positions. For $r=3$, deleting a contribution of −2 changes the error from 9 to 1; deleting +1 raises it to 16. Signed terms capture cancellation that independent energy rankings miss. The deletion gate compares relative output retention just before end-of-reasoning or end-of-response tokens with retention over the overall response. If no candidate meets it, the method takes the one that best retains ending-position outputs. Reversing deletion order gives the export prefix.
+
+## Keep the teacher target, block some interference
+
+Distill two sampled budgets on the same offline teacher responses. The smaller model also generates a separate probe, checked for format and normalized answer match. A passing probe masks only the larger branch's **direct routed-expert weight gradients** on their overlap for that prompt. It does not alter the forward KL loss or block the input gradients, and both branches can still affect trainable routers. This is interference reduction, not a guarantee of preserved predictions.
+
+In the paper's Qwen3.5-35B-A3B example, half the routed experts use **35.4 GiB** versus **65.4 GiB** of BF16 weights and retain **97.1% of the teacher's mean score**, not 97.1% absolute accuracy. These are author results over nine tasks; the fixed shared weights explain why halving experts does not halve weight memory. Neither the resident-weight numbers nor the fixed active expert count establish runtime throughput, KV requirements, or quality on a workload with no verifiable answers.
+
+## Connections
+
+- [Mixture-of-experts training handbook](/learning-stack/pretraining/architecture/moe-handbook/) explains router behavior and expert placement.
+- [Mega MoE](/learning-stack/pretraining/architecture/mega-moe-balancing/) changes execution balance rather than the resident pool.
+- [Dory2.0](/learning-stack/pretraining/architecture/dory-2/) varies depth rather than the number of resident experts; both motivate counting active work independently of checkpoint size.
