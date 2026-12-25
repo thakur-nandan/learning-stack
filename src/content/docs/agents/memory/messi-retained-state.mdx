@@ -1,0 +1,71 @@
+---
+title: 'Messi: give search agents credit for what their memory keeps'
+description: A frozen reader scores how much each compact-memory rewrite changes gold-answer likelihood, and bounded zero-sum sibling credit refines GRPO's outcome advantage.
+sidebar:
+  label: Messi retained-state credit
+  order: 99
+paper:
+  kind: paper
+  authors: Yifan Song, Zhicheng Yang, Yihong Luo, Jing Tang
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.34425'
+  links:
+    paper: https://arxiv.org/abs/2612.34425
+    code: https://github.com/yfsong00/MemCredit
+  track: agents
+  tier: extended
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo, agents/memory/memgpt]
+  tags: [memory, search-agents, credit-assignment, grpo, process-reward]
+  minutes: 12
+  rubric: { F: 1, S: 1, L: 2, T: 1, Q: 1, R: 1 }
+questions:
+  - type: derive
+    q: 'Five sibling trajectories at the same search turn have raw memory gains 0.5, 0.1, 0.0, −0.2, −0.4. Take a batch scale of 0.1, box bound c = 2 and λ = 0.1, and suppose all five final answers got the same reward. Compute the bounded zero-sum credits and the resulting search-conversation advantages.'
+    covers:
+      - 'Mean gain is 0, so centered and scaled values are 5, 1, 0, −2, −4. Clipping alone gives 2, 1, 0, −2, −2, which sums to −1, so a shared upward shift is needed.'
+      - 'A shift of 1/3 gives 2, 4/3, 1/3, −5/3, −2 (sum 0, all within ±2); order is preserved but 5 and 2 are compressed toward the bound.'
+      - 'Tied outcomes make the outcome advantage 0, so search advantages are about 0.2, 0.133, 0.033, −0.167, −0.2; the answer conversation gets 0.'
+  - type: mechanism
+    q: 'Why does Messi score the memory after the rewrite instead of the prior memory plus the retrieved passage, and why does it put the resulting credit on reasoning and query tokens as well as memory-writing tokens?'
+    covers:
+      - 'The next turn sees only the question and new memory, so a retrieved fact that is dropped or garbled is useless; evidence-state scoring rewards retrieval the writer may have discarded (ablation 44.68% vs 45.41%).'
+      - 'The query determines what the writer can retain (Lemma 1 has a query term and a writer term); writer-only credit gives 44.03%, and no local credit 43.44%.'
+  - type: critique
+    q: 'The local reward is the change in a frozen reader''s length-normalized log-likelihood of a gold answer. What could this proxy reward that does not help the agent, and what experiment would expose it?'
+    covers:
+      - 'It needs gold answers at training time and measures reader answerability, not factual support; the paper itself calls it a proxy.'
+      - 'A memory could raise likelihood by stating a guess, the answer string or a reader-specific cue; a fact useful only later may show no immediate gain.'
+      - 'Test: rescore memories with a different reader or a human entailment check, and correlate per-update gains with downstream EM and with the answer string occurring in the memory.'
+---
+
+**Intuition.** A memory-based search agent rewrites a compact memory after every search, and the next turn sees only that memory. Retrieving the right passage is not enough if the rewrite drops or garbles it. Outcome-only GRPO assigns the same advantage to every turn of a trajectory, so a good rewrite and a destructive one get identical credit. Messi adds a per-turn signal: did this rewrite make the gold answer easier for a frozen reader to produce?
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.34425v1), submitted **December 21, 2026, 09:56 UTC (15:26 IST, same date)**; [code](https://github.com/yfsong00/MemCredit). The abstract page notes ICLR 2027 acceptance. **First pass:** read §3.1–3.3 and §4.4; skim Lemmas 1–3 and Appendix B.
+
+## From memory gain to bounded credit
+
+A frozen reader, initialized from the backbone, gives a potential $\Phi(q,M)$: the maximum over accepted answer aliases of the length-normalized log-likelihood of the answer given question and memory. The raw reward for turn $t$ is $g_{i,t} = \Phi(q,M_{i,t}) - \Phi(q,M_{i,t-1})$, so gains telescope to the net change, and losing then recovering a fact earns nothing.
+
+Turn-$t$ gains are compared among sibling trajectories for the same question: center by the sibling mean, divide by a shared MAD-based batch scale, then project onto the set where entries sum to zero and lie in $[-c, c]$. This equals $\mathrm{clip}(v_i-\alpha,-c,c)$ with one shift $\alpha$ chosen to make the sum zero. Finally
+
+$$
+A^{\text{search}}_{i,t} = A^{\text{out}}_i + \lambda z_{i,t}, \qquad A^{\text{answer}}_i = A^{\text{out}}_i ,
+$$
+
+shared by the conversation's reasoning, query and memory-writing tokens. With $\lambda=0.1$ and $c=2$, the local term moves any coefficient by at most 0.2. Outcome signs survive when $|A^{\text{out}}|>0.2$, and siblings with tied outcomes still get a nonzero signal when their gains differ.
+
+**Toy example** (batch scale 0.1 is illustrative). Gains 0.9, 0.3, 0.1, −0.1, −0.2 have mean 0.2. Centered: 0.7, 0.1, −0.1, −0.3, −0.4; scaled: 7, 1, −1, −3, −4. Plain clipping gives 2, 1, −1, −2, −2 (sum −2). Shifting up by 1 gives $z$ = 2, 2, 0, −2, −2, which sums to zero. Ordering is kept but 7 and 1 become tied at the bound. If every sibling answered correctly, $A^{\text{out}}=0$ and the search advantages are 0.2, 0.2, 0, −0.2, −0.2: plain outcome-only GRPO would get no outcome gradient from this group.
+
+## Results (author-reported)
+
+Qwen2.5-3B/7B-Instruct, five siblings per question, macro EM over NQ, TriviaQA, PopQA, HotpotQA, 2Wiki, MuSiQue and Bamboogle. Messi gets **45.41% (3B) and 48.89% (7B)**, +1.97 and +1.03 points over the MemSearcher scores listed in the paper. 3B 2Wiki goes from 43.50 to 48.14. The 3B ablations are evidence-state scoring at 44.68, writer-only credit at 44.03 and no local credit at 43.44. Offline, positive-gain memory updates rise from 46.4% to 51.4% (10.9% relative), measured with the same reader that supplied the training reward.
+
+**What this does not establish.** Gold answers are needed during training. The reader shares the policy's initialization and measures likelihood, not evidential support. The memory-quality metric is circular with the reward. The 7B margin is about one point, with no seed variance reported, and the first eight baseline rows come from another paper. Responses also grow longer in the middle of training.
+
+## Connections
+
+- [DeepSeekMath GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/): Messi keeps GRPO's outcome advantage and adds a bounded per-turn correction.
+- [WISE-GRPO](/learning-stack/rl/rewards/wise-grpo/): also uses a reader's recovery of the answer as a process reward, with the same proxy caveat.
+- [ReSum](/learning-stack/agents/memory/resum/) broadcasts one advantage to every summary segment; [Context folding](/learning-stack/agents/memory/context-folding/) also trains compression with GRPO.

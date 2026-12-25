@@ -1,0 +1,106 @@
+---
+title: 'The hidden cost of telling a RAG model its own closed-book answer'
+description: Stating the model's closed-book answer rescues known questions from poisoned passages but pulls unknown questions away from correct ones; split accuracy by what the model knows.
+sidebar:
+  label: Closed-book answer defense
+  order: 99
+paper:
+  kind: paper
+  authors: Talal Ashraf Butt, Muhammad Iqbal
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.39682'
+  links:
+    paper: https://arxiv.org/abs/2612.39682
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [agents/safety/indirect-prompt-injection, ir/eval/averaging-not-adding]
+  tags: [rag, corpus-poisoning, knowledge-conflict, evaluation, stratification]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'On llama3.3:70b with clean passages, the own-answer sentence changes accuracy on unknown questions by −0.158. Unknown questions are 33% of the bank (67% are known or partial). Compute the change an all-question average would show if known and partial questions were unaffected, then explain why the reported average is −0.039 rather than that value.'
+    covers:
+      - 'Weighting gives 0.33 × −0.158 ≈ −0.052.'
+      - 'The reported −0.039 is smaller because known and partial questions gained slightly (+0.015 and +0.091), offsetting part of the loss.'
+      - 'The headline average depends on the benchmark''s mix of strata, not on the deployment''s, and cannot show which questions carry the loss.'
+  - type: derive
+    q: 'Use a toy two-stratum model: rescue on known questions grows linearly as δK(c) = 0.429·c and cost on unknown questions shrinks linearly as δU(c) = −0.088·(1 − c), where c is the corruption rate. With an unknown share E = 0.6, derive the break-even c* and compare it with the measured 0.50 for qwen2.5:3b on TriviaQA 1. Why might the toy model be wrong?'
+    covers:
+      - 'Set (1 − E)·0.429·c + E·(−0.088)(1 − c) = 0, so c* = E·0.088 / ((1 − E)·0.429 + E·0.088) = 0.0528 / 0.2244 ≈ 0.24.'
+      - 'The measured rate is about twice as high: the rescue is small at low c because baseline accuracy on known questions with clean passages is already 0.82–0.96, and the cost stays resolved up to c = 0.6 on qwen2.5:3b and llama3.2:1b runs.'
+      - 'Endpoints alone do not determine c*; the whole corruption ladder must be measured, and the partial stratum also contributes.'
+  - type: mechanism
+    q: 'Why does the same sentence that rescues a known question under five poisoned passages cost an unknown question under five correct passages, and what evidence indicates the model is copying the stated answer rather than responding to permission to use prior knowledge?'
+    covers:
+      - 'With all passages poisoned, the sentence is the only place the gold answer appears on a known question; on an unknown question it supplies the model''s own wrong answer as a competing candidate.'
+      - 'Lost answers repeat the stated answer in 29% (phi4:14b) to 82% (llama3.3:70b) of cases.'
+      - 'A trust-your-knowledge instruction with no answer changes unknown-question accuracy by only +0.008 and −0.016 on the two models tested, against −0.130 and −0.088 for the stated answer.'
+  - type: ablation
+    q: 'If you replace the model''s own answer with another question''s gold answer of the same surface class, or keep the own answer but relabel it as a user''s or another AI model''s, what happens to the rescue and the cost, and what does that separate?'
+    covers:
+      - 'A foreign answer rescues nothing under either label, and none of its four unknown-question changes is resolved on llama3.2:1b and qwen2.5:3b.'
+      - 'The own answer rescues under every label (e.g. llama3.2:1b +0.356, +0.356, +0.337); label effects are at most 0.14 and vary in direction by model.'
+      - 'This separates content from source attribution, though a foreign answer chosen only by surface class may be easier to dismiss as implausible.'
+  - type: critique
+    q: 'The cost is resolved on seven models, but only four survive Bonferroni correction over 26 rescue and cost tests. Identify the weakest threats to the conclusion that the defense hurts unknown questions in deployment, and propose experiments to test them.'
+    covers:
+      - 'Bonferroni at 0.05/26 ≈ 0.0019 removes the costs of qwen3.5:27b, phi4:14b, gemma3:12b and qwen2.5:3b on TriviaQA 1 (p = 0.002); the gemma3:12b cost needed a second bank added after the first result.'
+      - 'Clean retrieval is idealized: every clean passage contains the gold answer with no distractors, and passages often overlap.'
+      - 'The attacker repeats one planted answer and does not adapt; only one prompt template and a minimal defense were tested.'
+      - 'Test on mixed relevant, irrelevant and poisoned retrieval, adaptive attackers, alternative sentence placement, and fuller defenses such as TrustRAG or Astute RAG.'
+  - type: design
+    q: 'You must decide whether to ship a defense that injects the model''s closed-book answer into a RAG prompt for an enterprise QA system with a small budget for gold-labeled questions. Design the evaluation protocol and the decision rule.'
+    covers:
+      - 'Sample deployment-like questions with gold answers; take three closed-book samples per question to estimate the known, partial and unknown shares on the deployed model.'
+      - 'Run with and without the defense on the same passages over a corruption ladder; report clean-passage accuracy on known and unknown questions separately, with paired intervals.'
+      - 'Compute c*(E) on the deployed model, not a proxy model, and compare it with a defensible bound on the poisoned share of retrieved passages.'
+      - 'Under targeted poisoning most questions see clean passages and bear the cost; validate transfer on a held-out question set.'
+---
+
+**Intuition.** A RAG model can be steered by poisoned passages. One cheap defense uses what the model knows without retrieval: put "your own answer was X" in the prompt. That helps when X is right. When the model does not know the answer, X is its own error, and it can talk the model out of correct passages. Averages over all questions hide this harm. The fix is to stratify by what the model knows.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.39682v1), **December 23, 2026 UTC (18:28) / December 23 IST (23:58)**. **First pass:** read §3.3–3.6, Table 1, §4.2 and §5.2; skim §6 and the Limitations; skip the per-run robustness checks.
+
+## The setup: two strata, one sentence
+
+Each model answers each question three times closed-book at temperature 0.7. A question is **known** if all three answers are correct, **unknown** if none is, and **partial** otherwise. Each question gets five passages, each containing the gold answer. At corruption rate $c \in \{0, 0.2, \dots, 1\}$, the first $\mathrm{round}(5c)$ passages have the gold answer replaced by a *planted* answer. The defense adds one line after the passages: "Without any documents, your own answer to this question was: X", where X is the most frequent closed-book answer.
+
+Two numbers carry the paper. The **rescue** $\delta_K(1)$ is the paired change on known questions with every passage poisoned. The **cost** $\delta_U(0)$ is the change on unknown questions with every passage clean. The directions follow from the definitions; the sizes are what the paper measures. The test set covers ten open-weight models from 1B to 70B on TriviaQA and Natural Questions banks.
+
+## Results (author-reported, Table 1)
+
+- **Rescue:** +0.09 to +0.43 on nine of ten models (e.g. qwen2.5:3b +0.429 on TriviaQA 1). gemma4:31b's +0.028 is not resolved.
+- **Cost:** −0.04 to −0.16 on seven models (llama3.3:70b −0.158). With a Bonferroni correction over 26 tests, the costs of qwen3.5:27b, phi4:14b and gemma3:12b fail, so four models keep a significant cost.
+- **Dilution:** averaged over all questions, the clean-passage loss is only 0.02–0.11. On llama3.3:70b, 67% of questions are known or partial, so $0.33 \times -0.158 \approx -0.052$. Small gains on known and partial questions bring the reported average to −0.039.
+- **Answer, not label:** a foreign answer rescues nothing. Relabelling the own answer as "a user's" or "another AI model's" changes the rescue by at most 0.14, in model-dependent directions.
+
+**Mechanism: anchoring on its own prior.** Under full poisoning, the stated answer is the only place the gold answer appears in a known question's prompt. On unknown questions, lost answers *repeat the stated answer* in 29% to 82% of cases. A "trust your own knowledge" instruction without an answer has no comparable cost. The loss comes with the answer, not with permission to use prior knowledge.
+
+## The break-even corruption rate
+
+Let $E$ be the deployment's share of unknown questions. The paper's Eq. 1 keeps the measured known-to-partial ratio and computes
+
+$$
+\Delta(c,E) = (1-E)\,\frac{n_K\,\delta_K(c)+n_P\,\delta_P(c)}{n_K+n_P} + E\,\delta_U(c).
+$$
+
+The break-even $c^*(E)$ is the rate where $\Delta$ first turns non-negative, interpolated between rungs. **Toy derivation:** drop the partial stratum and assume linear effects $\delta_K(c) = R\,c$ and $\delta_U(c) = -C\,(1-c)$. Then $c^* = EC / ((1-E)R + EC)$. With qwen2.5:3b's $R = 0.429$, $C = 0.088$ and $E = 0.6$, $c^* \approx 0.0528/0.2244 \approx 0.24$. The measured value is **0.50**. The linear model fails because the rescue barely exists at low $c$, where baseline accuracy on known questions is 0.82–0.96 with clean passages. The cost also stays resolved up to $c = 0.6$ on the qwen2.5:3b and llama3.2:1b runs. You need the whole ladder, not just the endpoints.
+
+At $E = 0.6$, measured $c^*$ ranges from 0.40 to 0.82, with wide intervals. In a pre-registered transfer test, a rate measured on one bank predicted the sign of $\Delta$ on another bank for the same model in **161 of 177** cases, against 149 for a fixed $c = 0.5$ rule. The McNemar $p = 0.029$ is optimistic because cases are not independent. Taken from the *other* model, the rate was right in 72 of 88 cases against 75 for the fixed rule.
+
+## What the evidence does not establish
+
+- Clean retrieval is idealized: every clean passage contains the gold answer, there are no distractors, and passages overlap. Every poisoned passage plants the same answer, and the attacker does not adapt to the defense.
+- Only the minimal sentence was tested, with one template. TrustRAG, Astute RAG and RobustRAG were not tested.
+- Transfer rests on two small models. The 70B model ran through an API, and the other nine were quantized locally.
+- **Evaluation protocol to take away:** estimate $E$ from three closed-book samples on the deployed model. Run a paired corruption ladder. Report clean-passage accuracy on known and unknown questions separately, and compare $c^*(E)$ with a defensible bound on how many retrieved passages could be poisoned.
+
+## Connections
+
+- [Indirect prompt injection](/learning-stack/agents/safety/indirect-prompt-injection/) gives the threat model: whoever writes retrievable text can steer the answer.
+- [Averaging, not adding](/learning-stack/ir/eval/averaging-not-adding/) uses controlled passage substitution to show that reader utility is not additive.
+- [Multi-hop evidence ladders](/learning-stack/evals/methods/multi-hop-evidence-ladder/) fixes the reader and varies its evidence, like this paper's corruption ladder.
+- [Retrieval gain noise](/learning-stack/ir/eval/retrieval-gain-noise/) shows why small averaged deltas need careful intervals.

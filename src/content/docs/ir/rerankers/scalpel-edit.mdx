@@ -1,0 +1,112 @@
+---
+title: 'Scalpel Edit: fix a production LLM ranker with a least-squares weight edit'
+description: Tencent Yuanbao Search adapts a shared LLM ranker to one vertical by solving a ridge problem that widens labeled score gaps and penalizes changes to the base ranker's relative scores on reference queries.
+sidebar:
+  label: Scalpel Edit (weight editing)
+  order: 99
+paper:
+  kind: paper
+  authors: Ganglin Bao, Dezhi Ye, Jiahao Cao, Aiting Liu, Chao Deng, Jie Liu, Haijin Liang, Haibo Shi, Jin Ma
+  year: 2026
+  venue: arXiv
+  arxiv: '2612.40698'
+  links:
+    paper: https://arxiv.org/abs/2612.40698
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/rerankers/reranker-map, ir/rerankers/yuanbao-search]
+  tags: [model-editing, llm-ranker, ridge-regression, pairwise, production-search, vertical-adaptation, pnr]
+  minutes: 30
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Edit only the scoring head along one feature direction, so a pair''s latent gap changes by fθ and a reference document''s score by pθ. One target pair has base gap −0.4, desired margin 1 and feature difference f = 2. One reference query has two documents with centered features +0.5 and −0.5. Minimize (fθ − b)² + μ·Σ(pθ)² + λθ². Solve for θ with μ = 0, λ = 0.1 and with μ = 10, λ = 0.1. For each, give the new target gap and the change in the reference gap.'
+    covers:
+      - 'b = [1 − (−0.4)]₊ = 1.4; normal equation (f² + μΣp² + λ)θ = f·b gives θ = 2.8 / (4 + 0.5μ + 0.1).'
+      - 'μ = 0: θ ≈ 0.683, target gap ≈ −0.4 + 1.366 = 0.966, reference gap moves ≈ 0.683.'
+      - 'μ = 10: θ ≈ 0.308, target gap ≈ 0.215 (order fixed, margin not met), reference gap moves ≈ 0.308.'
+      - 'The preserve penalty trades target margin for stability; Σ of squared centered changes (0.5·0.308²) equals the squared gap change divided by n = 2.'
+  - type: mechanism
+    q: 'Why does the paper penalize changes to centered (within-query) reference scores rather than absolute scores, and why can this penalty still resist an edit that leaves every reference ranking unchanged?'
+    covers:
+      - 'Rank order depends only on within-query gaps; a shift common to all candidates of a query changes nothing, so centering removes it from the penalty.'
+      - 'Sum of squared centered changes equals the sum of squared changes over all unordered pairwise gaps divided by n, so every gap is protected without forming O(n²) pairs.'
+      - 'The penalty is quadratic in gap changes, not in rank flips: widening or narrowing a correct gap costs too, so it favors the base ranking even where the base is wrong.'
+      - 'For the head with a frozen backbone the latent score change hᵢᵀΔw is exact, and the cutpoint link is monotone, so latent order equals output order up to BF16 ties.'
+  - type: derive
+    q: 'Over a pooled evaluation set, a ranker orders 9,000 graded pairs correctly, 2,000 incorrectly and ties 200. Compute PNR. Then explain how Vertical 1 Hard can show higher pooled PNR after the edit while equal-weight-per-query accuracy falls from 84.76% to 84.72%.'
+    covers:
+      - 'PNR = (C + T/2)/(I + T/2) = 9,100 / 2,100 ≈ 4.33.'
+      - 'Pooling weights queries by their number of eligible pairs; the paper reports 1,910 of 2,703 queries had only two or three candidates.'
+      - 'Short lists lost 8.5 net correct pairs while longer lists gained 28.5, so pair-weighted PNR rises but the query-averaged metric drops.'
+  - type: critique
+    q: 'The paper reports an 87.5% GPU-hour reduction and a +14.4% online GSB gain. Identify the weakest link between each number and the claim that weight editing is a cheaper, better alternative to fine-tuning, and propose the experiment that would close it.'
+    covers:
+      - 'Cost compares 1.90 GPU-hours with one historical full fine-tuning run (15.23) that used a larger pool (78,155 vs 8,570 target records), not the matched 500-step controls.'
+      - 'The A/B compares the edit with the online control, not with a fine-tuned candidate; offline PNR and pre-release model-judged GSB use different judges and denominators.'
+      - 'Vertical 1 component choices were informed by aggregate evaluation results, so the study is retrospective; Hard and General intervals include zero.'
+      - 'Fix: matched-data, matched-compute FT vs edit, both released to A/B arms, with preregistered selection and a fresh test set.'
+  - type: ablation
+    q: 'In Vertical 2, the candidate with the largest development target gain failed the replay check for both methods. What does the threshold-sensitivity table suggest about selection on four small replay panels, and how would you change the selection protocol?'
+    covers:
+      - 'Largest-gain settings retained only 92.97% (Head FT) and 95.03% (edit) on the weakest panel; 7/140 edits and 2/140 FT settings passed at 99.5%.'
+      - 'Moving 99.5% to 99.6% changed the selected edit and cut held-out gain from 0.0449 to 0.0376; at 99.9% no Head FT qualified.'
+      - 'Panels have only 472 and 720 eligible pairs; one correct→tie change moves PNR by 0.86% or 0.70%, so a single pair can decide eligibility.'
+      - 'Use larger or bootstrapped panels, a confidence-bound retention rule, and keep a held-out general set untouched by selection.'
+  - type: research
+    q: 'Production needs edits for three verticals on one shared checkpoint, applied months apart. Pitch a study of whether sequential Scalpel Edits interfere, with a hypothesis, a minimal experiment, and a falsifying result.'
+    covers:
+      - 'The paper leaves interaction of successive edits on one checkpoint open; each study used a separate base.'
+      - 'Hypothesis: if each later edit''s reference pool includes earlier verticals'' queries, head-only edits compose with small loss on prior verticals.'
+      - 'Experiment: edit A, then B, then C, versus a joint single solve and pooled fine-tuning; track per-vertical and General Random PNR plus pairwise gains and losses.'
+      - 'Falsified if prior-vertical PNR drops beyond the 99.5% retention rule despite reference protection, or the sequential edit is clearly worse than the joint solve.'
+---
+
+**Intuition.** A shared search ranker serves general queries plus finance, medicine and law. Fine-tuning it on one vertical can shift general rankings in ways nobody specified. The Scalpel Edit writes down both goals in one currency — within-query score gaps. Widen the gaps that satisfaction grades say are wrong on vertical queries. Penalize any change in gaps the base ranker produces on separate reference queries. Then solve a ridge regression for the weight change. The deployed model still scores each document in one forward pass, with no router or specialist model.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.40698v1), **December 24, 2026, 09:59 UTC / December 24, 15:29 IST**. Private Tencent checkpoints; no code. **First pass:** read §1, §2 (Eq. 1–2), Table 1, §4 and §5. Skip Appendix A.2, which covers feed-forward unit gates and value-projection bases, until you want the Vertical 1 recipe.
+
+## One quadratic for "change these gaps, keep those"
+
+The ranker computes a latent score $z_i = w^\top h_i$ from the final 2,048-d hidden state. A fixed ordinal link with five cutpoints maps it to the output score, which is monotone in $z_i$. For a graded pair with higher grade $H$ and lower grade $L$, the desired margin is $a_{HL}=\min(g_H-g_L,2)$. The head fit requests only the shortfall $b_{HL}=[a_{HL}-d^0_{HL}]_+$. Pairs already satisfied stay in the fit with target zero, which discourages moving them.
+
+If the edit changes scores linearly, $\Delta z_i \approx \phi_i^\top\theta$, then each objective is a least-squares term:
+
+$$
+\min_\theta \|\Omega^{1/2}(F\theta-b)\|^2+\mu\|P\theta-u\|^2+\lambda\|\theta\|^2,
+$$
+
+$$
+(F^\top\Omega F+\mu P^\top P+\lambda I)\,\theta = F^\top\Omega b+\mu P^\top u .
+$$
+
+Rows of $F$ are pair feature differences $\phi_H-\phi_L$. Rows of $P$ are reference-query features **centered within each query**. Centering removes any shift common to the list. For $n$ documents, the sum of squared centered changes equals the sum of squared changes over all pairwise gaps, divided by $n$. So every reference gap is protected without forming all pairs. This invariant suits ranking because order depends only on gaps. The paper notes one side effect: the penalty also resists gap changes that do not flip any order, and it favors the base ranking even where the base is wrong.
+
+For the scoring head with a frozen backbone, $\phi_i=h_i$ and the score change is exact before rounding. That is the Vertical 2 setting. Vertical 1 also repurposes eight low-energy feed-forward units and adds a rank-32 value-projection update. These rely on local linearizations, so the authors evaluate the BF16 export rather than trusting the fit.
+
+**Toy example.** Take one direction with $f=2$ and a target pair at base gap $-0.4$ with margin 1, so $b=1.4$. One reference query has centered features $\pm0.5$. Then $\theta=2.8/(4+0.5\mu+\lambda)$. With $\mu=0,\lambda=0.1$, $\theta\approx0.68$ and the gap reaches about 0.97. The reference gap moves 0.68. With $\mu=10$, $\theta\approx0.31$. The pair's order flips (gap about 0.22) while the reference gap moves only 0.31. $\mu$ is the dial between repair and preservation.
+
+## Metric and results (author-reported, private data)
+
+PNR $=(C+T/2)/(I+T/2)$ is computed over all unequal-grade pairs pooled across queries. Example: 9,000 correct, 2,000 wrong and 200 ties give $9{,}100/2{,}100\approx4.33$.
+
+- **Vertical 1** (1.32B ranker; 2,082,051 values = 0.158% changed). On Vertical 1 Random, PNR went from 3.3069 to 3.4690 (+4.90%; 95% interval for the gain 0.027–0.300). That beats matched 500-step Full FT (3.2867) and Masked FT (3.2678), each averaged over three seeds. On General Random, PNR went from 4.3980 to 4.3820 (−0.36%), and the interval includes declines. On Vertical 1 Hard, the interval includes zero.
+- **Cost.** The edit took an estimated 1.90 GPU-hours versus 15.23 for **one historical** full FT run with a larger data pool (−87.5%).
+- **Vertical 2** (head only, 2,048 weights). Of 140 settings per method, 7 edits and 2 Head FT settings passed the four replay panels. After refitting, primary PNR rose from 2.7729 to 2.8178 (+1.62%), versus +0.0188 for Head FT. General Random rose from 4.3239 to 4.3323 (+0.19%).
+- **Online.** A two-week A/B test on 5% versus 5% of traffic reported expert-rated GSB +14.4% and bad-case rate −18.2%, both relative to the control.
+
+## What the evidence does not establish
+
+- **Edit versus fine-tuning, online.** The A/B arm is compared with the production control, not a fine-tuned alternative. Pre-release GSB (+2.75% net on 2,000 queries) used a model judge and a different denominator.
+- **Cost.** The 87.5% compares with one past run that used more data (78,155 versus 8,570 target records), not with a matched control.
+- **Selection.** Vertical 1 component choices saw aggregate evaluation results. Vertical 2 replay panels have only 472 and 720 eligible pairs, and moving the threshold from 99.5% to 99.6% changed which edit was selected.
+- **Ingredients.** Adding the value projection changed about 2M values. Its paired intervals all include zero, and head plus units alone scored higher on three of four benchmarks. The comparison with Head FT mixes differences in objective and solver.
+- **Pooling.** Pooled PNR can hide per-query losses. On Vertical 1 Hard, equal-query accuracy fell from 84.76% to 84.72%. Sequential edits on one checkpoint remain untested.
+
+## Connections
+
+- [Yuanbao Search: relevance to utility](/learning-stack/ir/rerankers/yuanbao-search/) is a different paper on the same production system's retrieval-to-selection stack.
+- [ROME](/learning-stack/interp/causal/rome/) is the key-value editing lineage the paper contrasts with. Here the protected quantity is relative document scores, not stored associations.
+- [BandRank](/learning-stack/ir/rerankers/bandrank/) asks the opposite question: when absolute scores across queries matter. The Scalpel Edit deliberately ignores per-query shifts.
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/): the edit trains with pairwise targets but keeps a pointwise scorer at inference.

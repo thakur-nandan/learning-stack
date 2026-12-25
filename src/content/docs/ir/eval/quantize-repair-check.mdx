@@ -1,0 +1,96 @@
+---
+title: 'Quantize, Repair, Check: how far LLM rankers can go below 16 bits'
+description: Equivalence tests on deeply judged TREC DL pools find model-specific safe GGUF levels for sixteen LLM rerankers and embedders, a free imatrix repair, and a judgment-free top-10 overlap check.
+sidebar:
+  label: Quantize, repair, check
+  order: 99
+paper:
+  kind: paper
+  authors: Lorenz Wendlinger, Wissal Messikh, Michael Dinzinger, Florian Wahl
+  year: 2026
+  venue: 'WSDM 2027 (short paper); arXiv'
+  arxiv: '2612.39298'
+  links:
+    paper: https://arxiv.org/abs/2612.39298
+    code: https://github.com/wendli01/p2026-retrieval-quant
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/bit-aware-scaling, ir/eval/retrieval-gain-noise]
+  tags: [quantization, gguf, rerankers, embeddings, equivalence-testing, label-free-evaluation]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A test passes a quantized ranker only if the 90% paired interval of its nDCG@10 difference lies within ±0.01. With 277 queries the paper says the point estimate must be within about ±0.006. Assuming the standard error scales as 1/√n, roughly how close to zero must the estimate be with 50 queries, and what does that imply for a 50-query collection?'
+    covers:
+      - '0.01 − 1.645·SE ≈ 0.006 gives SE ≈ 0.0024 at n = 277; scaling by √(277/50) ≈ 2.35 gives SE ≈ 0.0057.'
+      - 'The allowed estimate shrinks to about 0.01 − 0.0094 ≈ 0.0006, so almost nothing certifies as equivalent.'
+      - 'This is the paper''s explanation for poor TREC-COVID transfer: mostly test power, not a different model behavior (§6).'
+  - type: mechanism
+    q: 'Why can Q4_K_M be equivalent to 16 bits for both Qwen3 rerankers on shallowly judged BEIR pools while losing about 0.013 nDCG@10 on the TREC DL judged pools?'
+    covers:
+      - 'Quantization mostly swaps passages with close scores near the top-10 boundary; entering or leaving documents carry about two thirds of the loss (88% at Q3_K_M).'
+      - 'If newly promoted passages are unjudged they count as non-relevant or are ignored, so the swap is invisible or muted; thinning DL judgments shrank differences 1.4–5.4×.'
+      - 'One thinned benchmark detected the 4-bit reranker loss in at most 22% of draws.'
+  - type: ablation
+    q: 'The imatrix removed most of the Q3_K_M loss for some models but made Qwen3-Reranker-0.6B worse by about 0.018. Using the paper''s analysis, what does this ablation reveal about reconstruction-error repairs for rankers?'
+    covers:
+      - 'The imatrix did shrink that model''s score error (worth about +0.010 alone), but the plain file''s rounding happened to help ranking by +0.034 relative to random error of the same size.'
+      - 'Repairs minimize weight or output reconstruction, not ranking swaps; weight error does not even order recipes (IQ4_XS larger error, smaller loss).'
+      - 'After Holm correction over 15 tests the harm is not significant, so treat it as a warning about one-file luck, not a rule.'
+  - type: critique
+    q: 'Each safe-level verdict in the paper rests on one quantized file per level and on MS MARCO-derived test and calibration data. Which conclusion is most fragile, and what experiment would quantify that fragility?'
+    covers:
+      - 'Intervals cover query sampling, not rounding variation; for Qwen3-Embedding-0.6B at Q4_K_M one of four re-rounded files passed where the official file failed.'
+      - 'Re-round several equally valid files per level and report the pass rate per level, separately on an out-of-domain deeply judged collection.'
+      - 'MS MARCO is calibration source, test domain and possibly training data for some models, so domain transfer is not established.'
+  - type: design
+    q: 'A 24 GB GPU must host a generator plus an LLM embedder and reranker for a RAG system over a private corpus with no relevance judgments. Design a quantization and validation plan using the paper''s findings.'
+    covers:
+      - 'Start from each model''s own 16-bit run; try Q4_K_M or Q3_K_M with an in-format imatrix built from your passages and queries, adding a low-rank adapter only when it is the smallest passing option.'
+      - 'Screen levels by top-10 self-overlap on candidate lists of production depth, with the threshold calibrated for the number of queries and list depth you can afford to judge.'
+      - 'Judge a small deep sample on the cheapest passing level; consider spending saved memory on a larger model at Q3_K_M (0.013–0.022 nDCG@10 gains for four of five families); FP8 in vLLM was equivalent and faster.'
+  - type: research
+    q: 'The paper argues both repairs fall short because they minimize reconstruction error, not ranking change. Propose a repair that targets the ranking and a minimal test that could falsify it.'
+    covers:
+      - 'Hypothesis: weight rounding or adapter fitting by sensitivity of near-boundary score margins beats imatrix at equal bytes.'
+      - 'Note the paper''s listwise-loss-weighted imatrix did not beat llama.cpp''s, so the proposal must differ (e.g. optimize rounding choices directly on pairwise swaps).'
+      - 'Falsify: no gain in equivalence pass rate at Q3_K_M across the sixteen models on DL judged pools under paired TOST at equal file size.'
+---
+
+**Intuition.** A generator survives 4-bit weights because its metrics average over many tokens. A ranker lives on small score gaps between candidates: rounding that nudges one score by a hair can swap the tenth and eleventh passage. Whether that swap costs anything depends on whether the swapped passages are judged. This paper measures how far sixteen LLM rerankers and embedders can be quantized before they leave a ±0.01 nDCG@10 band around their own 16-bit run, which free or cheap repairs help, and how to detect failure without judgments.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.39298v1), submitted **December 23, 2026 15:11 UTC / December 23 IST (20:41)**; accepted as a WSDM 2027 short paper; [code and per-query results](https://github.com/wendli01/p2026-retrieval-quant). **First pass:** read §3 "Why deep judgments", Table 1's underlined cells, and §6; skip the per-model repair breakdown.
+
+## Equivalence, not significance
+
+The test is TOST: a level is equivalent only if the 90% paired-bootstrap interval of its nDCG@10 difference sits inside ±0.01 (about 1.5% of 16-bit nDCG@10). A plain significance test would pass every level on a small or shallow benchmark, because absence of evidence looks like safety. The safe level is the smallest level that, with every larger level, is equivalent on both TREC DL 2019–2023 candidate lists: the judged pools (277 queries) and BM25 top-100 lists (273 queries). The exception is RankZephyr, which the paper evaluates on the BM25 lists only. All GGUF runs use llama.cpp b9246.
+
+**Bits to bytes.** File saving versus F16 is roughly $1 - b/16$ for $b$ bits per weight. The paper gives Q8_0 at about 8.5 bpw, Q4_K_M at 4.8–6.4 and Q3_K_M at 3.9–6.0 (the range varies by model, since some tensors stay at higher precision). For an illustrative 4B-parameter model: F16 is 8 GB; Q8_0 is about 4.25 GB (47% saving); Q4_K_M at 4.8 bpw is 2.4 GB (70%); Q3_K_M at 3.9 bpw is about 1.95 GB (76%). Reported savings for safe levels span 47–76%, median 61%.
+
+**Why depth matters.** On six shallowly judged BEIR reranking pools, Q4_K_M is equivalent for both Qwen3 rerankers. On DL judged pools it loses 0.0128 [0.0039, 0.0216] (0.6B) and 0.0131 [0.0066, 0.0196] (4B). Thinning DL judgments to shallow-benchmark depth shrinks differences 1.4–5.4×. The mechanism: passages entering or leaving the top 10 carry about two thirds of the loss; if they are unjudged, the metric cannot see the swap.
+
+## Results (author-reported)
+
+- **Safe level varies by model:** Q3_K_M for 2 models, Q4_K_M for 8, Q5_K_M for 2, Q6_K for the two Qwen3 rerankers and RankZephyr (BM25 lists only), only Q8_0 for KaLM-mini. Size, type and backbone do not predict it: KaLM-mini and mxbai-rerank-base-v2 share a backbone shape, yet at Q3_K_M lose 0.065 versus 0.006.
+- **imatrix repair:** llama.cpp's importance matrix weights each weight's rounding error by its input activations on calibration text, roughly minimizing $\sum_j a_j (w_j - \hat w_j)^2$ with $a_j$ the activation energy of input $j$. Built from 361 × 512-token MS MARCO chunks, it adds no bytes and removes 73–92% of the Q3_K_M loss for three models, 14–66% for eight, nothing for two. It worsened Qwen3-Reranker-0.6B by 0.0181, not significant after Holm correction.
+- **Low-rank adapter:** a rank-r SVD of the quantization error weighted by input covariance, served as a LoRA (+9 to +175 MB). It beats the imatrix on seven of thirteen losing models but gives the smallest passing configuration for only four. With repairs, twelve models hold at Q3_K_M (median saving 66%).
+- **Other findings:** vLLM FP8 was equivalent for all 14 models tested and 1.5–2.0× faster at equal VRAM (four timed); weight-only GGUF formats did not speed up llama.cpp. Full-corpus search over 8.8M MS MARCO passages made Qwen3-Embedding-0.6B lose 0.009 at Q5_K_M, safe on the lists.
+
+## The judgment-free check
+
+Compute, per query, the share of the quantized top 10 also in the model's own 16-bit top 10, then average. Over 87 configurations this separates safe from unsafe with AUC 0.93, versus 0.83 for level order alone; on 133 unseen configurations (vLLM FP8, GPTQ, AWQ, other recipes, six new models, adapters) AUC is 0.96 and 89% of calls are right. It works because quantization noise mostly reshuffles the boundary, and the 16-bit run is an exact reference that needs no labels.
+
+The threshold does not transfer unchanged. The verdict it was fit to depends on test power: with 50 TREC-COVID queries, equivalence rarely certifies, so a DL threshold must be refit against 50-query verdicts (then 91% right). Depth matters too: truncating DL BM25 lists to the top 30 nearly doubles wrong safe calls, and pools of about 10 passages leave little to reshuffle.
+
+## What this does not establish
+
+Verdicts rest on one file per level; re-rounding changed a Qwen3-Embedding-0.6B Q4_K_M verdict in one of four files. Test and calibration data are MS MARCO-derived; out-of-domain evidence is thin. A 0.01 nDCG@10 loss may not matter downstream: in a 5,610-question RAG test, no 4-bit stack moved answer accuracy by more than 0.006.
+
+## Connections
+
+- [Bit-aware scaling](/learning-stack/ir/embeddings/bit-aware-scaling/) budgets bits for stored vectors; this page budgets bits for model weights.
+- [Retrieval gain noise](/learning-stack/ir/eval/retrieval-gain-noise/) explains why interval width, not point estimates, should decide equivalence.
+- [Fixed-quality ANN](/learning-stack/ir/eval/fixed-quality-ann/) uses the same non-inferiority logic for index speedups.
+- [Reranker map](/learning-stack/ir/rerankers/reranker-map/) covers the pointwise and listwise rerankers being quantized here.
