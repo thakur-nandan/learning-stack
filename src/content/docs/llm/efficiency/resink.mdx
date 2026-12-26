@@ -1,0 +1,70 @@
+---
+title: 'ReSink: rebuild an attention sink without discarding recurrent memory'
+description: Hybrid serving can preserve compact recurrent history while separately restoring the first token's clean attention boundary.
+sidebar:
+  label: ReSink
+  order: 99
+paper:
+  kind: paper
+  authors: Mingfei Lu, Xixuan Hao, Zinuo Li, Xichong Zhang, Zhuo Cai
+  year: 2026
+  arxiv: '2612.32186'
+  links:
+    paper: https://arxiv.org/abs/2612.32186
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [llm/efficiency/serving-systems, pretraining/architecture/gated-deltanet]
+  tags: [hybrid-llms, attention-sinks, recurrent-state, kv-eviction, serving]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Replacing a real sink with a zero-valued virtual sink lowers a scalar attention output by 1.35 while holding its attention mass at 0.45 and leaving the other tokens unchanged. Infer the real sink value. What would no longer be identified if the sink logit also changed?'
+    covers:
+      - 'At fixed attention mass, the difference is 0.45 times the removed sink value, so that value was 3.'
+      - 'A changed sink logit also changes the total weight of the other tokens. The output difference alone then confounds renormalization with removal of the sink value.'
+  - type: mechanism
+    q: 'Explain why ReSink masks retained prefix keys for the first new token even after eliminating its incoming convolution and recurrence contributions.'
+    covers:
+      - 'Without the mask, a softmax layer can still read the old prefix and alter the new boundary representation.'
+      - 'A self-only row gives weight one to its own value and permits a layer-by-layer argument from a clean first-token embedding.'
+      - 'The mask is for the seam token only, not a prohibition on later tokens attending to retained keys.'
+  - type: ablation
+    q: 'Design the two-by-two ablation for a chunk boundary with no retained KV, and explain what tuned attention weights alone would fail to diagnose.'
+    covers:
+      - 'Toggle prefix convolution history and prefix recurrent state independently for the seam readout, with the rest of the chunk treated consistently.'
+      - 'Table 2 reports small or mixed changes from isolating one channel and a larger improvement from isolating both in its LongBench QA slice.'
+      - 'Track boundary K/V and generation quality as well as attention weight: the value term can propagate a missing signal to upper recurrent layers.'
+  - type: critique
+    q: 'What inference would be invalid if the first-token hidden state and pre-rotary keys exactly match a fresh chunk, and how could you test that inference?'
+    covers:
+      - 'The proof does not establish identical generation to full KV or to running the entire chunk with zero state.'
+      - 'Later tokens still use prefix state and any retained KV, not all discarded values. Test remote evidence recall and logit drift at several eviction depths.'
+  - type: design
+    q: 'Under a fixed GPU memory budget, how would you choose between pinning the original sink and recomputing a local sink at each chunk boundary?'
+    covers:
+      - 'Compare at equal cache budget and schedule, charging a reserved key/value slot and any extra kernel cost to the respective methods.'
+      - 'Vary prefix distance and retained KV, and measure output validity, recall and valid goodput, not just raw decode speed.'
+---
+
+**Intuition.** A hybrid model remembers the past in two forms: compact recurrent state in linear layers and a growing key/value (KV) cache in attention layers. After discarding old KV entries, the first token in the new chunk looks like an interior token to the carried recurrent state. It need not build the attention sink the model would create at a fresh boundary.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.32186v1), **December 19, 2026 (UTC and IST)**. **First pass:** Figure 2, §3.4–3.5 and Table 2; skip the extended serving sweeps.
+
+## Normalizing attention is not the whole job
+
+The authors trace the boundary representation to two incoming paths: a short convolution over prior projected inputs and a recurrent matrix over earlier tokens. Zeroing both for the boundary read produces a distinct signal that downstream layers map to a sink key and a nonzero sink value. Simply adding a large virtual logit with zero value can put back the normalization effect but not the value.
+
+If the boundary gets attention mass $p$, then attention is $p v_{\mathrm{sink}}+(1-p)\bar v$, with $\bar v$ the content-only softmax average. At $p=0.6$, $v_{\mathrm{sink}}=3$ and $\bar v=5$, removing just the sink value changes the result from 3.8 to 2.0. The missing term can alter the inputs that subsequent layers write into recurrent memory.
+
+## Rebuild the boundary, not the prefix
+
+At the seam token the method uses zero left padding for the short convolution, computes the recurrent readout as if the incoming matrix were zero, and masks any retained prefix KV for that token's attention row. It forwards the incoming recurrent matrix to later tokens without the seam token's write. Later queries may use retained KV as well as the new chunk's cache. In the paper's operator model the seam hidden state and **pre-RoPE** key/value match those of the same token starting a clean chunk: the first-token embedding is unchanged, the linear path cannot read the prefix, and self-only attention assigns weight one to its own value.
+
+Table 2's author-reported ablation compares no isolation, convolution only, recurrence only and both. Isolating just one path does not reproduce the joint improvement in LongBench QA. The proof and the task comparisons answer different questions: a clean first-token state does not restore evicted content, guarantee bit-identical implementation behavior, or imply equality to a full-KV run for later tokens. Test long-range recall and useful serving throughput separately.
+
+## Connections
+
+- [Modern LLM serving](/learning-stack/llm/efficiency/serving-systems/) motivates controlling KV memory and measuring throughput under a latency constraint.
+- [Gated DeltaNet](/learning-stack/pretraining/architecture/gated-deltanet/) explains the recurrent matrix update reused in the analysis.

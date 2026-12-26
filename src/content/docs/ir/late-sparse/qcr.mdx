@@ -1,0 +1,76 @@
+---
+title: 'Query-Conditioned Reconstruction: use the query to unpack a compressed page'
+description: Save a page-level residual basis offline, then reconstruct useful representatives under a storage and MaxSim budget.
+sidebar:
+  label: Query-conditioned reconstruction
+  order: 99
+paper:
+  kind: paper
+  authors: Ao Zhou, Zechen Sun, Zhiwei Jiang, Zifeng Cheng, Haoru Chen, Qing Gu
+  year: 2026
+  arxiv: '2612.39255'
+  links:
+    paper: https://arxiv.org/html/2612.39255v2
+    code: https://github.com/CquptZA/QCR
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colpali, ir/late-sparse/count-bytes-not-vectors]
+  tags: [visual-document-retrieval, late-interaction, maxsim, compression, low-rank]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A unit query is (0.8, 0.6) and one feasible reconstruction ray is (1, β) for 0 ≤ β ≤ 1 before normalization. Find the best β and compare its cosine to both endpoints.'
+    covers:
+      - 'The cosine is (0.8 + 0.6β)/√(1 + β²); the derivative has the sign of 0.6 − 0.8β.'
+      - 'β = 0.75 aligns the normalized reconstruction exactly with the query, scoring 1 instead of 0.8 at β = 0 or about 0.990 at β = 1.'
+  - type: mechanism
+    q: 'Why does the group activation score project the query onto the tangent space at the normalized center rather than using the raw dot product with each residual direction?'
+    covers:
+      - 'The first-order change of a normalized vector ignores displacements parallel to its center.'
+      - 'A group gets a larger estimated gain if the query has a tangent component along a high-variance direction and the trust region permits enough movement.'
+      - 'This is a first-order group-selection heuristic, not a bound on the exact normalized cosine optimum.'
+  - type: ablation
+    q: 'The progressive ablation adds greedy MaxSim coverage after residual-aware activation. What does that establish, and how would you test coverage against top individual similarities at the same final vector count?'
+    covers:
+      - 'Two high-scoring vectors can align to the same token, leaving a different token without a strong match.'
+      - 'Appendix A.5, Figure 6 reports NDCG@5 retention rising from 92.7% to 94.6% after adding MaxSim coverage in its ViDoRe v1/ColQwen3 setup.'
+      - 'Share the reconstructed pool and vector count, compare the chosen sets on held-out queries, and stratify by how many distinct regions supply the needed evidence.'
+  - type: critique
+    q: 'Why is the paper''s page-scoring latency at 5% storage insufficient to project latency on a sharded production index that uses approximate candidate generation?'
+    covers:
+      - 'The paper scores all pages directly; its timing does not include a candidate stage with its own recall loss.'
+      - 'Activation and coverage add runtime work, and equal stored bytes do not imply equal top-k latency or peak memory.'
+      - 'Measure capped end-to-end evidence recall and tail latency under a fixed candidate budget and query load.'
+  - type: design
+    q: 'At a fixed byte budget, how would you decide whether an invoice index should store more static centers or spend some of those bytes on residual directions?'
+    covers:
+      - 'Charge all basis vectors and group statistics to the same budget as the static index.'
+      - 'Stratify queries by document template and small fields such as totals or dates; evaluate Recall@5, ranking and query-time cost.'
+      - 'Compare against both a static compression baseline and a full index reference; check distribution shift before fixing the allocation.'
+---
+
+**Intuition.** A page cluster can average a table header and the numbers below it into one unimpressive vector. Instead of storing every patch or giving up the variation, save a few directions along which patches differ. When the query arrives, move the representative along a supported direction. This produces a new vector, not a recovered patch.
+
+**Source:** [arXiv v2](https://arxiv.org/html/2612.39255v2), **December 24, 2026 (UTC and IST)**; [v1](https://arxiv.org/abs/2612.39255v1) **December 23**. **First pass:** §2.2, Table 1 and the latency comparison; skip the appendix's more expensive cosine oracle.
+
+## What is stored and what is computed
+
+Group the patch vectors of each page. Store group centers $c_i$ and a page-shared basis $U$, the top left singular vectors of the **within-group** residuals $e-c_i$. For group $i$, store projected second moments in a diagonal matrix $\Lambda_i$ and a trust radius $\tau_i$ fitted from the group's whitened residual lengths. Permitted points have the form $c_i+U\Lambda_i^{1/2}a$ with $\|a\|_2\leq\tau_i$, before normalization. The memory trades some static centers for these statistics under the same byte budget.
+
+At query time, score each group by center similarity plus the estimated gain from moving in the query direction after projecting out the radial component at the center. Activate only the top groups per query token. For each activated group, construct a feasible direction $v$ from the stored statistics, then maximize the exact cosine **on that ray segment** by testing the feasible stationary point and endpoints for $\operatorname{norm}(c_i+\beta v)$, $0\leq\beta\leq1$. That is not an exact search over the full ellipsoid. For example, with center $(1,0)$, feasible direction $(0,1)$ and unit query $(0.8,0.6)$, the best move is $\beta=0.75$, not the longest move: the normalized vector then matches the query.
+
+Finally, choose at most as many vectors as there are stored groups, from both the centers and the reconstructions. Each greedy step picks the candidate with the largest gain in the sum of per-query-token maxima. If two candidates each score 0.9 on the first token and 0.1 on the second, the second is redundant once the first has been picked; a candidate scoring 0.5 and 0.8 adds 0.7 to MaxSim instead.
+
+## What the gains cost
+
+At 5% of the full index's stored bytes on ViDoRe v1 with jina-3.8B, author-reported **capped Recall@5** is **85.7%** versus **81.3%** for AnchorFold and **92.6%** for the full index. The metric uses the smaller of five and the number of relevant pages as its denominator. With ColQwen3-4B in the paper's latency comparison, QCR takes **10.2 ms** versus **8.0 ms** for Sculpting per query on documents of roughly 200 pages, while capped Recall@5 rises from **86.1% to 88.9%**. These are measured configurations, not guarantees that new query directions can be represented or that equal bytes buy equal query speed.
+
+The benchmark ranks over the collection directly by page MaxSim, rather than reconstructing only a first-stage candidate list. A production candidate stage is a separate design choice. It can lower compute but it cannot restore pages neither branch retrieves. Test page relevance and total search cost separately from downstream answer quality.
+
+## Connections
+
+- [Visual late-interaction compression](/learning-stack/ir/late-sparse/visual-li-compression/) changes the learned projection before indexing; QCR leaves the encoder alone and adapts a stored description at query time.
+- [ColPali](/learning-stack/ir/late-sparse/colpali/) explains the patch vectors and MaxSim that QCR compresses.
+- [Count Bytes, Not Vectors](/learning-stack/ir/late-sparse/count-bytes-not-vectors/) motivates the shared byte budget.

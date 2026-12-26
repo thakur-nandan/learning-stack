@@ -1,0 +1,73 @@
+---
+title: 'Perplexity Search API: measure each stage of a web index'
+description: Separate crawl and index coverage from ranker quality, and RAM savings from disk and build costs.
+sidebar:
+  label: Perplexity Search API upgrades
+  order: 99
+paper:
+  kind: blog
+  authors: Perplexity Engineering
+  year: 2026
+  links:
+    blog: https://www.perplexity.ai/hub/blog/improving-perplexity-search-api
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/eval/fixed-quality-ann]
+  tags: [web-search, index-selection, disk-ann, bm25f, reranking, serving]
+  minutes: 23
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'A shard stores each cluster in one 4,096-byte page. Its router proposes 768 page reads, but the request has a 1.5 MiB payload budget. If repeated reads can be removed for free and metadata is ignored, how many proposed reads must be repeats or dropped?'
+    covers:
+      - 'The budget holds 1.5 × 1,048,576 / 4,096 = 384 pages. At least 384 of 768 proposed reads must be redundant or skipped.'
+      - 'Duplicated vectors inside different pages do not save page reads. Dropping unique pages can hurt recall; this byte budget alone says nothing about latency.'
+  - type: mechanism
+    q: 'Why can better scoring of archival pages matter much more at 3B served documents than at 100B, even before the query ranker runs?'
+    covers:
+      - 'Selection controls whether a page is eligible for retrieval at all; the ranker cannot rescue an omitted page.'
+      - 'At a tight capacity the two selectors differ more at the inclusion cutoff. At larger capacity both may already include most of the measured tail set.'
+  - type: critique
+    q: 'Which features of the vendor''s API comparison make its average score unsuitable for selecting a backend for an agent that has a fixed model and context budget?'
+    covers:
+      - 'It combines five external and seven internal benchmark groups; these are not necessarily your workload mix.'
+      - 'At least one external comparison differs in reader model or response format; Exa Lite''s Vals score in the overall average is imputed from Exa Auto.'
+      - 'Retest on identical reader, context cap and task mix, separating single-call latency from total agent latency.'
+  - type: design
+    q: 'Your hybrid engine is running out of RAM. How would you test replacing its vector graph with disk-backed clusters without mistaking an unchanged hybrid DCG score for unchanged dense retrieval?'
+    covers:
+      - 'Mirror live traffic at fixed index freshness, filters and ranker; compare dense candidate recall against an exact reference and end-to-end judged ranking separately.'
+      - 'Measure disk reads, cold-cache p95/p99, spare memory and build time under concurrency; stratify recent and tail queries.'
+  - type: connect
+    q: 'When can good URL recall and worse final answers coexist after an evidence-extraction change, and how would you locate the failure in a five-stage stack?'
+    covers:
+      - 'An unchanged URL set can carry truncated tables, lose qualifiers or reorder evidence inside the reader context.'
+      - 'Hold the ranked URLs and reader fixed, compare snippet grounding and answer accuracy at an equal token budget, then change the ranking in a separate comparison.'
+---
+
+**Intuition.** A good search response must clear several gates: the right page must be crawled and admitted into the live index, survive retrieval and reranking, and return the relevant lines. A gain at one gate is not evidence of a gain at the others.
+
+**Source:** [Perplexity Engineering, December 21, 2026](https://www.perplexity.ai/hub/blog/improving-perplexity-search-api). **First pass:** compare the index-selection curve and mirrored-traffic disk experiment; skip the cross-vendor ranking if you want the systems lesson.
+
+## Three comparisons worth separating
+
+| Intervention | Vendor-reported measurement | What it does not measure |
+|---|---|---|
+| A new index-selection model scores which archived documents to serve | Hard-to-find page inclusion: 66.6% to 73.4% at 3B live documents, 87.4% to 87.9% at 100B | Query-level top-k recall or the effect of a ranker |
+| Pre-sorted score-at-a-time BM25F postings replace on-the-fly full posting scans | Roughly 10× faster keyword retrieval and 11 percentage points higher Recall@500 | A 10× end-to-end API speedup or the isolated impact of sorting on recall |
+| Dense vectors move from an in-memory graph over binary codes to NVMe clusters | 4.6× lower vector RAM usage in serving; a mirrored-shard test reports statistically neutral judged DCG@10 (+0.0028 on 5,971 judged queries) and unchanged p99 latency and CPU | Identical dense neighborhoods, zero build cost or unchanged speed on other hardware |
+
+The ranking pipeline starts with keyword and vector retrieval, then uses fast keyword rescoring, a first-pass tree ranker, a compact neural reranker, and final mixing with evidence extraction. Pre-sorted postings let the engine read high-scoring lexical candidates early; the public post describes a replacement of the keyword stage, not an ablation of the sorting decision alone.
+
+## A page-sized vector payload
+
+The disk index keeps compact representatives in RAM and uses a learned router to decide how many clusters to inspect. Each cluster fits a 4,096-byte page: **64 vectors × 512 bits ÷ 8 = 4,096 bytes**. Replicating boundary vectors across nearby clusters helps recall. Inspecting 128–2,048 such pages amounts to 0.5–8 MiB of raw payload for that cluster range, ignoring metadata, reuse and cache hits. It does not predict device operations, time, or work across shards. The vendor reports **32% longer offline builds** and **13–14% more disk reads per request** for the disk-index design. It separately notes **0.016–0.018 lower Recall@10 on real-time indexes**; that is not the judged DCG@10 comparison on the 587.4M-document mirrored shard.
+
+**Evaluation boundary.** The release's vendor aggregate is **73.3%** across 12 benchmark groups and **130/160 ms** median/p95 single-call latency in its December 11–17 evaluation. That is not all independent replication. The Vals comparison mixes reader models across some providers, uses full-context results for Perplexity, and imputes Exa Lite's Vals score from Exa Auto for the aggregate. Those results do not identify the cause of the system-wide improvement. Treat fixed-backbone, fixed-budget results on your own traffic as a separate measurement.
+
+## Connections
+
+- [Fixed-quality ANN](/learning-stack/ir/eval/fixed-quality-ann/) compares throughput only after specifying how to measure quality.
+- [Perplexity beyond the gold chunk](/learning-stack/ir/contextual/beyond-gold-chunk/) covers the contextual embeddings feeding dense retrieval.
+- [Yuanbao Search](/learning-stack/ir/rerankers/yuanbao-search/) also evaluates search as evidence delivery to an agent, not just URL ranking.

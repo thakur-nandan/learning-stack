@@ -1,0 +1,76 @@
+---
+title: 'EpiC: distill the contrast between deliberating and answering directly'
+description: Two contexts on a frozen teacher yield a token target that amplifies deliberation without a reference solution.
+sidebar:
+  label: EpiC self-distillation
+  order: 99
+paper:
+  kind: paper
+  authors: Yongkang Yang, Zhezheng Hao, Jiarui Yu, Hong Wang, Lixin Liu, Qiang Lin, Xiaoyun Liang, Hande Dong
+  year: 2026
+  arxiv: '2612.40749'
+  links:
+    paper: https://arxiv.org/abs/2612.40749
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/pedagogy/opsd]
+  tags: [on-policy-distillation, forward-kl, contrastive-learning, reasoning]
+  minutes: 24
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'At one prefix the deliberative teacher assigns (1/2, 1/2) and the direct teacher assigns (1/3, 2/3). Without numerical guardrails, how large must contrast strength α be to put probability 0.8 on the first token?'
+    covers:
+      - 'The unnormalized weights are one-half times (3/2) to the power α and one-half times (3/4) to the power α. Their ratio is 2 to the power α.'
+      - 'Target probability 0.8 requires odds 4 to 1, so α = 2.'
+  - type: mechanism
+    q: 'Why does a frozen pair of teachers keep the target fixed at a particular prefix without making the actual training data fixed across updates?'
+    covers:
+      - 'Both teachers score the same problem and student-generated prefix. Only their added contexts differ.'
+      - 'Parameters do not drift on the teacher side, but a changing student still visits different prefixes.'
+      - 'The student matches the target with forward KL on its own sampled paths; it need not see either teacher context.'
+  - type: ablation
+    q: 'In the paper’s contrast-strength sweep, α = 0 keeps only the deliberative target. What does comparing it with positive α establish, and what control would test whether a specifically direct context matters?'
+    covers:
+      - 'Figure 3a reports a four-setting mean of 51.7% at α = 0 and 59.6% at α = 2 on the selected Qwen3-4B variants and three math benchmarks; this compares the tilted target to the same deliberative anchor alone.'
+      - 'At the same positive α, replace the direct context with a neutral, length-matched prefix while keeping the deliberative context and compute fixed. This tests whether the direct contrast adds more than an arbitrary second context.'
+  - type: critique
+    q: 'The source finds strong correlations between reflection-marker density differences and held-out accuracy. What test would distinguish transferable checking from a shift in output vocabulary or length?'
+    covers:
+      - 'Marker density is a proxy: a model can say it will check a step without checking it correctly.'
+      - 'Match output budgets and vary prompts that elicit markers without encouraging verification; measure actual error detection using held-out, auditable solutions.'
+  - type: design
+    q: 'Under a fixed post-training compute budget, how would you choose between one-pass privileged self-distillation and the two-context EpiC target for arithmetic reasoning?'
+    covers:
+      - 'Count rollout tokens and teacher scoring passes in both arms; compare with the base model and α = 0 at matched inference budgets.'
+      - 'Evaluate per-problem success and variance across seeds, and audit high log-ratio tokens or rare-token mass when choosing contrast strength.'
+---
+
+**Intuition.** Seeing a solved example can make a teacher skip checks that a student needs. EpiC instead asks the same frozen model for next-token probabilities under two conditions: deliberate or answer directly. Tokens the first condition favors more than the second get extra weight, without either teacher seeing a solution.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.40749v1), **December 24, 2026 (UTC and IST)**. **First pass:** §3.2, §4.2 and the practical guardrails in Appendix C.1; skip the iterative-update proof.
+
+## Where the contrast goes
+
+The student samples its own answer without the teacher contexts. For each visited prefix, let $p_+$ and $p_-$ be the frozen deliberative and direct next-token distributions. The target $q$ rewards a large expected log-ratio $r(v)=\log(p_+(v)/p_-(v))$ but pays a KL penalty for moving away from $p_+$:
+
+$$
+\alpha\,\mathbb{E}_q[r]-D_{\mathrm{KL}}(q\|p_+),\qquad
+q^*(v)=\frac{p_+(v)e^{\alpha r(v)}}{\sum_u p_+(u)e^{\alpha r(u)}}.
+$$
+
+To derive the target, rewrite the objective as $\log Z-D_{\mathrm{KL}}(q\|q^*)$, where $Z$ is the denominator. Forward KL **from the resulting target to the student** then trains the student; this is a different KL from the one that constructs the target. With $p_+=(0.6,0.4)$, $p_-=(0.4,0.6)$ and $\alpha=1$, the weights $0.9$ and $4/15$ normalize to $(27/35,8/35)$. At $\alpha=0$ the target is just $p_+$.
+
+The implementation clips the log-ratio and sets the contrast term to zero on tokens outside the deliberative distribution's plausible head. These tokens retain their unnormalized deliberative weights rather than being removed from the target. The target is fixed **given a prefix**; the prefix distribution changes as the student learns. Target construction needs two frozen teacher evaluations at training time, not a second pass at inference.
+
+## Evidence and limits
+
+In the authors' non-thinking-student diagnostic, initial length-normalized reflection-marker density differences predict final performance across nine conditions, including the untrained baseline, with within-size $R^2$ from **0.971 to 0.995** on three Qwen3 sizes. This is a fit to those conditions, not a causal measure of checking or evidence that the relation transfers to another family.
+
+The paper reports improved competition-math performance versus the corresponding base in all **14 tested configurations** across six 1.7B–8B models. Different settings on one model are not independent replications. The per-prefix target derivation is exact before guardrails; it does not promise convex neural-network training, immunity to collapse, or gains at the same total compute on an arbitrary task.
+
+## Connections
+
+- [OPSD](/learning-stack/rl/pedagogy/opsd/) uses solution-conditioned self-teaching; EpiC replaces that teacher with two solution-free contexts.
+- [ECOS](/learning-stack/rl/pedagogy/ecos/) diagnoses loss of exploration in a different extrapolated self-distillation scheme.
