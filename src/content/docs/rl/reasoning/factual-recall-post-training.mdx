@@ -1,0 +1,80 @@
+---
+title: 'Factual recall after post-training: bound loss rather than counting misses'
+description: Use repeated rollouts, a stationary sampling baseline, and one-sided probability bounds to distinguish a recall drop from a missed sample.
+sidebar:
+  label: Factual recall after post-training
+  order: 99
+paper:
+  kind: paper
+  authors: Thomas De Min, Dawid J. Kopiczko, Stéphane Lathuilière, Elisa Ricci, Massimiliano Mancini, Yuki M. Asano
+  year: 2026
+  arxiv: '2612.38888'
+  links:
+    paper: https://arxiv.org/html/2612.38888v1
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/reasoning/evaluating-reasoning-rl, evals/benchmarks/simpleqa]
+  tags: [post-training, factual-recall, forgetting, binomial-confidence, evaluations]
+  minutes: 20
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A one-sided lower bound for base recall is 0.40. At per-comparison α = 0.05 split equally across the two bounds, how many independent post-training misses suffice to certify at least a 2-bit drop under this protocol?'
+    covers:
+      - 'Two bits require the post-training upper bound to be at most 0.40/4 = 0.10.'
+      - 'With n misses solve 0.90ⁿ ≤ 0.025, since a system with p ≥ 0.10 would then produce all misses with probability at most 0.025.'
+      - 'Ceiling of ln(0.025)/ln(0.90) gives 36; the result concerns elicited probability, not erased representations.'
+  - type: mechanism
+    q: 'Why can a stationary model appear to forget and recover a fact repeatedly while an aggregate accuracy plot stays flat, and what does rejecting the stationary null across checkpoints add?'
+    covers:
+      - 'At small nonzero p, a finite binomial sample often contains no hits. Individual fact probabilities can also move in opposite directions without changing their mean.'
+      - 'A larger observed magnitude of adjacent-checkpoint changes than under the fitted stationary null is evidence beyond finite sampling under that protocol. It does not make individual zero-hit events conclusive.'
+  - type: critique
+    q: 'Suppose a monitor reports only the largest drop across hundreds of facts and checkpoints using pointwise 95% bounds. What would you change before interpreting the reported drop as certified?'
+    covers:
+      - 'The two-bound error budget applies to one prespecified comparison; selecting a large drop introduces multiplicity.'
+      - 'Specify the comparison family and correct the error budget, or reserve independent confirmation samples for the selected case under a prespecified procedure.'
+      - 'Correlated rollouts or a judge whose errors vary by model can invalidate the binomial interpretation or change the estimand.'
+  - type: design
+    q: 'With limited evaluations and access to intermediate checkpoints, design a monitor that separates a temporary drop in reported knowledge from lower recall after deployment.'
+    covers:
+      - 'Fix the fact panel, prompt and decoding rules for comparisons, sample on both sides of stage boundaries, and report a persistence rule over consecutive checkpoints.'
+      - 'Run a separate paraphrase or reasoning-mode panel to test whether a drop transports to the deployment elicitation setting.'
+      - 'Show the error budget and unresolved cases. More stringent persistence criteria can miss brief but consequential drops.'
+  - type: connect
+    q: 'For a fact with post-training recall probability above zero, how can binary pass-at-least-once indicate recovery with a larger sampling budget while the estimated loss in bits increases?'
+    covers:
+      - 'Any positive hit probability eventually yields a hit under independent sampling, even if it is much lower than the base probability.'
+      - 'More samples can tighten a previously loose lower bound toward the true log probability ratio. The measures answer different questions: ever observed versus how much less likely.'
+---
+
+**Intuition.** If a fact is easy to elicit before training and hard afterward, a sample with no correct answers is evidence of a decrease, not proof of erasure. Conversely, the fact that an answer eventually appears does not show that it remains nearly as easy to elicit.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.38888v1), **December 23, 2026 (UTC and IST)**. **First pass:** §3.4, §4.2, §5.1 and Appendix B; skip the qualitative fact examples.
+
+## Track the fact, not just the checkpoint average
+
+The estimand is the probability $p$ that a fixed prompt and sampling protocol produce an answer judged correct. With independent rollouts, a fact with $p=0.01$ has about a **28%** chance of producing zero hits in 128 samples, since $(1-0.01)^{128}\approx0.276$. An observed disappearance or reappearance is therefore not itself a change in $p$.
+
+The authors sample across published post-training checkpoints of Olmo-3-7B, SmolLM3-3B and K2-Horizon-7B, normally with 128 rollouts per prompt and checkpoint. They compare observed changes with a fitted stationary binomial null for each fact. In Table 3, for SmolLM3-3B on Incompressible Knowledge Probes, the RMS adjacent-checkpoint change is **10.9%** observed versus **3.06%** under the null. A different statistic, the share of facts that disappear and reappear at least once, can be much closer to its null: Table 4 reports **46.3%** observed versus **41.4%** simulated for Olmo-3-7B on those probes. Real probability shifts and many sampling-induced binary transitions can coexist.
+
+## Turn a probability ratio into a lower bound
+
+If $p_b$ is base recall and $p_p$ is post-training recall for the same fact and query, a twofold drop corresponds to one bit of extra surprisal for a correct answer. The loss is $\Delta K=\log_2(p_b/p_p)$. With one-sided Clopper–Pearson bounds $\ell_b$ for the base (lower) and $u_p$ for the post-trained model (upper), use
+
+$$
+\widetilde{\Delta K}=\log_2(\ell_b/u_p).
+$$
+
+Give each probability bound error budget $\alpha/2$. By the union bound, with probability at least $1-\alpha$ both bounds hold and the reported log ratio is a lower bound, for that comparison. With zero post-training hits in $n$ independent trials, invert $(1-u_p)^n=\alpha/2$ instead of setting $p_p$ to zero. For example, with 128 misses and $\alpha=0.05$, the upper bound is about **0.0284**; if the base lower bound is **0.23**, the certified decrease is about **3.0 bits** (a little over eightfold). A nonpositive lower bound does not certify a decrease.
+
+## What the certificate does not say
+
+The result bounds **recall under a specified prompt, decoding protocol and judge**, not storage in the weights. Requiring a loss to recur across intermediate checkpoints is a check on persistence, not proof that the fact cannot reappear. Keep pointwise confidence distinct from a simultaneous statement across facts and checkpoints, and keep the answer-extraction rules consistent across models and training stages.
+
+## Connections
+
+- [Evaluating reasoning RL](/learning-stack/rl/reasoning/evaluating-reasoning-rl/) distinguishes single-sample success and pass@k. A fact can still pass at large k despite a large drop in its single-sample probability.
+- [Endogenous forgetting](/learning-stack/rl/reasoning/endogenous-forgetting/) asks why training loses solutions on fixed data. This paper instead asks how confidently an output-probability loss can be measured.
+- [SimpleQA](/learning-stack/evals/benchmarks/simpleqa/) introduces closed-book factual scoring, where the answer format and judge also define the measurement.

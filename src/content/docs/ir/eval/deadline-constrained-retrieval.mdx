@@ -1,0 +1,81 @@
+---
+title: 'Deadline-constrained retrieval: preserve ranks, measure delivery'
+description: Prove a ranking shortcut locally, then count complete evidence delivered on time for all answerable offers in each cohort.
+sidebar:
+  label: Deadline-constrained retrieval
+  order: 99
+paper:
+  kind: paper
+  authors: Lin Huang, Yujuan Tan, Weisheng Li, Lixiang Zeng, Kun Yang, Suihan Xiao
+  year: 2026
+  arxiv: '2612.36494'
+  links:
+    paper: https://arxiv.org/html/2612.36494v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/eval/lexbench-web-fetch, ir/rerankers/reranker-map]
+  tags: [retrieval-systems, safe-pruning, evidence-coverage, goodput, tail-latency]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'A 200-offer window has 160 answerable requests, 10 observed rejections and no other errors. Served completeness is at least 90%, and at most 1% of successes are late. What is the sharp worst-case on-time complete count for a cohort with 30 answerable requests?'
+    covers:
+      - 'All ten rejections may be answerable, leaving 150 served positives, at least 135 of them complete.'
+      - 'At most floor(0.01 × 190) = 1 success is late, so at least 134 positives across the whole window get complete evidence on time.'
+      - 'Fill the 130 positive offers outside the cohort first. The sharp minimum is four inside, or about 13.3%; all 26 losses can be placed within the cohort.'
+  - type: mechanism
+    q: 'Why must safe support pruning use a strict upper-bound comparison against the outer cutoff, rather than the cutoff of the second-stage reorder?'
+    covers:
+      - 'Nonnegative bonuses leave the outer base-score leaders at or above the outer threshold. A candidate strictly below it even with maximal support cannot enter the outer prefix.'
+      - 'At equality, deterministic tie rules can put the row into the prefix. A second-stage cutoff cannot establish which rows entered the first cut.'
+  - type: ablation
+    q: 'How would you separate the bytes saved by the gateway projection from the weighted scoring saved by support pruning, without crediting a scheduler change to either filter?'
+    covers:
+      - 'Toggle the filters independently in a paired two-by-two replay with the same offered traffic and admission policy; measure bytes, computation, and timely complete goodput.'
+      - 'Run a separate fixed-tier comparison with ordered output digests; a queue effect can still change tier choice in the service replay.'
+  - type: critique
+    q: 'Why does the large delayed-cohort improvement over the remaining-time gate not establish that the urgent reserve is necessary?'
+    covers:
+      - 'The main comparison changes both admission and waiting order even though pruning is held fixed.'
+      - 'The separate pooled-capacity earliest-deadline-first control already recovers most delayed responses; its difference from the insertion controller is unresolved.'
+      - 'Replay multiple traffic regimes, use paired blocks rather than requests as replicates, and compare both ordinary and delayed cohorts.'
+  - type: design
+    q: 'Two service dashboards agree on success-only p99, but some client receipts arrive after a window closes. Design an audit that distinguishes a certified window, an unresolved window and an observed failure.'
+    covers:
+      - 'Link each receipt to its original planned offer and count unresolved successes against the late allowance for a worst-case certificate.'
+      - 'Observed lateness alone exceeding the allowance proves failure; exceeding it only after adding unresolved receipts does not.'
+      - 'Report rejections and successful payload completeness as separate counts; audit sliding client-order windows so boundaries cannot hide concentrated misses.'
+---
+
+**Intuition.** Returning one relevant paragraph on time and the other too late does not help a customer who needs both. A service can report fast responses and excellent retrieval among requests it serves, while rejecting almost everyone whose budget was spent upstream.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.36494v1), **December 22, 2026 (UTC and IST)**. **First pass:** §II–IV for the metric and proofs, then §VII.A and §VII.D for the controls.
+
+## What is guaranteed at fixed inputs?
+
+The paper studies a 500 ms deadline measured from planned client issue to the end of the client read. A delivery counts if an answerable request receives a successful response on time and the first ten results contain at least one acceptable paragraph for **each** evidence group. Served completeness divides by served positives only; timely delivery divides by **all** answerable offers in the cohort, including rejections. Goodput counts timely complete deliveries per scheduled second.
+
+Two shortcuts save work without changing the specified ordered result, provided the worker and ranker satisfy these conditions:
+
+1. **Project before transferring.** The worker depends only on the ordered projection (the first usable distinct records up to its cap, with original scores) and whether the input was nonempty, not the raw candidate count. If a nonempty input contains no usable record, send one original ineligible record so the worker takes the same fallback path. This does not save vector database search work.
+2. **Bound the support bonus before weighting.** Fix the ranker inputs and tier, break ties deterministically, and pin the anchor at both cuts. A weighted average of values in $[0,1]$, shrunk by a factor in $[0,1]$, is nonnegative and no larger than the row maximum. For base score $b_c$ and support bonus $3.35\eta_c$, skip the weighted computation for a nonanchor only when $b_c+3.35\max_j a_{cj}<\theta$. For an outer prefix of length $M$, $\theta$ is the $(M-1)$st largest nonanchor **base score**, before bonuses. The retained scores are unchanged, including those used at the inner cut. Equality can change the winner on a tie; the implementation uses a numerical margin and dense recomputation near relevant ties. Computing the upper bound still scans support entries.
+
+## Why aggregate targets do not protect a cohort
+
+Consider a window with $W$ offers, $P$ positives and $r$ rejections (no other errors). The rejection budget $B$ satisfies $0\le r\le B < P\le W$, so served-positive completeness is defined. The worst case puts all $r$ rejections on positives. If served completeness must be at least $q$, at least $\lceil q(P-r)\rceil$ responses are complete. A tail constraint allowing up to fraction $\alpha$ late among successes can consume at most $\lfloor\alpha(W-r)\rfloor$ of these. Clip their difference at zero to get the total delivery floor at that rejection count. If only the rejection budget is known, minimize over all permitted $r$. Then place as many timely complete responses as possible outside the cohort: for a cohort of $m$ positives, the complement can absorb $P-m$ deliveries.
+
+For the paper's $W=2400$, $P=2110$, rejection budget 240, $q=0.96$, and $\alpha=0.01$, the global floor is **1,775**. There are up to **335** positives that need not receive timely complete evidence under those aggregate targets. A cohort of that size or smaller has a zero guarantee, not a prediction of zero service.
+
+## What the replays establish
+
+In paired HTTP replays of 1,200 historical automotive questions on one host, turning both pruning filters on improves author-reported goodput by **8.25** and **8.53 deliveries/s** in two settings. Matching ordered light-tier digests check a distinct claim: the shorter queue can change admission and eligibility for the deeper tier, so identical light outputs do not imply identical service decisions.
+
+With four percent of offers artificially delayed before dispatch, the pruned remaining-time gate delivers complete evidence on time to **509 of 1,357** delayed positives, versus **1,294 of 1,357** with pruned insertion scheduling. The latter uses earliest deadline first (EDF) for waiting requests. In the separate follow-up, adding the urgent admission rules to a pooled adaptive-capacity EDF control does **not** show a significant incremental gain. The primary significances also do not survive the paper's coarser adjacent-round sensitivity analysis. These are controlled replays, not a production guarantee; neither new traffic nor generated answers were evaluated.
+
+## Connections
+
+- [LexBench-Web-Fetch](/learning-stack/ir/eval/lexbench-web-fetch/) distinguishes HTTP success from useful content. Here even complete content can fail the client deadline.
+- [Supernova](/learning-stack/ir/eval/supernova/) uses a different safe-pruning bound to preserve exact nearest neighbors rather than a two-stage evidence prefix.
+- [SpreadRAG](/learning-stack/ir/eval/spreadrag/) motivates measuring coverage of all required support rather than any one relevant passage.
