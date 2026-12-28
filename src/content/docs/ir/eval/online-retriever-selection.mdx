@@ -1,0 +1,79 @@
+---
+title: 'Online retriever selection: learn from the retriever you ran'
+description: Route each query to one retriever, share sparse observations across query clusters, and separate evidence recall from answer quality.
+sidebar:
+  label: Online retriever selection
+  order: 99
+paper:
+  kind: paper
+  authors: Makbule Gulcin Ozsoy
+  year: 2026
+  arxiv: '2612.35104'
+  links:
+    paper: https://arxiv.org/html/2612.35104v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [rl/fundamentals/exploration-bandits, evals/benchmarks/classic-multihop-qa]
+  tags: [retrieval-routing, contextual-bandits, partial-feedback, retrieval-evaluation]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'A new retriever has reference recall 0.5 in both clusters, reference weight 2, and no data yet. A query with weights 0.75 and 0.25 yields recall 0.25 and adds one unit of evidence overall. What are the two updated estimates and the greedy score for a query with weights 0.25 and 0.75?'
+    covers:
+      - 'Count increments are 0.75 and 0.25. Multiply by 0.25 to get reward-sum increments of 0.1875 and 0.0625.'
+      - 'The estimates are 1.1875/2.75 and 1.0625/2.25. Weighting them by 0.25 and 0.75 gives about 0.462.'
+      - 'This is one labeled outcome shared across clusters, not two independent observations.'
+  - type: mechanism
+    q: 'Why can two untried retrievers get different scores after a reference refresh, even though neither received a direct observation in the current cluster?'
+    covers:
+      - 'A global reference uses data on the same retriever elsewhere; a group reference can use outcomes for siblings even if the target has never run.'
+      - 'The reference has its strongest influence where direct evidence is sparse; a bad grouping can bias which arms get their first trials.'
+  - type: ablation
+    q: 'How would you isolate the value of clustering from the value of the reference estimate when every policy must pay for exactly one retriever per training question?'
+    covers:
+      - 'Compare one cluster against multiple clusters with the same pool, query stream, reward and selection rule; cross that choice with constant versus learned references.'
+      - 'Report multiple seeds and slice by query type and selected-arm counts. Section 4.2 reports that one cluster hurts on two datasets but is close on MuSiQue.'
+  - type: critique
+    q: 'What separates a higher-recall route from a better answering route when some datasets label complementary evidence and others label redundant evidence?'
+    covers:
+      - 'Missing one complementary source can block a multi-hop answer; missing several interchangeable references may not matter once one sufficient source is present.'
+      - 'Compare paired outcomes with the same reader and context construction; stratify by complete or sufficient evidence rather than treating recall gains as answer gains.'
+  - type: design
+    q: 'Design a one-retriever pilot for a catalog whose query mix changes weekly and whose only online feedback is a sparse user thumbs-up signal.'
+    covers:
+      - 'Use a bounded exploration budget, log route propensities and missing feedback, and retain a matched traffic control.'
+      - 'Independently label a diagnostic slice for retrieval and answer quality; feedback on the shown result is not gold-document recall.'
+      - 'Compare a frozen router with a decay or reset policy after shifts while keeping retriever invocations and harm limits comparable.'
+---
+
+**Intuition.** If the router picked the dense retriever and got a good result, it still does not know whether the graph retriever would have done better. A query cluster lets it reuse what it learned on similar questions without pretending it measured the alternatives.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.35104v1), **December 21, 2026 (UTC and IST)**. **First pass:** Figure 2 and §3.4 for one update, then §4.2 for where recall and answer quality diverge.
+
+## What one observation buys
+
+The arms are retriever configurations. Each training question calls one arm; the reward is the fraction of labeled gold documents found. The authors precompute all outcomes for controlled replay, but training gets only the selected arm's reward. Question embeddings are clustered once with $k$-means, and a query distributes unit weight across nearby cluster centroids. A borderline query can contribute fractional evidence to both clusters.
+
+For cluster $c$ and arm $r$, let $A_{cr}$ be the weighted reward sum, $N_{cr}$ the effective evidence count, and $\rho_{cr}$ a periodically refreshed reference recall. With reference weight $\lambda$, the estimate is
+
+$$
+\widehat s(c,r)=\frac{\lambda\rho_{cr}+A_{cr}}{\lambda+N_{cr}}.
+$$
+
+A query with assignment weight $u_c$ and observed recall $s$ adds $\nu u_c s$ to the sum and $\nu u_c$ to the count for the selected arm, where $\nu$ controls the weight of an observation. A constant reference supplies a cold start; the global and group modes can borrow from the arm's overall history and from related arms, respectively. Borrowing changes the reference, not the unplayed arms' observation counts. A greedy selector maximizes the query-weighted estimates; the upper-confidence-bound variant also adds a query-weighted uncertainty bonus that shrinks with evidence.
+
+**Toy update.** With reference 0.5, strength 2, no prior observations and $\nu=1$, a perfect retrieval with cluster weights 0.75 and 0.25 yields estimates $1.75/2.75$ and $1.25/2.25$. A later query with weights 0.25 and 0.75 scores this arm at roughly 0.576 before any exploration bonus.
+
+## What the comparison measures
+
+In the paper's frozen, one-retriever test, the development-selected router raises recall by **0.042 / 0.052 / 0.025** on 2WikiQA, MuSiQue and TriviaQA over the reduced top-one portfolio router. A similar gain remains with the same five candidates as the baseline. This is not a win over the original multi-retriever pipeline with its answer selector. The top-two diagnostic chooses the best retrieved set with a perfect selector and is not a deployable two-arm policy.
+
+In the separate serve test, the bandit continues updating after answering, without exploration. With the same generator, exact match and F1 improve significantly against the top-one router only on TriviaQA, and generation uses one seed and one pass. In a separate frozen UCB-global test, retaining 20 of the 360 candidates by estimated performance after training changes 2WikiMultiHopQA recall from **0.6592 to 0.6570**, with unchanged recall on the other two datasets. That reduces the candidate pool, not the already-one per-query retriever invocation. None of these tests shows that clicks or other production feedback can stand in for gold recall.
+
+## Connections
+
+- [Bandits and exploration](/learning-stack/rl/fundamentals/exploration-bandits/): observe the reward of the arm you played; the router adds feature-based sharing.
+- [Classic multi-hop QA](/learning-stack/evals/benchmarks/classic-multihop-qa/): retrieval may need all sources, not just one relevant hit.
+- [Evidence ladder](/learning-stack/evals/methods/multi-hop-evidence-ladder/): compare the same reader under different evidence conditions to see what recall buys.

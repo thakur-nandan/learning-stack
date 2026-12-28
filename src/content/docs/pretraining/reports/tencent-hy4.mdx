@@ -1,6 +1,6 @@
 ---
 title: 'Tencent Hy4 and Hy4 flash: Sparse Indexing, LatentMoE and 63.5B Engram Tables'
-description: 'Tencent Hunyuan''s open-weight 770B-A49B flagship (Hy4) and 220B-A12B high-throughput sibling (Hy4 flash), documented via GitHub READMEs. Covers IndexCache/IndexPool sparse attention, 1:3 sparse-to-SWA hybrids, LatentMoE, 63.5B Engram N-gram tables, iHC 4-stream residuals, and DFly2 shared-KV speculative drafters.'
+description: 'Tencent Hunyuan''s Hy4 flagship and Hy4 flash sibling: sparse indexing, LatentMoE, Engram N-gram tables, shared-KV drafting and the December Hy4.1 flash update.'
 sidebar:
   label: Tencent Hy4 & Hy4 flash
   order: 35
@@ -9,6 +9,7 @@ paper:
   authors: Tencent Hunyuan Team
   year: 2026
   links:
+    paper: https://huggingface.co/tencent/Hy4.1-flash
     code: https://github.com/Tencent-Hunyuan/Hy4
     site: https://github.com/Tencent-Hunyuan/Hy4-flash
   track: pretraining
@@ -27,12 +28,12 @@ questions:
       - '(c) Spreading 63.4B Engram parameters across 4 layers gives ~15.85B parameters per Engram layer; because each layer has 2 n-gram orders × 8 heads per order = 16 heads (64 heads total), the average is 63.4B / 64 ≈ 0.99B parameters per hash head.'
       - 'Notice that Engram lookup touches only a tiny row slice per token, adding virtually zero matrix-multiply FLOPs while dramatically increasing total parameter count.'
   - type: mechanism
-    q: 'Explain how Hy4 flash''s LatentMoE (16 of 512 routed experts in a 1,536-d latent space vs hidden size 3,072) and DFly2 shared-KV/shared-index drafter (0.85B for Hy4 flash, 3.3B for Hy4) cut serving cost simultaneously on compute, communication and attention work.'
+    q: 'Explain which compute and communication costs Hy4 flash''s LatentMoE and shared-KV drafter reduce. For Hy4.1 flash, which costs remain even if the draft attention lookup never visits more than 2,048 target positions per sparse layer?'
     covers:
       - 'LatentMoE projects the 3,072-d hidden state down to a 1,536-d latent space (2× narrower) before routing across 16 of 512 experts, halving per-token expert projection dimensions and all-to-all token-payload bandwidth across expert-parallel GPUs.'
       - 'Fine-grained routing (16 of 512 + 1 shared) preserves combinatorial specialization inside that narrower latent space.'
-      - 'DFly2 shares both the KV cache and the sparse-attention top-k indices with the target model: each draft token attends to ~2K selected keys at constant attention cost rather than maintaining its own KV cache or re-running a full-context indexer.'
-      - 'Together with 4-bit quantization and megakernels, these cut Hy4 flash''s decoding latency past 150 tokens/s and reduce reported cost per task to 1/20 of Hy4.'
+      - 'The draft layer reuses target KV and selected indices rather than maintaining separate KV or running a separate full-context indexer. Hy4.1 flash bounds this lookup to 2,048 positions per corresponding sparse layer.'
+      - 'The target still prefills, selects positions and verifies drafts. Accepted tokens per round, transfer and batching also affect latency; bounding draft attention work does not bound the whole service in the same way.'
   - type: ablation
     q: 'The Hy4 flash README warns that its base checkpoint saw substantial synthetic instruction data during mid-training, which distorts few-shot base scores (MMLU 88.7, SimpleQA 37.5). Explain why synthetic instruction contamination in mid-training inflates or distorts few-shot base evaluations, and compare the SimpleQA gap between Hy4 Base (57.2) and Hy4 flash Base (37.5) in light of Hy4 flash''s 63.5B Engram tables.'
     covers:
@@ -116,9 +117,17 @@ Every figure below is **vendor-reported** from the official GitHub READMEs (`Ten
 
 Notice one instructive contrast inside Tencent's own numbers: Hy4 Base reaches **57.2** on SimpleQA versus **37.5** for Hy4 flash Base, even though Hy4 flash carries **63.5B Engram parameters** — a reminder that N-gram hash tables do not automatically substitute for 770B of backbone knowledge capacity.
 
+## December update: Hy4.1 flash
+
+The [Hy4.1-flash](https://huggingface.co/tencent/Hy4.1-flash) and [Hy4.1-flash-INT4](https://huggingface.co/tencent/Hy4.1-flash-INT4) Hub repositories were created **December 22, 2026**, with a first visible revision on **December 24** in both repositories (all dates UTC and IST). Neither timestamp establishes a public launch time. The main 220B-class architecture still has 42 layers, the sparse/sliding-window split, LatentMoE and Engram. This is a new task-tuned checkpoint and a quantized variant, not a second backbone design.
+
+The card says Tencent brought the WorkBuddy harness into the RL loop and expanded task data. Tencent reports **74.9% OSWorld 2.1 task success, up 6.8 percentage points** from Hy4 flash. Those changes are bundled; the card does not isolate a contribution from the harness, data, or model update. The score describes computer use with WorkBuddy, not an independent transfer test or a separate INT4 result.
+
+**DFly2.1 in the serving path.** Each draft layer reuses its corresponding sparse attention layer's KV and compressed index selection of up to **2,048 positions**. There is no separate drafter KV cache. In the card's split prefill/decode setup, the drafter does not run at prefill; the extra transfer is one last-layer hidden state. This bounds draft attention exposure, not target prefill, target verification or end-to-end latency.
+
 ## What to be careful about
 
-- **GitHub README only, no technical report.** Pretraining token count, optimizer recipe, data curation, and ablations for LatentMoE, iHC, and Engram are not published yet. Treat efficiency ratios and internal scores (WorkIndex, 579 financial tasks, hallucination rates) as vendor claims until independently replicated.
+- **Vendor READMEs/model cards, no full technical report.** Pretraining token count, optimizer recipe, data curation, and ablations for LatentMoE, iHC, and Engram are not published there. Treat efficiency ratios and internal scores (WorkIndex, 579 financial tasks, hallucination rates) as vendor claims until independently replicated.
 - **Mid-training instruction distortion.** Tencent explicitly flags that Hy4 flash Base saw substantial synthetic instruction data during mid-training, so its 5-shot base scores (MMLU 88.7, SimpleQA 37.5) are not apples-to-apples with pure pretraining checkpoints.
 - **Stated capability gaps.** The Hy4 README openly notes a remaining gap to top proprietary models on **research-level math, long-horizon coding, and self-improvement**.
 - **License and release timeline.** Weights are under the custom **Tencent Hy License** (not Apache-2.0/MIT), and HF repository timestamps (Oct 29 for Hy4; Nov 17–18 for Hy4 flash and bases) slightly differ from BenchLM's Nov 4 / Nov 16 launch dates.

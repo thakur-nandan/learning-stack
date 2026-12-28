@@ -1,0 +1,70 @@
+---
+title: 'DiGPro: damp recurring gradient directions, not every update'
+description: Estimate a local gradient subspace from a small Gram matrix and ask when damping it preserves prior skills during sequential LoRA tuning.
+sidebar:
+  label: DiGPro
+  order: 99
+paper:
+  kind: paper
+  authors: Chengxiang Huang, Haopeng Zhang, Yuzhe Han, Rui Dai, Kaikui Liu, Xiangxiang Chu, Piotr Koniusz
+  year: 2026
+  arxiv: '2612.32044'
+  links:
+    paper: https://arxiv.org/html/2612.32044v1
+    code: https://github.com/AMAP-ML/DiGPro
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [llm/adaptation/lora, pretraining/optimization/adamw]
+  tags: [continual-learning, lora, gradient-projection, multimodal, forgetting]
+  minutes: 30
+  rubric: { F: 2, S: 0, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'The dominant subspace is the line spanned by (1, 1) and the current gradient is (4, 0). Compute the overlap fraction, the gradient used by DiGPro, and its squared norm.'
+    covers:
+      - 'The parallel component is (2, 2), so the overlap fraction is 8/16 = 0.5.'
+      - 'Subtracting half of (2, 2) gives (3, −1). The squared norm is 10, down from 16; the orthogonal component is unchanged.'
+  - type: mechanism
+    q: 'Why recover the subspace from the Gram matrix of recent normalized gradients rather than estimating a parameter-by-parameter basis directly? How does normalization change which updates shape that basis?'
+    covers:
+      - 'The nonzero eigenspaces of V Vᵀ and Vᵀ V correspond; map each positive-eigenvalue vector back through Vᵀ and normalize by its singular value.'
+      - 'The eigensolve is in buffer size, not parameter count. Unit rows prevent a large-gradient step from dominating by magnitude alone.'
+  - type: ablation
+    q: 'What error would enter the subspace estimate if the next buffer update stored the projected direction rather than the original gradient direction?'
+    covers:
+      - 'The observation would already have lost energy along the current dominant basis; the tracker would partly measure its own intervention.'
+      - 'Figure 6a reports average forgetting of 38.57% with post-projection buffering versus 22.78% with original directions on the tested order.'
+  - type: critique
+    q: 'Give a scenario where a dominant direction in recent gradients is essential for the new task but harmless to older tasks. How would you detect that the damping was counterproductive?'
+    covers:
+      - 'The current stream does not identify an old-task subspace. Non-conflicting, repeatedly useful new-task directions may still be damped.'
+      - 'Compare new-task learning curves and old-task retention under the same optimizer against unprojected and magnitude-only controls.'
+  - type: design
+    q: 'A sequential adapter must train within 10% wall-time overhead and task changes are not announced. How would you assess basis refresh and decide whether to reuse or reset the buffer?'
+    covers:
+      - 'Measure overhead on the target adapter rank and hardware; the reported overhead grows with buffer and adapter size.'
+      - 'Compare periodic refresh and a shift-triggered reset with known-boundary and no-reset controls. Report transient learning and forgetting, not just the final average.'
+---
+
+**Intuition.** Shrinking an entire gradient slows learning even in directions that do not repeatedly overwrite the same parameters. DiGPro instead looks for recurring directions in recent gradients and dampens just the part of the next gradient that follows them. This is a proxy for interference, not a readout of what earlier tasks actually need.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.32044v1), **December 19, 2026 (UTC and IST)**; surfaced in the December 24 HF Daily Papers feed. **First pass:** Algorithm 1, Figure 6 and §5.3. The Fisher analysis in the appendix is optional on a first read.
+
+## A small eigensolve for a large gradient
+
+Write the most recent $K$ original, normalized gradients on the trained LoRA parameters as the rows of $V$. The paper resets this buffer at task boundaries and waits through a warmup. Instead of diagonalizing the large $V^\top V$, decompose the $K$-by-$K$ Gram matrix $VV^\top$. Each eigenvector $q_i$ with positive eigenvalue $\lambda_i$ lifts to a unit vector $V^\top q_i/\sqrt{\lambda_i}$ in parameter space. Retain the smallest number of leading vectors that reaches the chosen cumulative eigenvalue fraction.
+
+Let $P$ be the orthogonal projector onto that space. For a nonzero gradient $g$, set $\alpha=\|Pg\|^2/\|g\|^2$ and hand the optimizer $g'=g-\alpha Pg$. The parallel part scales by $1-\alpha$ and the orthogonal part is unchanged **at the gradient input**, not necessarily in the optimizer's parameter step. With $g=(3,4)$ and a first-coordinate subspace, $\alpha=9/25$, so the gradient becomes $(1.92,4)$. Insert the original gradient direction, not $g'$, into the buffer after computing the projection.
+
+## What the ablations show
+
+In the first cross-modal order, the authors report that average relative forgetting falls from **38.80% to 22.78%** over ordinary LoRA fine-tuning, with **8.6%** more training time and **2.4%** more peak GPU memory. Forgetting means the change from each earlier task's score immediately after training to its score after the full sequence, relative to its immediate score. Using projected gradients in the buffer yields **38.57%** forgetting in the corresponding ablation. Uniform magnitude controls also underperform the directional method in that experiment.
+
+The intervention needs no old examples or saved old-task bases, but the tested recipe does know task boundaries. Its cost is not universal: the paper reports **22.9%** time and **18.9%** memory overhead for its larger MLLM-DCL configuration. Test for lost plasticity and measure step cost on the intended adapter rank before adopting it.
+
+## Connections
+
+- [LoRA](/learning-stack/llm/adaptation/lora/) explains which low-rank parameters change.
+- [Factual recall after post-training](/learning-stack/rl/reasoning/factual-recall-post-training/) separates a measured decline in elicited recall from a claim that the weights erased a fact.
+- [Self-distillation for continual learning](/learning-stack/rl/pedagogy/sdft/) constrains adaptation through an output-space teacher rather than damping parts of a gradient.

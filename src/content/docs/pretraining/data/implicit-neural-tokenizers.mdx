@@ -1,0 +1,79 @@
+---
+title: 'Implicit Neural Tokenizers: use language-model loss to pick a vocabulary'
+description: Reconstruct an ordinary subword tokenizer from an embedding, search over embeddings, and learn when compression competes with task loss.
+sidebar:
+  label: Implicit Neural Tokenizers
+  order: 99
+paper:
+  kind: paper
+  authors: Benjamin Minixhofer, Clara Meister, Omer Goldman, Anna Korhonen, Edoardo M. Ponti
+  year: 2026
+  arxiv: '2612.26601'
+  links:
+    paper: https://arxiv.org/html/2612.26601v1
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/data/bpe, pretraining/data/sentencepiece]
+  tags: [tokenization, vocabulary-transfer, dynamic-programming, reinforcement-learning]
+  minutes: 30
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'For the byte string abc, suppose span scores are a = 0.1, b = 0.1, c = 0.2, ab = 0.7 and bc = 0.4. The byte context at offset one adds 0.6 to bc only. Compute the best prefix score after each byte and recover the optimal path with and without that bonus.'
+    covers:
+      - 'Start at zero. The first two offsets score 0.1 and max(0.1 + 0.1, 0.7) = 0.7.'
+      - 'At the last offset the best alternatives score 0.7 + 0.2 = 0.9 or 0.1 + 0.4 + 0.6 = 1.1. Choose a | bc.'
+      - 'Without the context bonus the second route scores 0.5, so ab | c wins at 0.9.'
+  - type: mechanism
+    q: 'Why can two tokenizations of the same byte prefix share one dynamic-programming state here, and what breaks if the scoring context instead includes the previously chosen token?'
+    covers:
+      - 'The next span sees the same preceding bytes whichever path reached the offset. Keeping only the maximum-scoring prefix cannot eliminate a later winner.'
+      - 'If the previous chosen token changes the next score, the two paths are no longer interchangeable. An exact first-order model must at least retain the last token as additional state.'
+  - type: ablation
+    q: 'How would you tell whether code gains came from selecting tokenizers using LM loss, or from making the LM handle a wider distribution of tokenizations?'
+    covers:
+      - 'Compare fixed-original, frozen random tokenizer sampling and reward-trained tokenizer sampling at the same adaptation budget, with the same vocabulary initialization machinery.'
+      - 'The no-tokenizer-reward control already helps on code. Compare the policies on the same held-out bytes and report the between-run spread.'
+  - type: critique
+    q: 'How would you interpret a shorter tokenization with higher loss, and why is average per-token cross-entropy alone a poor comparison across these tokenizers?'
+    covers:
+      - 'The compression term favors fewer tokens; the loss term scores how well the model predicts the same input bytes, without conflating token length and uncertainty.'
+      - 'Final comparisons should include bits per byte, downstream quality and tokens per byte. A shorter sequence can carry more uncertainty per token.'
+  - type: design
+    q: 'Design a test for deploying one adapted tokenizer to a mixed code-and-text model without sacrificing its original language quality.'
+    covers:
+      - 'Use a held-out byte budget across domains and report per-domain loss, fertility, exact-match tasks and the Pareto curve as the compression weight changes.'
+      - 'Materialize one tokenizer and its matching embeddings and output head before serving; compare with direct tokenizer transfer and fixed-tokenizer adaptation under the same runtime budget.'
+---
+
+**Intuition.** An ordinary tokenizer turns bytes into discrete tokens, so the language model cannot tell it how to change with ordinary backpropagation. Instead of learning a vocabulary with a separate heuristic, this paper searches a continuous space in which each point reconstructs an ordinary vocabulary and segmentation rule. The search can favor points that make the same bytes easier to predict.
+
+**Source:** [arXiv v1](https://arxiv.org/html/2612.26601v1), **December 16, 2026 (UTC and IST)**; surfaced in the [Paper Digest weekly cs.CL roundup](https://www.paperdigest.org/topics/cs-cl/). **First pass:** Figure 1, the three method stages and Table 1; skip the general expressivity proof until the byte-offset recursion is clear.
+
+## What the embedding reconstructs
+
+A shared neural network takes a tokenizer embedding and predicts a vocabulary. It traverses a trie breadth-first: each node can continue into child byte edges, and can itself mark a token. The embeddings can therefore vary which tokens exist, not merely the scores of a fixed vocabulary.
+
+To tokenize, score a candidate span $t$ starting at offset $i$ with a base unigram score plus a dot product between a token feature and a feature of the preceding **bytes**. The resulting potential $s(t,i)$ does not depend on how the prefix was split. For a string $x$, the best score at byte offset $j$ is
+
+$$
+B(0)=0,\qquad
+B(j)=\max_{i<j:\, x_{i:j}\in V}\bigl[B(i)+s(x_{i:j},i)\bigr].
+$$
+
+Store the maximizing start at each offset and backtrack from the end. For `abc`, give `ab` and `c` scores 0.6 and 0.2, and `a` and `bc` scores 0.1 and 0.4. With `b` scored 0.1, `ab | c` wins at 0.8; a 0.4 byte-context bonus on `bc` makes `a | bc` win at 0.9. The implementation uses a cached longest matching vocabulary suffix as the context representation and low-dimensional features; do not read unrestricted expressivity as a guarantee for this parameterization.
+
+## What actually learns
+
+In the task adaptation recipe (§3.3), freeze the trained reconstructor, sample tokenizer embeddings from a Gaussian search distribution, and deterministically reconstruct candidate tokenizers. Natural policy-gradient updates move the search distribution toward candidates rewarded by the log ratio of reference to candidate LM loss on the same bytes. Separately, backpropagate LM loss into the LM and the hypernetwork that supplies tokenizer-matched token parameters. The tokenizer search does not differentiate through a Viterbi decision.
+
+In the language-transfer experiment (§4.2), the tokenizer reward also includes a weighted log ratio of reference to candidate token counts to favor compression. The LM and hypernetwork use a different objective here: distillation from the original model and tokenizer via Approximate Likelihood Matching, rather than backpropagating ordinary LM loss. At deployment, the selected tokenizer and token parameter tables can be generated once; no neural trie traversal is needed for each request.
+
+In Table 1, trained tokenizers beat both baselines in **six of eight** model-by-task comparisons by the paper's criterion. Llama's math exact match rises from **14.0 to 22.6**, while Qwen's goes from **44.6 to 42.4**. Random tokenizer sampling already helps in the code experiments. These are four task settings adapting 1B and 1.7B models, not a demonstration that joint tokenizer search always pays off in full pretraining.
+
+## Connections
+
+- [BPE](/learning-stack/pretraining/data/bpe/) builds a static merge vocabulary rather than using LM loss to search reconstruction embeddings.
+- [SentencePiece](/learning-stack/pretraining/data/sentencepiece/) explains unigram scoring and the Viterbi baseline before adding byte context.
+- [Policy gradients](/learning-stack/rl/fundamentals/reinforce-policy-gradient/) are a route to optimizing a discrete downstream outcome without differentiating that outcome's decisions.
