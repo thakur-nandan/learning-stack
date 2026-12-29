@@ -1,0 +1,74 @@
+---
+title: 'Polyphase Looped Language Models: branch late, average probabilities'
+description: Reuse the recurrent trunk, vary the final latent state, and distinguish the loss of a mixture from the mean loss of its components.
+sidebar:
+  label: Polyphase looped LMs
+paper:
+  kind: paper
+  authors: Zekun Wang, Shijie Geng, Huiyuan Chen, Chuanneng Sun, Zekai Wang, Yingqiang Ge
+  year: 2026
+  arxiv: '2612.39608'
+  links:
+    paper: https://arxiv.org/abs/2612.39608
+    code: https://github.com/ndrsn0208/Polyphase-Looped-Language-Models
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/looped-transformers]
+  tags: [latent-recurrence, mixture, token-likelihood, inference-compute]
+  minutes: 24
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Two phases assign the observed token probabilities 0.8 and 0.2. Compute the negative log of the mixture, the mean negative log probability, and the derivatives of the mixture loss with respect to the two component log probabilities.'
+    covers:
+      - 'The mixture probability is 0.5, so its loss is about 0.693 nats; the mean loss is about 0.916 nats.'
+      - 'The derivative with respect to log pₖ is −pₖ divided by the sum of the two probabilities, giving −0.8 and −0.2. The weights on the component negative log-likelihood gradients are therefore +0.8 and +0.2.'
+  - type: mechanism
+    q: 'Why does late branching reduce shared-block work relative to running a separate trajectory per phase, and why is batching those branches not the same as making the added work free?'
+    covers:
+      - 'The shared rounds run once, but each branch still needs its own final block computation and readout.'
+      - 'Parallel execution shortens the dependency chain, not necessarily wall-clock time, memory use or total FLOPs.'
+  - type: ablation
+    q: 'How would you distinguish gains from branching into diverse states from gains that arise because the branches simply add compute?'
+    covers:
+      - 'Use both a single-state model with more shared rounds and a phase-free branched control at a matched budget.'
+      - 'Keep data fixed and compare mixture loss, inter-branch diversity and throughput separately.'
+  - type: critique
+    q: 'When would the learned phase neighborhood be too narrow to justify treating the mixture as uncertainty over explanations, even if it improves held-out loss?'
+    covers:
+      - 'The perturbations start on a learned two-direction curve; the resulting states may all encode the same explanation with different scores.'
+      - 'Measure branch disagreement on controlled ambiguous inputs and test whether branches respond differently to disambiguating evidence.'
+  - type: design
+    q: 'Design a serving comparison that budgets equal resources for a configuration with four phases versus spending the same resources on more shared rounds.'
+    covers:
+      - 'Match or sweep compute and memory at practical batch sizes and sequence lengths.'
+      - 'Track first-token and decode latency, task quality and peak memory rather than equating sequential depth with serving cost.'
+---
+
+**Intuition.** Instead of refining one hidden state and committing to it, reuse the early rounds, perturb the state in several directions, and let the resulting predictions vote with probabilities.
+
+**Source:** [Wang et al., arXiv v1](https://arxiv.org/html/2612.39608v1), December 23, 2026 (UTC and IST). **First pass:** read Figure 2 and §3.2–3.3, then compare the no-phase control in §4.
+
+## Use one shared computation, then decode several states
+
+Run the shared block for $R$ rounds. Copy the last state and shift the copies in equally spaced phases along a curve defined by two learned directions. Scale the shifts by each position's state RMS. Apply the same block once more to each copy in parallel, then decode each state with the coda. Average the resulting **probabilities**, not logits or hidden states.
+
+For observed token $y$ with probability $p_k(y)$ in branch $k$, the training loss is
+
+$$
+-\log\left(\frac{1}{K}\sum_{k=1}^{K} p_k(y)\right).
+$$
+
+With probabilities 0.8 and 0.2, the mixture loss is about 0.693 nats versus 0.916 if each branch pays its own log loss and the losses are averaged. Convexity of negative log gives the inequality; differentiation weights each branch's log-loss gradient by its share of the total target probability, here 0.8 and 0.2. This changes the pressure on branches to agree without guaranteeing useful specialization.
+
+## Count depth and work separately
+
+With one final branch round, the loop dependency chain is $R+1$ rounds, but the shared block performs $R+K$ round-equivalents across branches, plus $K$ coda evaluations. Independently rerunning every branch would require $K(R+1)$ block round-equivalents. Neither count alone predicts latency.
+
+The authors report lower validation loss than Parcae across **140M–1.3B** parameters at matched parameters and training tokens. A no-phase, single-state model under the same training setup was comparable to Parcae. Matched tokens do not establish matched FLOPs, and the model's phase distribution is a learned design choice, not a validated posterior over explanations.
+
+## Connections
+
+- [Looped Transformers](/learning-stack/pretraining/architecture/looped-transformers/) surveys shared-depth architectures.
+- [Dory2.0](/learning-stack/pretraining/architecture/dory-2/) varies sequential depth rather than mixing parallel terminal states.

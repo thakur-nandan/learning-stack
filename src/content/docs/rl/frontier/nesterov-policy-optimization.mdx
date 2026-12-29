@@ -1,0 +1,74 @@
+---
+title: 'Nesterov Policy Optimization: learn from stale rollouts with a moving anchor'
+description: Center learner-to-anchor log ratios under the behavior policy, and separate memory of past iterates from the strength of the pullback.
+sidebar:
+  label: Nesterov Policy Optimization
+paper:
+  kind: paper
+  authors: Yuzhong Zhao, Lingjie Jiang, Yilin Jia, Xun Wu, Daixuan Cheng, Tengchao Lv, Zhiliang Peng, Shaohan Huang, Li Dong, Lei Cui, Furu Wei
+  year: 2026
+  arxiv: '2612.41057'
+  links:
+    paper: https://arxiv.org/abs/2612.41057
+    code: https://github.com/callsys/NPO
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/frontier/regularized-score-centering, rl/frontier/async-rlhf]
+  tags: [policy-mirror-descent, off-policy, score-centering, moving-anchor]
+  minutes: 32
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'The learner coordinate is θ = 10 and its slow average is m = 6. Compute the anchor and learner-to-anchor gap for α = 0 and α = 0.75, then derive the gap at arbitrary α.'
+    covers:
+      - 'The anchors are 6 and 9; the gaps are 4 and 1.'
+      - 'Subtracting αθ + (1 − α)m from θ gives (1 − α)(θ − m). The slow average is unchanged.'
+  - type: mechanism
+    q: 'Why does minimizing the variance of log learner-to-anchor ratio minus advantage avoid computing the mirror-descent normalizer, and where does the behavior distribution still enter?'
+    covers:
+      - 'At the ideal optimum the residual is a state-dependent constant, so variance removes the normalizer.'
+      - 'Centering and regularization are measured under the sampling distribution; unseen actions are not directly identified.'
+  - type: ablation
+    q: 'How would you compare a frozen reference, a plain moving average, and lookahead while distinguishing proximity from the memory horizon?'
+    covers:
+      - 'Hold rollout setup fixed, vary α with β fixed, and include an α = 0 control that changes β to approximate the same proximity.'
+      - 'Track anchor distances, task scores and general-text loss at matched checkpoints, not only each run’s peak.'
+  - type: critique
+    q: 'If general-text perplexity barely changes while benchmark reward rises, what distinct forms of forgetting could still occur and how would you detect them?'
+    covers:
+      - 'Average loss may hide rare facts, language strata, or behavior elicited only by particular prompts.'
+      - 'Run paired capability and factual-recall probes across independent seeds; do not infer retention of every skill from one mean.'
+  - type: design
+    q: 'Design an actor–learner experiment to tell whether a failure is caused by stale weights or by the numerical mismatch of the sampler and learner.'
+    covers:
+      - 'Cross synchronization lag with rollout precision, keeping the learner, data, and evaluation precision fixed.'
+      - 'Measure actual lag, behavior log-probabilities, task reward, evaluation drift and throughput with replicate runs.'
+---
+
+**Intuition.** One set of weights generates tokens, another is being trained, and a third can serve as the reference for how far the learner should move. Treat those as three distinct policies. The reference can move with durable progress without chasing each noisy batch.
+
+**Source:** [Zhao et al., arXiv v1](https://arxiv.org/html/2612.41057v1), December 24, 2026 (UTC and IST). **First pass:** read §3.1–3.3 and compare trajectories in §4; save the implementation appendix for a reproduction.
+
+## Mirror descent without a learner-to-behavior importance weight
+
+At a visited prefix, let $\mu$ be the behavior distribution, $\pi_\theta$ the learner, $\pi_\phi$ the anchor and $A^\mu$ the behavior-policy advantage. The exact action-distribution optimum for expected advantage minus unit-weight KL to the anchor is proportional to $\pi_\phi(a)\exp(A^\mu(a))$. Taking logs leaves the residual $\log(\pi_\theta(a)/\pi_\phi(a))-A^\mu(a)$ equal to a constant at that optimum. Variance across actions removes the unknown constant. This identifies the ideal update under full behavior support and realizability; sampled training does not guarantee either.
+
+Let $h$ be the learner-to-anchor log ratio centered under $\mu$ at the prefix. Dropping terms independent of learner parameters gives the statewise loss
+
+$$
+-\mathbb E_\mu[A^\mu h]+\tfrac12\mathbb E_\mu[h^2].
+$$
+
+High advantage pushes up the relative log score; the second term penalizes deviations relative to the anchor on the observed distribution. The practical estimator uses group-centered terminal rewards and a logged behavior distribution summarized as top-128 tokens plus a tail group. It has no learner-to-behavior importance weights, but it does use behavior probabilities.
+
+## Give the anchor memory without forcing a large gap
+
+After a learner step, update the slow average $m$ with decay $\beta$, then set $\phi=\alpha\theta+(1-\alpha)m$. The parameter gap is $\theta-\phi=(1-\alpha)(\theta-m)$. With $\theta=10$ and $m=6$, raising $\alpha$ from zero to 0.75 moves the anchor from 6 to 9 without changing the average's history. This is a parameter-space identity, not a bound on policy KL.
+
+**Evidence.** In the authors' Qwen3.6-35B-A3B asynchronous experiment, with simulated FP4 rollout-weight quantization, Countdown peak Pass@1 is **83.98%** for NPO versus **68.16%** for GSPO, and the final values are **82.42%** and **32.52%**. The paper tests one training run per configuration. General-text perplexity is a retention proxy, not a direct measurement of retained individual capabilities; the regularizer also cannot correct missing behavior support.
+
+## Connections
+
+- [Regularized score centering](/learning-stack/rl/frontier/regularized-score-centering/) explains behavior-centered scores.
+- [Async RLHF](/learning-stack/rl/frontier/async-rlhf/) separates rollout scheduling from distribution mismatch.
