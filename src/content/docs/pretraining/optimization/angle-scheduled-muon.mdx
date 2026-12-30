@@ -1,0 +1,94 @@
+---
+title: 'Angle-Scheduled Muon: replacing implicit step decay with an explicit schedule'
+description: Muon's update norm is fixed while weight norms grow, so its update relative to the weights shrinks unplanned. ASM sets each update to a scheduled fraction of the current weight norm.
+sidebar:
+  label: Angle-Scheduled Muon (ASM)
+paper:
+  kind: paper
+  authors: Chengxiang Huang, Haopeng Zhang, Rui Dai, …, Piotr Koniusz
+  year: 2026
+  arxiv: '2612.34357'
+  links:
+    paper: https://arxiv.org/abs/2612.34357
+    site: https://arxiv.org/html/2612.34357v1
+  track: pretraining
+  tier: extended
+  era: frontier
+  prereqs: [pretraining/optimization/muon]
+  tags: [optimizer, muon, angular-update, weight-norm, weight-decay, lr-schedule, scale-invariance]
+  minutes: 16
+  rubric: { F: 1, S: 0, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'A Muon matrix receives updates of constant Frobenius norm 0.05 while its weight norm grows from 10 to 25 at a constant learning rate. Compute the angular step before and after, the percentage decline, and the log-change split into learning-rate, direction-norm and weight-growth terms. Then give the rotation angle at the start for an update orthogonal to W and for one with cosine 0.6 to W, and the ASM update norm that gives a target angular step of 0.004 at the end.'
+    covers:
+      - 'r = 0.05/10 = 0.005 before, 0.05/25 = 0.002 after: a ratio of 0.4, i.e. a 60% decline with no change in learning rate.'
+      - 'log(r1/r0) = 0 (learning rate) + 0 (direction norm) − ln 2.5 ≈ −0.916: all weight growth.'
+      - 'Orthogonal update: φ = arctan(0.005) ≈ 0.005 rad ≈ 0.29°. With cosine ρ = 0.6, φ ≈ r·√(1 − ρ²) = 0.005 × 0.8 = 0.004 rad. ASM sets ‖ΔW‖ = θ‖W‖ = 0.004 × 25 = 0.1, twice Muon''s 0.05, regardless of how the norm reached 25.'
+  - type: mechanism
+    q: 'Why can a single learning-rate multiplier shared by all matrices not reproduce ASM, and why is stronger weight decay an indirect and costly way to stop Muon''s angular step from falling?'
+    covers:
+      - 'A shared multiplier k scales every angular step to k·rᵢ; it hits the target for all matrices only if all rᵢ are already equal. At 127M the per-matrix decline over the constant-LR phase ranges from 47.0% to 70.9%.'
+      - 'Table 3, same squared angular budget: per-matrix control beats a global multiplier under both shapes (3.1964 vs 3.2207; 3.1728 vs 3.1928).'
+      - 'Weight decay changes the norm via ‖W⁺‖²/‖W‖² = α² − 2αrρ + r², so the angular step settles where decay and updates balance, not where you choose.'
+      - 'Raising Muon''s weight decay from 0.01 to 0.1 keeps the angular step flat but raises loss from 3.2068 to 3.2192 (a separate matched pair at learning rate 0.01, Appendix A.5); ASM at weight decay 0.1 degrades to 3.5613, so regularization still has to be chosen.'
+  - type: critique
+    q: 'ASM''s gain over Muon is 0.029 nats at 127M but 0.136 at 300M, with the same Muon learning rate at both scales and tuning budgets that the authors say differ across methods. Identify the main threats to the 300M claim and design the experiment that would test them.'
+    covers:
+      - 'Muon at 300M may be under-tuned; the learning-rate sweep in Table 9 is at 127M only. Sweep Muon''s learning rate and weight decay at 300M until the optimum is interior.'
+      - 'Measured implicit decay is almost identical at 127M and 300M (angular step 0.0036 vs 0.0037 at step 12,800), so a stronger decay does not explain the larger gap; the authors offer a river-valley interpretation, which is untested.'
+      - 'Appendix D runs use one seed, and their 127M Muon and ASM losses (3.1976, 3.1678) differ from Table 1 (3.2017, 3.1728).'
+      - 'Test at matched tuning budget across at least three scales and longer token horizons, with seeds, and check whether the gap keeps growing or closes when Muon is retuned.'
+---
+
+**Intuition.** Muon makes every matrix update the same size, set only by the learning rate and the matrix shape. Weights, however, keep growing. A fixed-length step on a longer vector turns it by a smaller angle, so Muon's effective step shrinks over training even when the learning-rate schedule is flat. ASM measures the weight norm at every step and sizes the update to a scheduled fraction of it.
+
+**Source:** [Huang et al., arXiv v1](https://arxiv.org/html/2612.34357v1), December 21, 2026 (UTC and IST). **First pass:** read §1, §4.1–4.3 and §5.3; skip Appendix A.4 (dynamic controls) and B.2.
+
+## Implicit step decay
+
+The **angular step** of matrix $W$ is $r = \lVert\Delta W\rVert_F / \lVert W\rVert_F$, with weight decay excluded from $\Delta W$. For a small update nearly orthogonal to $W$ it approximates the rotation angle. This matters most for **scale-invariant** weights, such as a linear map followed by normalization, where only direction affects the output. Muon's update is $\Delta W = -c\,\eta_t\,Y_t$ with $Y_t$ the Newton–Schulz output, whose norm is nearly constant. The change in $r$ splits into three terms (the shape factor $c$ cancels):
+
+$$
+\log\frac{r_{t+1}}{r_t} = \underbrace{\log\frac{\eta_{t+1}}{\eta_t}}_{\text{LR schedule}} + \underbrace{\log\frac{\lVert Y_{t+1}\rVert_F}{\lVert Y_t\rVert_F}}_{\approx 0} - \underbrace{\log\frac{\lVert W_{t+1}\rVert_F}{\lVert W_t\rVert_F}}_{\text{weight growth}}
+$$
+
+Only the first term is chosen. In the authors' 127M run, the global weight norm grows 2.501× between steps 500 and 12,800, during the constant-LR phase, and the angular step falls 59.2%. **Worked example (illustrative numbers).** Keep $\lVert\Delta W\rVert_F = 0.05$ while $\lVert W\rVert_F$ grows from 10 to 25. The angular step goes from 0.005 to 0.002, a ratio of $1/2.5 = 0.4$. For an update orthogonal to $W$ the exact rotation is $\arctan(0.005) \approx 0.005$ rad (about 0.29°). The paper's general formula gives $\varphi \approx r\sqrt{1-\rho^2}$, where $\rho$ is the cosine between $W$ and $Y$. With $\rho = 0.6$ this is $0.005 \times 0.8 = 0.004$ rad. A purely radial update would not rotate $W$ at all.
+
+## The ASM update
+
+ASM keeps Muon's momentum and direction and replaces the length:
+
+$$
+\Delta W^{\mathrm{ASM}}_{t} = -\,\theta_t\,\frac{\lVert W_t\rVert_F}{\lVert Y_t\rVert_F}\,Y_t \quad\Rightarrow\quad \frac{\lVert\Delta W^{\mathrm{ASM}}_t\rVert_F}{\lVert W_t\rVert_F} = \theta_t .
+$$
+
+The weight-growth term disappears by construction, for every matrix, without exact orthogonalization. The target follows a schedule built on the recipe's learning-rate shape $q(t)$:
+
+$$
+\theta_t = \theta_{\text{peak}}\,\frac{q(t)}{q(t_p)} \cdot \begin{cases} (t/t_p)^{a}, & t < t_p \\ (t/t_p)^{-b}, & t \ge t_p \end{cases}
+$$
+
+With the 127M settings ($\theta_{\text{peak}} = 0.016$, $t_p = 2{,}000$, $a = 0.46$, $b = 1.0$) and $q = 1$ during the stable phase, my arithmetic gives $\theta \approx 0.0116$ at step 1,000, 0.004 at step 8,000 and 0.0025 at step 12,800. So ASM still decays the step, but by a chosen power law that is identical across matrices. Embeddings and norms stay on AdamW. The extra cost is two Frobenius norms and one rescale per matrix. **Relation to weight-decay equilibrium.** With decoupled weight decay, $\lVert W_{t+1}\rVert^2/\lVert W_t\rVert^2 = \alpha^2 - 2\alpha r\rho + r^2$ with $\alpha = 1-\eta\lambda$. Decay and updates therefore balance at an angular step that emerges, as in the rotational-equilibrium view of scale-invariant layers. Under exact full-rank orthogonalization, Muon with weight decay has a theoretical angular-step floor of $\eta\lambda = 2\times10^{-4}$ at 127M (the implementation uses approximate Newton–Schulz). The measured 127M steps were 33×, 21× and 18× this reference at steps 1,000, 4,000 and 12,800 (Table 11). ASM instead treats the norm separately: weight decay 0.01 at 127M and 300M, norm preservation (rescale back to $\lVert W_t\rVert_F$) for 170M and vision.
+
+## Author-reported results
+
+GPT-style 127M and 300M models on FineWeb use a WSD schedule over 16,000 updates (8.39B tokens). A 170M Llama-style model uses cosine over about 10B tokens. CIFAR-100 uses ResNet-50 and ViT-S. Table 1 is a mean of three seeds.
+
+| Setting | Muon | AngularMuown | ASM |
+|---|---|---|---|
+| 127M FineWeb val loss | 3.2017 | 3.1896 | **3.1728** |
+| 300M FineWeb val loss | 3.0086 | 2.9916 | **2.8725** |
+| 170M cosine recipe val loss | 3.0622 | 3.0243 | **2.9988** |
+| CIFAR-100 ResNet-50 top-1 (%) | 77.72 | 80.57 | **81.26** |
+| CIFAR-100 ViT-S top-1 (%) | 71.30 | 71.97 | **73.03** |
+
+Also author-reported: 2.46% (127M) and 0.88% (300M) extra time per step with unchanged peak memory. At 170M, ASM reaches Muon's final curve value in 27.8% less wall-clock time, but trails at the earliest target (−3.9%). Final 127M loss varies by 0.0036 across nominal learning rates 0.005–0.02, against 0.0200 for Muon. In the 127M 2×2 control (Table 3), per-matrix control and the ASM shape each help by about 0.024–0.028, and together 0.048. Muon with 1.5× larger updates barely moves (3.1954 vs 3.1976), so the authors argue that larger steps alone do not explain the gain. Removing the decay ($b = 0$) hurts (3.2071 vs 3.1798).
+
+**Caveats.** Models reach only 300M parameters and 8.4B–10B tokens, and the only vision task is CIFAR-100. No downstream evaluations are reported. The authors state that tuning budgets differ across methods. Muon uses learning rate 0.02 at both scales, and the learning-rate sweep was run at 127M only. This makes the large 300M gap (0.136) the claim most in need of replication. The Appendix D results (MuonH, transfer across training lengths, a small MoE) are single-seed, and their 127M numbers differ from Table 1. Code is promised upon acceptance.
+
+## Connections
+
+- [Muon](/learning-stack/pretraining/optimization/muon/) fixes update norm per shape; ASM rescales it against the weights.
+- [LR schedules and WSD](/learning-stack/pretraining/optimization/lr-schedules-midtraining/): ASM reuses the recipe's $q(t)$, and the authors cite the river-valley view to interpret the 300M gain.
+- [AdamW](/learning-stack/pretraining/optimization/adamw/) provides decoupled weight decay, whose equilibrium ASM bypasses.

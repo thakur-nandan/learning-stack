@@ -1,0 +1,110 @@
+---
+title: 'SOLO: Self-Supervised On-Policy RL from Offline Agent Interactions'
+description: Turn logged agent trajectories into verifiable replacement-detection tasks, then train with on-policy RL without building or running an environment. Compares against behavior cloning and world modeling, and tests harder-task and new-task transfer.
+sidebar:
+  label: SOLO (offline logs → on-policy RL)
+paper:
+  kind: paper
+  authors: Ethan Mendes, Syrine Belakaria, Alan Ritter, Jennifer Neville, Jihoon Tack
+  year: 2026
+  arxiv: '2612.31328'
+  links:
+    paper: https://arxiv.org/abs/2612.31328
+    site: https://arxiv.org/html/2612.31328v1
+  track: agents
+  tier: core
+  era: frontier
+  prereqs: [rl/fundamentals/offline-rl, agents/agentic-rl/landscape]
+  tags: [agentic-rl, offline-trajectories, self-supervised, electra, behavior-cloning, world-model, grpo, dapo]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'A trajectory has T = 3 actions, so the labeled sequence is a0, o1, a1, o2, a2 (5 positions). Each position is replaced independently with probability 0.3, and draws with no replacement are resampled so at least one position is replaced. A policy ignores the trajectory and always outputs the single most likely label vector. What is its expected exact-match reward, and what per-position accuracy does an always-original guess get?'
+    covers:
+      - 'Positions with exactly one replacement are the most likely allowed vectors (all-original is excluded): 0.3 × 0.7⁴ = 0.07203 each.'
+      - 'Normalize by P(at least one) = 1 − 0.7⁵ = 0.83193, giving ≈ 0.087 expected exact-match reward.'
+      - 'Expected replacements = 5 × 0.3 / 0.83193 ≈ 1.80, so always-original scores ≈ 1 − 1.80/5 ≈ 0.64 per-position accuracy but 0 exact match.'
+      - 'This is why per-position or F1 rewards give partial credit to trajectory-blind guesses. Appendix A.4: preliminary runs optimizing F1 or accuracy transferred poorly; separately, F1 and accuracy logged during exact-match training plateaued in far fewer steps.'
+  - type: mechanism
+    q: 'Why can detecting swapped actions or observations encourage reasoning about environment dynamics, whereas behavior cloning only requires predicting what the logged agent did next, and what shortcut could solve the detection task without such reasoning?'
+    covers:
+      - 'A dynamics-based cue: an observation that the preceding action could not have produced, or an action that later steps contradict. A shortcut cue: duplicated content or position reveals a same-trajectory swap without predicting any transition.'
+      - 'Labels use earlier and later context, so the task is bidirectional, unlike left-to-right action likelihood.'
+      - 'BC rewards matching the behavior policy, including its habits; SOLO rewards consistency checks, which can transfer to new goals in the same environment.'
+      - 'Training is on the policy''s own sampled reasoning, avoiding imitation of a teacher whose reasoning may be hidden or mismatched.'
+  - type: critique
+    q: 'Negatives are taken from the same trajectory, or for terminal tasks from the TF-IDF-nearest step of a sibling attempt. Which shortcuts could let a policy score high without learning dynamics, and how would you test for them?'
+    covers:
+      - 'Same-trajectory swaps may be detectable from position cues (duplicated or out-of-order content) instead of causal fit.'
+      - 'Sibling steps can carry another model''s style, environment state or formatting; siblings include models whose data is otherwise unused.'
+      - 'Probe with a classifier given only a single step without context; if it beats chance, there is leakage.'
+      - 'Check transfer: the authors report SSL reward tracks WebShop dev score (r = 0.92) but note correlation is not causation.'
+  - type: ablation
+    q: 'If you replaced exact-match reward with per-position accuracy, or replaced replacement detection with next-observation prediction, what would you expect for downstream Sokoban success, and what do the paper''s ablations report?'
+    covers:
+      - 'Appendix A.4: preliminary runs optimizing F1 or accuracy rewards transferred poorly (no table given); separately, those metrics logged during exact-match training plateaued in far fewer steps.'
+      - 'Table 3: replacement detection 89.3%, next-observation prediction 57.0% and jigsaw 47.5% on 1–2 box Sokoban.'
+      - 'Next-observation exact match is infeasible for long terminal output, so it would need an LLM judge.'
+  - type: design
+    q: 'You have 50,000 logged coding-agent sessions from users (mixed success, no reasoning traces) and a small verified sandbox budget. Plan how to combine SOLO, BC and online RL and what to measure.'
+    covers:
+      - 'Use SOLO on all logs with outcome conditioning; filtered BC can use only successes and loses failures.'
+      - 'Then online RL in the sandbox from the SOLO checkpoint, and compare against base and BC initializations under equal GPU-hours.'
+      - 'Evaluate held-out harder tasks and an unrelated environment for forgetting; report pass@k with several seeds.'
+      - 'Tune negative sourcing (same trajectory vs sibling) so the base model is not already near-perfect; 27B detected same-trajectory swaps at 0.94 balanced accuracy.'
+  - type: research
+    q: 'Propose a study that tests whether SOLO''s gains come from learning environment dynamics or from extra reasoning-format RL on agent-like text.'
+    covers:
+      - 'Hypothesis: gains require dynamics-consistent negatives; control with tasks where labels are random or derived from surface features only.'
+      - 'Minimal experiment: same DAPO budget on a jigsaw or format-only task with matched token counts, evaluated on harder Sokoban and goal-conditioned WebShop.'
+      - 'Falsified if the control matches SOLO on new-task transfer and step efficiency.'
+---
+
+**Intuition.** Logs of agents working in real environments are cheap: every terminal session or browsing trace records actions and what the environment returned. SOLO swaps a few steps of a logged trajectory with other steps, then asks the model which steps don't belong. Spotting a swap means noticing that an observation could not follow an action, which is a lesson about environment dynamics. Labels are known by construction, so the reward is verifiable, and you can run standard on-policy RL without an environment.
+
+**Source:** [Mendes et al., arXiv v1](https://arxiv.org/html/2612.31328v1), December 18, 2026 (UTC; December 19 IST). **First pass:** read §2.2–2.3, Table 1 and §3.5. Then use Table 4 and Appendix A.2 for the per-domain variants.
+
+## Why bypass the environment
+
+Online agent RL requires verifiable, bug-free and hack-resistant environments, plus many hosted sandboxes, and rewards arrive only at the end of long rollouts. Offline RL ([prereq](/learning-stack/rl/fundamentals/offline-rl/)) can learn from logs but struggles when the behavior policy is unknown or very different. BC imitates actions (and reasoning, if visible) of a possibly much stronger teacher. SOLO uses logs as **self-supervised** data in the spirit of ELECTRA's replaced-token detection.
+
+## The task and the reward
+
+A trajectory is $\tau=(p,a_0,o_1,\dots,a_{T-1},o_T,r)$. The prompt $p$ and final observation $o_T$ stay fixed. Each action and intermediate observation is selected with probability $\alpha$ (0.3 by default, with at least one swap). A selected step is replaced with a different action or observation **from the same trajectory**, so format and style match. Per-domain variants:
+
+- Sokoban swaps action–observation pairs.
+- Terminal tasks (default recipe) swap only observations and may use the TF-IDF-nearest step from another attempt at the same task.
+- For Qwen-3.5-27B terminal training, three settings change: every replacement comes from a sibling attempt (same-trajectory swaps were already detected with balanced accuracy 0.94 before training), both actions and observations are replaced, and α = 0.1 within a window covering 75% of the trajectory.
+
+The label vector $\mathbf y$ marks each position as original or replaced. The policy sees the corrupted trajectory and the original outcome $r$, so it can learn from failures. It reasons once and emits $\hat{\mathbf y}$. The reward is exact match, $r_{\text{SSL}}=\mathbb 1[\hat{\mathbf y}=\mathbf y]$, plus a small format term in some domains, optimized with DAPO. At test time the policy is prompted for $r=1$. Long trajectories rarely yield exact matches early, so training uses a length-sorted curriculum that resamples groups whose rewards are all equal later.
+
+**Worked example (illustrative, my numbers).** Suppose $T=3$, giving 5 labeled positions. With exactly 2 replaced and a policy that knows the count but guesses uniformly, exact-match reward is $1/\binom{5}{2}=1/10$. With 8 positions and 2 swaps, this drops to $1/28\approx0.036$. Exact match gets sparse quickly, which is why the curriculum is needed. It also makes guessing much less rewarding than a per-position score would.
+
+## Author-reported results (Qwen-3.5-9B unless noted)
+
+| Setting | Base | BC | BC + WM | SOLO |
+|---|---|---|---|---|
+| WebShop shopping, pass@1 (training task) | 25.5 | 45.9 | **50.5** | 40.5 |
+| WebShop goal-conditioned navigation, pass@1 (new task) | 56.6 | 0.0 | 35.8 | **66.8** |
+| Terminal-Bench Lite after WebShop training, pass@1 (new env.) | 26.4 | 1.0 | 17.0 | **28.7** |
+| Sokoban jump vs best BC baseline: 3 / 4 / 5 boxes (train 1–2) | — | — | — | +23.3 / +33.0 / +37.0 pts |
+| Terminal-Bench 2.1 pass@1, Qwen-3.5-27B / gpt-oss-20B | 41.8 / 13.0 | — | — | 46.7 / 15.5 |
+
+Other author-reported findings:
+
+- **Teacher reasoning.** SOLO matches reasoning distillation on Sokoban (75.3% both) and beats it on Terminal-Bench Lite (34.6 vs 20.9), without using the teacher's traces.
+- **Failed trajectories.** Adding them lifts WebShop shopping from 36.3 to 40.5. BC instead drops, from 45.9 to 29.7.
+- **Self-supervised task choice.** On 1–2 box Sokoban, replacement detection reaches 89.3% versus 57.0 for next-observation prediction and 47.5 for jigsaw.
+- **Online RL initialization.** Online RL starting from SOLO is best on five of six evaluations. On Sokoban it beats online RL from the base model by up to 47.3 points.
+- **Compared with online RL alone.** SOLO reaches online RL's final Sokoban accuracy 2.1× faster in wall-clock time.
+- **Sequential domains.** Continuing with BC on WebShop erases earlier terminal gains (Terminal-Bench Lite falls to 1.5%), while continuing with SOLO largely retains them.
+
+**Caveats.** Evaluation covers WebShop, Sokoban and two Terminal-Bench variants with 3–8 trials per task, mostly on one 9B model trained on one node. Terminal results use the final checkpoint; WebShop and Sokoban use dev-selected checkpoints. BC baselines train only on successes, which the authors show is BC's best setting. BC + WM still wins in distribution on WebShop. The navigation tasks are built by the authors from random walks. Negatives come from real steps, not from a generator, so generator-style detection is not an issue. However, sibling negatives may come from other models, and same-trajectory swaps can be easy: the 27B base model already reached 0.94 balanced accuracy. The SSL reward can still be hackable through position or duplication cues. The link between SSL reward and downstream success is correlational, with reported lags on Sokoban.
+
+## Connections
+
+- [Offline RL](/learning-stack/rl/fundamentals/offline-rl/): SOLO avoids value estimation on logged actions by creating a new verifiable task instead.
+- [Agent World Model](/learning-stack/agents/environments/agent-world-model/): The opposite answer to the environment bottleneck is to synthesize many executable environments.
+- [Model-based RL](/learning-stack/rl/fundamentals/model-based-rl/): BC + WM trains an implicit world model by likelihood, whereas SOLO trains discrimination of consistent dynamics.
+- [Agentic RL landscape](/learning-stack/agents/agentic-rl/landscape/): Shows where single-step surrogate tasks fit relative to multi-turn POMDP training.

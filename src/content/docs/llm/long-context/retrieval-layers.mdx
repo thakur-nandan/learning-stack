@@ -1,0 +1,112 @@
+---
+title: 'Retrieval Layers: sparse cross-attention instead of prefilling retrieved text'
+description: 'ReLay-LM adds one top-64 cross-attention layer to Qwen3-4B that reads token-level keys and values of a precomputed corpus bank, trained end-to-end with SFT and RL; authors report higher multi-hop QA accuracy than post-trained RAG@20 at 3.29× lower TTFT.'
+sidebar:
+  label: Retrieval Layers (ReLay-LM)
+paper:
+  kind: paper
+  authors: Rohun Agrawal, Hongfei Zhang, Venkata Anoop Suhas Kumar Morisetty, …, Micah Goldblum
+  year: 2026
+  arxiv: '2612.44477'
+  links:
+    paper: https://arxiv.org/abs/2612.44477
+    site: https://arxiv.org/html/2612.44477v1
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/colbert, agents/memory/raw-rag, llm/efficiency/vllm-pagedattention]
+  tags: [retrieval-augmented-generation, sparse-attention, external-memory, kv-cache, end-to-end-retrieval, multi-hop-qa, long-context]
+  minutes: 25
+  rubric: { F: 1, S: 0, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A RAG reader prefills 20 retrieved chunks of 256 tokens each. Its LLM has 36 layers, 8 KV heads of dimension 128, and stores BF16 (2 bytes). A Retrieval Layer bank instead stores one 1,024-dimensional BF16 key and one 1,024-dimensional BF16 value per corpus token. Compute (a) the retrieved-prefill tokens and their per-request KV cache in MiB, (b) bank bytes per token and the total bank size for a 1.37M-token corpus, and (c) the per-token storage ratio between the two representations.'
+    covers:
+      - '(a) 20 × 256 = 5,120 tokens; per token 2 × 36 × 8 × 128 × 2 B = 147,456 B = 144 KiB, so about 720 MiB per request.'
+      - '(b) 2 × 1,024 × 2 B = 4,096 B = 4 KiB per token; 1.37M × 4,096 B ≈ 5.6 GB, built once and shared by all queries.'
+      - '(c) 144 KiB / 4 KiB = 36×, because the bank has one layer and one KV head, while the reader caches every layer.'
+      - 'The real trade is a per-request cost for RAG against a fixed, corpus-sized cost for the bank, plus an ANN index.'
+  - type: mechanism
+    q: 'Top-k index selection is not differentiable, yet the paper says language-modeling gradients reach the document encoder. Explain exactly which bank entries receive gradient, and why this makes the dense-softmax document-access loss necessary early in training.'
+    covers:
+      - 'Gradients flow through the softmax weights and selected keys and values (Eq. 5) to the encoder, but only for the k entries that were selected.'
+      - 'A freshly initialized layer rarely selects positive tokens, so the language-modeling loss gives positives almost no signal.'
+      - 'The access loss normalizes over the full bank (Eq. 8), so it raises positive scores whether or not they are in the top-k.'
+      - 'Table 9: removing it everywhere leaves positive mass below 0.001 and costs 7.2 points of accuracy.'
+  - type: ablation
+    q: 'The dense variant (no top-k) and chunk-level variant (pooled 256-token keys, then dense attention within selected chunks) both read more values than top-64 token lookup, yet are less accurate in the short-training ablations. What mechanism explains both results, and what would you check to confirm it?'
+    covers:
+      - 'Tables 10 and 14: dense 17.7% vs 21.1%; best chunk variant 20.6% reading 1,024 values per head.'
+      - 'Evidence dilution: small weights on many distractor tokens add up to substantial read mass in a single summed vector.'
+      - 'A pooled chunk key can hide a single relevant token, so selection becomes coarse.'
+      - 'Check positive mass and accuracy against the number of distractors in the bank; note that these runs use 10K steps, no RL, and three seeds.'
+  - type: critique
+    q: 'The headline compares ReLay-LM with SFT+RL RAG@20 on three multi-hop benchmarks. Identify the weakest aspects of that comparison and an experiment that would test whether the gain is due to the architecture.'
+    covers:
+      - 'RAG uses a fixed retriever, one retrieval round and no iterative search; ReLay-LM can retrieve again at every token.'
+      - 'Corpora are small (0.73–1.43M tokens) and RL uses training splits whose retrieval bank is the same benchmark corpus.'
+      - 'RAG@20 is better on HotpotQA (82.94 vs 78.26); the average gain comes from MuSiQue and especially 2Wiki.'
+      - 'One LLM judge grades the answers. Add a Search-R1-style iterative RAG with matched RL and a trained retriever, then evaluate on a Wikipedia-scale corpus.'
+  - type: design
+    q: 'You serve an internal-docs assistant over 50M tokens that changes 2% daily, with a 4B model on two 80 GB GPUs and a 100 ms TTFT budget. Would you use a Retrieval Layer or reranked RAG? Specify how to handle updates and what to measure.'
+    covers:
+      - 'Bank memory: about 4 KiB per token in BF16 is about 205 GB at 50M; even INT8 keys with FP16 values are about 154 GB before weights, index and runtime. Sharding alone cannot fit two 80 GB GPUs; the paper''s demonstrated configuration combined quantization and sharding at 32M tokens.'
+      - 'New documents can be encoded and appended, as the ReLay Harness does, but the CAGRA index must be rebuilt or updated. Changing encoder weights invalidates the entire bank.'
+      - 'Budget the quantized bank, index, weights and runtime together; if the measured footprint exceeds the GPUs, use further compression, offload, more capacity, or RAG, whose index does not depend on the LLM weights. Treat the reported 8.8% throughput penalty as a benchmark measurement, not a 50M-token budget.'
+      - 'Measure accuracy on held-out new documents, staleness after edits, TTFT including retrieval, and peak memory.'
+  - type: research
+    q: 'Propose a follow-up that tests whether per-token retrieval should be gated, as the conclusion proposes, so the model decides when to read the bank. State a hypothesis, minimal experiment and falsifying result.'
+    covers:
+      - 'Hypothesis: most decoding steps do not need retrieval; a learned gate can preserve accuracy while recovering throughput.'
+      - 'Compute a gate from the decoder state before lookup, with a hard inference branch that skips search, reranking and value reads when off; a gate that only scales the residual update still pays the lookup cost. Penalize gate use during RL and measure skipped lookups, accuracy and tokens per second.'
+      - 'Falsified if accuracy drops when the gate-on rate is substantially reduced, or if retrieval steps show no pattern related to evidence-bearing tokens.'
+---
+
+**Intuition.** RAG pays twice for evidence. It prefills retrieved tokens through every layer, then carries their keys and values in the KV cache for the rest of decoding. Retrieval Layers precompute a one-layer KV representation of the whole corpus. Each generated token queries it with sparse top-k attention and adds the result to the residual stream. The model never reads the retrieved text as prompt tokens, and the reader's loss can train the encoder.
+
+**Source:** [Agrawal, Zhang, Morisetty, …, Goldblum, arXiv v1](https://arxiv.org/html/2612.44477v1), December 28, 2026 (UTC and IST). **First pass:** read §3.1–3.2 and §4.2, then Table 4 (per-benchmark numbers) and Appendix F ablations. Skim §4.5 (ReLay Harness).
+
+## How the bank is built
+
+A bidirectional encoder initialized from Qwen3-Embedding-0.6B encodes each 256-token chunk **independently**, with its own positions. Every token hidden state $h_{i,s}$ is projected into a key $k = W_K h$ and value $v = W_V h$. Concatenating all documents gives a bank of $M$ token-level entries, built once per corpus. Using local rather than corpus-wide positions avoids RoPE degradation when attending across the bank. Documents can also be encoded without reference to one another.
+
+## How the Retrieval Layer reads it
+
+The layer is inserted after the 35th of Qwen3-4B's 36 layers. It has four query heads, one KV head, 1,024-dimensional keys and values, and $k = 64$. For position $t$ and head $n$:
+
+$$a_{t,n,j} = \frac{q_{t,n}^\top \mathrm{RMSNorm}(k_j)}{\sqrt{d_k}}, \qquad r_{t,n} = \sum_{j \in \mathrm{Top64}} \mathrm{softmax}\!\left(\frac{a_{t,n,j}}{T}\right) v_j$$
+
+and $x_t \leftarrow x_t + W_O[r_{t,1};\dots;r_{t,4}]$. **Top-k sparse selection** means only 64 bank tokens per head are weighted. Other entries contribute nothing, so distractors cannot accumulate many small weights. Finding the top 64 uses CAGRA, a GPU graph ANN index. Its 256 candidates are reranked by exact inner product. For IR readers, this resembles ColBERT-style token-level matching, but retrieval occurs **inside the decoder** at every generated token and adds a value vector rather than returning a passage.
+
+## Training end-to-end
+
+Each SFT sample has a question, positives, hard negatives mined with Qwen3-Embedding-0.6B, a CoT trace and an answer. Frozen Qwen3-4B generates the traces from positives and keeps only those with correct answers. The data mix uses 5.09B document tokens and about 801M CoT tokens, including synthetic multi-hop chains from the DBpedia graph. Besides next-token loss, a **document-access loss** minimizes $-\log p^+$ (averaged over heads and non-masked response positions), where $p^+$ is the attention mass on the sample's positive tokens under a *dense* softmax over the whole in-batch bank. Four staged SFT phases (5K, 5K, 5K and 85K steps) unfreeze the layer, then the encoder, then add the LM loss, and finally update the LLM. Next, 300 DAPO steps train LoRA adapters on HotpotQA, MuSiQue and 2Wiki. The bank holds each benchmark's full corpus, the reward is an LLM judge's binary correctness label, and the access loss is turned off. The resulting model is **ReLay-LM**.
+
+## Worked example: prefill and memory (illustrative, my arithmetic)
+
+RAG@20 with 256-token chunks prefills up to 20 × 256 = **5,120** evidence tokens plus the question. ReLay-LM prefills only the question, perhaps 40 tokens, so it processes about **129× fewer** prompt tokens. Under Qwen3-4B's published configuration (36 layers, 8 KV heads × 128 dimensions, BF16), each cached token takes 2 × 36 × 8 × 128 × 2 B = 144 KiB. RAG@20 therefore adds about **720 MiB** of KV cache per request. A bank entry takes 2 × 1,024 × 2 B = **4 KiB**, which is 36× smaller per token. However, the bank stores the *entire* corpus. HotpotQA's 1.37M-token bank occupies about 5.6 GB in BF16, before index overhead. At 32M tokens, using INT8 keys and FP16 values as in RULER, it is roughly 100 GB, consistent with the authors serving it on two H100s.
+
+The measured TTFT ratio is 3.29×, not 129×. In Table 4, average TTFT rises from 32.14 ms for RAG@2 to 57.61 ms for RAG@20, so 18 extra chunks cost about 25 ms. RAG@2 remains 14.63 ms slower than ReLay-LM. Table 4 does not separate retrieval, prefill and other serving costs, so that residual is not a measurement of fixed overhead.
+
+## Author-reported results
+
+| Setting | ReLay-LM | Comparison |
+|---|---|---|
+| Multi-hop QA average, judge accuracy / TTFT (Table 4) | **70.49%** / 17.51 ms | SFT+RL RAG@20 63.41% / 57.61 ms; vanilla RAG@20 57.55% |
+| HotpotQA / MuSiQue / 2Wiki | 78.26 / 51.04 / 82.16 | SFT+RL RAG@20 **82.94** / 42.19 / 65.10 |
+| Before RL (ReLay-LM-SFT), average | 44.70% | SFT RAG@20 54.04% |
+| Decode throughput, average | 178.5 tok/s | 195.7 tok/s for SFT+RL RAG@20, an 8.8% drop |
+| RL with frozen encoder | Joint training gives a 13.11% higher smoothed reward and 6.59% more positive mass | — |
+| BEAM information extraction at 1M tokens, accuracy / end-to-end latency (Table 5) | **42.86%** / 15.6 s | MSA with harness 31.43% / 23.7 s; Qwen3.5-4B 18.10%; Qwen3-4B 0% |
+| RULER SA1–SA3 at 32M tokens (Table 6) | 95.83% exact; 92.71% CAGRA | Qwen3-4B OOM beyond 1M tokens; Qwen3.5-4B 1.04% at 4M, then OOM |
+
+In the 10K-step short-training ablations, freezing either backbone, removing the access loss, using dense lookup, or adding more Retrieval Layers each lowers accuracy. The best configuration reaches only 21.1%, so these results show relative effects, not final performance.
+
+**Caveats.** Most of the multi-hop gain comes from 2Wiki and MuSiQue. On HotpotQA, post-trained RAG@20 remains more accurate. The RAG baseline uses a fixed embedder, one retrieval round, up to four 256-token chunks per document, and no iterative or reranked retrieval. In contrast, ReLay-LM can retrieve at each token and receives RL on training questions from the same three benchmark corpora. Those corpora contain only 0.73–1.43M tokens, far below web or enterprise scale. Claude Sonnet 5.5 is the only judge, and the ± ranges are not explained as seed variation in the main results. BEAM covers only its information-extraction category. RULER needles are synthetic. **Updatability** is a structural cost. New text can be appended, but the CAGRA index must be rebuilt. Any change to the encoder or $W_K$/$W_V$ invalidates the whole bank, coupling corpus storage to the model version in a way that ordinary RAG avoids.
+
+## Connections
+
+- [ColBERT](/learning-stack/ir/late-sparse/colbert/): token-level late interaction. ReLay-LM also keeps per-token keys, but it selects through decoder attention.
+- [Raw-RAG](/learning-stack/agents/memory/raw-rag/): reports that a well-tuned conventional RAG baseline is hard to beat. That is the kind of baseline this paper should be compared against.
+- [You Don't Need Long Context](/learning-stack/llm/long-context/you-dont-need-long-context/): compaction and selective reading address the same cost problem in the agent harness.
+- [MemGPT](/learning-stack/agents/memory/memgpt/): explicit paging of memory. The ReLay Harness instead stores completed context windows in the bank.

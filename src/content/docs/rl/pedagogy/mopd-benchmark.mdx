@@ -1,0 +1,112 @@
+---
+title: 'MOPD-Bench: benchmarking multi-teacher on-policy distillation'
+description: A controlled comparison of 10 multi-teacher OPD methods across six domains and three Qwen3.5 sizes. Plain sampled-token MOPD already reaches the teacher composite; the real differences show up in speed, stability, cost and multi-turn agent tasks.
+sidebar:
+  label: MOPD benchmark (10 methods)
+paper:
+  kind: paper
+  authors: Linhao Zhong, Huanyi Zheng, Liyang Li, …, Chunhua Shen
+  year: 2026
+  arxiv: '2612.36522'
+  links:
+    paper: https://arxiv.org/abs/2612.36522
+    site: https://arxiv.org/html/2612.36522v1
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/pedagogy/on-policy-distillation, rl/pedagogy/mopd]
+  tags: [distillation, on-policy, multi-teacher, benchmark, agentic, compute-accounting]
+  minutes: 25
+  rubric: { F: 1, S: 2, L: 1, T: 2, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'At 2B the pretrained student averages 31.51 over 14 benchmarks and the teacher composite averages 52.44. OPD (Sampled) ends at 51.01; EOPD ends at 46.35 with WebShop at 0.00, where OPD (Sampled) scores 71.76. Compute the gap closure (s − s_pre)/(s_comp − s_pre) for both, then recompute EOPD as if its WebShop matched OPD (Sampled), holding its other 13 scores fixed.'
+    covers:
+      - 'Gap = 52.44 − 31.51 = 20.93. OPD (Sampled): 19.50/20.93 ≈ 0.93. EOPD: 14.84/20.93 ≈ 0.71.'
+      - 'One benchmark carries weight 1/14, so the WebShop swap adds 71.76/14 ≈ 5.13 points: EOPD ≈ 51.48, closure ≈ 0.95, slightly above OPD (Sampled).'
+      - 'Conclusion: the WebShop collapse more than accounts for the entire 4.66-point deficit; the other 13 benchmarks offset about 0.47 points in the overall mean, so the gap is not a weaker objective across the board.'
+  - type: mechanism
+    q: 'Why can a teacher-top-K objective give the student no direct signal about a wrong token the student itself prefers, while a student-top-K or sampled-token objective does, and why would this hurt more on multi-turn search than on single-turn math?'
+    covers:
+      - 'Teacher-top-K renormalises over tokens the teacher likes, so student mass outside that set is not scored by the loss; student-top-K and sampled tokens score what the student actually visits.'
+      - 'In multi-turn tasks a bad action or format token changes later observations, so uncorrected student-visited errors compound across turns.'
+      - 'The paper reports 2B OPD (Teacher Top-K) at 12.25 on Search-QA, below the 13.74 pretrained backbone, versus 32.54 for OPD (Student Top-K).'
+  - type: critique
+    q: 'The headline claim is that basic MOPD sits within 0.23 points of the teacher composite and no complex method consistently beats it. What in the design limits how strongly this claim can be read, and what experiment would test it?'
+    covers:
+      - 'One training run per method and size (30 runs); evaluation seeds do not measure training-seed variance, and a 0.2–0.3 point gap is smaller than the late-training swings (for example 4.87 points over 20 steps for 2B Latent-MOPD).'
+      - 'The composite is not a ceiling: students beat teachers on some agentic benchmarks (4B TrustMOPD WebShop 76.87 versus teacher 60.19), so teacher quality shapes the reference.'
+      - 'Fixed schedule: cyclic single-domain steps, 300 steps, the same optimizer settings for every method, 2B–9B students on TPU v7x.'
+      - 'Test: three or more training seeds per method, per-method learning-rate sweeps, mixed-domain batches, and checkpoint selection on a held-out split.'
+  - type: ablation
+    q: 'MOPD-Router and TrustMOPD drop domain labels and weight all six teachers per token. Predict what happens to cost and to agentic accuracy if you give them the oracle domain label instead, and explain the failure modes the paper attributes to label-free routing.'
+    covers:
+      - 'Scoring six teachers raises teacher forward share from 5–12% to 23–39% of training time and total cost to 1.27–1.94× OPD (Sampled); an oracle label returns them to one teacher per token.'
+      - 'Out-of-domain dilution: MOPD-Router gives the matched teacher only 16.6–27.2% mean weight on ALFWorld.'
+      - 'Calibration drift: 9B TrustMOPD freezes displacement scales on long early rollouts; as ALFWorld turns shrink from 308.0 to 12.8 tokens the matched weight falls from 47.3% to 3.5%.'
+      - 'With labels, both reduce toward routed OPD, so the remaining difference isolates their per-token signal.'
+  - type: design
+    q: 'You have a fixed TPU budget to merge math, code, instruction-following and two tool-use agents into a 4B student. Which MOPD objective and evaluation plan would you choose, and what would you monitor during training?'
+    covers:
+      - 'Start from routed sampled-token or student-top-K OPD: near the composite at the lowest cost; avoid full-pool routing unless domain labels are unavailable.'
+      - 'At an equal training budget, routing runs at 4B and 9B finish only 140–160 of 300 steps.'
+      - 'Evaluate checkpoints during training, not only at the end, with per-domain and agentic scores separate from single-turn means; watch action-format validity and turn length.'
+      - 'Keep the best checkpoint by held-out validation, because late regressions and mid-run dips are reported.'
+---
+
+**Intuition.** Frontier labs train one specialist teacher per domain and merge them by on-policy distillation (OPD). Academic OPD work mostly uses one teacher. This paper asks: in a fair multi-teacher setting, do the newer objectives beat the plain one? On final averages, mostly not. The differences show up in training speed, stability, cost and multi-turn agent tasks.
+
+**Source:** [Zhong, Zheng, Li et al., arXiv v1](https://arxiv.org/html/2612.36522v1), December 22, 2026 (UTC and IST). **First pass:** read §3 and §4–6 with Table 1 and Figure 3; skim Appendix C.1–C.2 for cost; skip the per-checkpoint tables in D.4.
+
+## The setup
+
+Multi-teacher on-policy distillation (MOPD, see the [MOPD page](/learning-stack/rl/pedagogy/mopd/)) starts from one student. At each step it picks a domain, the student generates its own responses, and that domain's frozen teacher scores the student's tokens. The basic objective is reverse KL, $\mathrm{KL}(\pi_\theta\,\|\,q_d)$. In the sampled-token form each sampled token gets the per-token advantage $\log q_d(y_t) - \log \pi_\theta(y_t)$. No environment reward is used.
+
+Here every student starts from a Qwen3.5 backbone (2B, 4B, 9B). Six teachers per size are trained from that backbone with domain-specific GRPO: math, code, instruction following (single-turn) and ALFWorld, WebShop and Search-QA (multi-turn agents). Each run lasts 300 steps and cycles through the domains, giving 50 updates per domain, with 32 tasks per step. Task streams and hyperparameters are identical across methods.
+
+The **teacher composite reference** is not one model. It evaluates each specialist on its own domain's benchmarks and averages those 14 scores. It asks how well one student can match six separate experts.
+
+**Ten methods in three families.**
+- *Standard OPD:* OPD (Sampled) and two top-K forms. Student Top-K and Teacher Top-K match distributions renormalised over the student's or teacher's top K = 32 tokens.
+- *Single-teacher methods applied to MOPD:* ExOPD (reward extrapolation against a reference), EOPD and AOPD (entropy- or advantage-gated forward-KL or imitation) and vOPD (control-variate baseline).
+- *Dedicated MOPD:* Latent-MOPD (hidden-state alignment, then token distillation) and two label-free routers, MOPD-Router and TrustMOPD, which weight all six teachers per token.
+
+## Worked example: why the top-K support matters
+
+Illustrative numbers, not from the paper. Over three tokens a, b, c the student has p = (0.5, 0.3, 0.2) and the teacher has q = (0.1, 0.2, 0.7). The full reverse KL is $0.5\ln 5 + 0.3\ln 1.5 + 0.2\ln(2/7) \approx 0.80 + 0.12 - 0.25 = 0.68$. If the student samples a, its advantage is $\ln(0.1/0.5) \approx -1.61$, so a is pushed down.
+
+With K = 2, the **teacher** top-2 is c and b. Renormalised in (b, c) order, the student has (0.60, 0.40) and the teacher (0.22, 0.78). The loss reshuffles b and c but never looks at a, which holds half the student's mass. The **student** top-2 is a and b: the student has (0.625, 0.375) against the teacher's (0.33, 0.67), so a is pushed down. This is the authors' "candidate-support mismatch" explanation for Teacher Top-K's Search-QA collapse.
+
+## The three findings (author-reported)
+
+The abstract states them as follows. (i) Basic MOPD "already approaches the teacher composite reference, leaving limited room to improve final accuracy." (ii) Similar final scores mask differences in convergence speed, stability and multi-teacher compute cost. (iii) Near-identical single-turn performance hides sharp divergence and severe degradation on multi-turn agentic tasks.
+
+| Comparison (step 300, 14-benchmark equal-weight mean) | 2B | 4B | 9B |
+|---|---|---|---|
+| Pretrained backbone | 31.51 | 53.58 | 59.28 |
+| Teacher composite | 52.44 | 69.50 | 72.11 |
+| OPD (Sampled) | 51.01 | 70.03 | **72.30** |
+| OPD (Student Top-K) | 52.27 | 69.99 | 71.29 |
+| ExOPD | **52.55** | 70.31 | 69.62 |
+| TrustMOPD | 49.56 | **70.36** | 69.07 |
+| MOPD-Router | 46.21 | 62.49 | 65.15 |
+| OPD (Sampled) training cost (TPU-hours) | 88.7 | 152.2 | 206.1 |
+
+- **Final accuracy.** Averaged over the three sizes, OPD (Student Top-K) and OPD (Sampled) score 64.52 and 64.45, within 0.23 of the 64.68 composite. The best per-size margin over the strongest standard baseline is 0.28 (ExOPD, 2B), 0.33 (TrustMOPD, 4B) and zero at 9B.
+- **Rankings move with size.** ExOPD ranks first at 2B and eighth at 9B. TrustMOPD ranks first at 4B and ninth at 9B. EOPD and vOPD trail OPD (Sampled) by 4.66 and 4.84 at 2B.
+- **Speed and stability.** AOPD has the best trajectory AUC, the mean over 15 checkpoints (62.60), despite ranking fifth at step 300. OPD (Sampled) is seventh by AUC. At 2B, Latent-MOPD leads at step 280 and then drops 4.87 points by step 300.
+- **Single-turn and agentic scores.** On the 11 single-turn benchmarks, all methods except MOPD-Router span only 0.26 points (three-size means). The three agentic benchmarks span 16.10 points, from 40.55 (MOPD-Router) to 56.65 (OPD Student Top-K). Failure modes: 2B EOPD and vOPD drop to 0.00 on WebShop because they omit the required brackets in actions, and ExOPD falls to 44.64 on 9B ALFWorld.
+- **Cost.** The total is 12,915.4 TPU-hours: 5,171.5 for training and 7,743.9 for evaluation. At matched step counts, matched-teacher methods without reference scoring cost 0.97–1.10× OPD (Sampled); ExOPD's reference scoring adds up to 18% overhead. Full-pool routers cost 1.27–1.94×, and at an equal budget the 4B and 9B routing runs finish only 140–160 steps.
+
+**Caveats.** Each method has one training run per size (30 runs), so final-score gaps of a few tenths cannot be separated from training noise. Evaluation uses 32 seeds on competition math and 4 elsewhere at step 300, while the 15-checkpoint trajectories use 8 seeds on math and one elsewhere. The composite depends on teacher quality and is not a ceiling. Students exceed some agentic teachers, and the 2B ALFWorld teacher scores 0% on three task categories (Appendix B.2). The equal-weight average lets one collapsed agentic benchmark dominate a ranking. All runs use one schedule (cyclic single-domain steps, shared hyperparameters and 300 steps), 2B–9B students and TPU v7x hardware. Frontier pipelines with models over 100B parameters and mixed-domain batches may behave differently, as the authors note.
+
+## What to take away
+
+For a new MOPD method, report against routed sampled-token or student-top-K OPD with a matched budget. Show checkpoint trajectories and agentic results separately, and count teacher-scoring cost. A final single-turn average alone cannot tell these methods apart.
+
+## Connections
+
+- [MOPD](/learning-stack/rl/pedagogy/mopd/) covers the original recipe, its normalised-gap metric and Open-MOPD's token-budget explanation.
+- [On-policy distillation: a map](/learning-stack/rl/pedagogy/opd-map/) places the sampled-token and top-K objectives in context.
+- [OPD recovery, transfer and forgetting](/learning-stack/rl/pedagogy/opd-recovery-transfer/) also argues for per-domain rather than pooled measurement.
+- [Thinking Machines OPD recipe](/learning-stack/rl/pedagogy/on-policy-distillation/) is the single-teacher sampled-token baseline.

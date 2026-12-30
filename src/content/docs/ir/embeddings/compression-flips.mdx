@@ -1,0 +1,127 @@
+---
+title: 'Small Vectors, Lost Meaning: compression flips fine-grained decisions'
+description: Binary codes keep most benchmark quality but reverse many negation decisions. Tiny margins and the angle geometry of sign codes explain which decisions flip, and predict them before compression.
+sidebar:
+  label: Compression Flips
+paper:
+  kind: paper
+  authors: 'Muhammad Imran, Tayyab Rasheed, Carlos Gómez-Rodríguez'
+  year: 2026
+  arxiv: '2612.43014'
+  links:
+    paper: https://arxiv.org/abs/2612.43014
+    site: https://arxiv.org/html/2612.43014v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/matryoshka]
+  tags: [dense-retrieval, compression, binary-quantization, negation, evaluation]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'A query has cosine 0.50 with its relevant document and 0.48 with a negated twin; the two documents have cosine 0.95. Using the random-hyperplane model, estimate the expected 1-bit margin, its standard deviation and the flip probability with 1,024 sign bits, then with 4,096 bits.'
+    covers:
+      - 'Angles are about 1.047, 1.070 and 0.318 rad; the expected binary margin is (2/π) × 0.0229 ≈ 0.0146, smaller than the float margin of 0.02.'
+      - 'Per bit, P(+1) ≈ 0.054 and P(−1) ≈ 0.047, so the per-bit variance is about 0.101.'
+      - 'With 1,024 bits the margin SD is 2√(0.101/1024) ≈ 0.020, so z ≈ 0.73 and the flip probability is about 0.23.'
+      - 'With 4,096 bits the SD halves to about 0.010, z ≈ 1.47 and the flip probability falls to about 0.07.'
+  - type: mechanism
+    q: 'Why do binary codes shrink query–document margins (slope below 1) but stretch the margins of near-identical passage comparisons (slope above 2), and why does that make NevIR flip more than CondaQA despite larger full-precision margins?'
+    covers:
+      - 'Binary cosine ≈ 1 − 2θ/π, so its local derivative with respect to cosine c is (2/π)/√(1 − c²), below 1 for c under 0.77.'
+      - 'Queries and documents sit at moderate cosines (0.33–0.84), where angle gaps are compressed; CondaQA texts sit above 0.94, where they are stretched.'
+      - 'Reported binary slopes are 0.75 for NevIR versus 2.97–3.43 for CondaQA, so the CondaQA stretch partly offsets the added noise.'
+  - type: critique
+    q: 'The angle model assumes sign bits behave like independent random hyperplanes. Where does this assumption break in practice, and what experiment would show whether a failure of the assumption, rather than semantics, explains an encoder''s unexpected flip rate?'
+    covers:
+      - 'A strong common direction fixes many bits; the paper reports about 70% of e5-large-v2 sign bits fixed by the mean vector, with slope 0.69 versus a predicted 1.05.'
+      - 'Compare plain, rotated and centred codes on the same items; rotation spreads the direction (slope 1.13) and should restore agreement with the model.'
+      - 'Also check bit correlations directly and compare predicted and observed flips at matched margin and cosine.'
+  - type: ablation
+    q: 'If you replace plain sign codes with centred, rotated or asymmetric (float query) 1-bit codes at the same storage, what should happen to benchmark retention and to NevIR flips, and why does the angle account predict that?'
+    covers:
+      - 'Centring helps encoders with a shared direction on benchmarks (e5-large-v2 retention 0.86 to 0.95) but NevIR flips stay at about 0.29–0.30.'
+      - 'Rotated codes and product quantization reduce NevIR flips only slightly; asymmetric codes nearly match PQ at no extra storage.'
+      - 'Flips depend on the angles between texts and the number of bits, which a different 1-bit code barely changes.'
+  - type: design
+    q: 'A clinical RAG index''s hot in-memory vector store must fit 32× compression (separate cold storage is available for rescoring), and its corpus holds near-duplicate notes that differ by negation or dosage. Design the index and a pre-deployment check, stating what you would accept as safe.'
+    covers:
+      - 'Use binary codes only as a first stage, keep queries at full precision, and rescore a shallow top-k (about 20) with int8 vectors from cold storage; total vector storage is then 1 + 8 = 9 bits per coordinate, about 3.6× compression overall, so state that cost.'
+      - 'Measure flip rates on a few hundred in-domain minimal pairs next to a coarse control of the same comparison type, not only nDCG.'
+      - 'Use full-precision margins and the angle model to flag at-risk decisions before building; count both directions of flips, not net accuracy.'
+      - 'Check answer changes on questions that float32 retrieval gets right, since overall accuracy can hide losses.'
+  - type: research
+    q: 'Negation fine-tuning widens margins but cuts SciFact nDCG@10 by 13–28 points. Pitch a project that protects compressed fine-grained decisions without this generality cost.'
+    covers:
+      - 'Hypothesis example: a compression-aware loss that adds a margin target only under simulated sign or rounding noise preserves general ranking.'
+      - 'Minimal experiment: fine-tune one encoder with and without the noise-aware term; report NevIR binary flips, confident reversals and BEIR nDCG@10.'
+      - 'Falsifier: flips fall only when general nDCG falls by a similar amount, or the angle model shows margins grew uniformly.'
+---
+
+**Intuition.** Benchmarks average over many coarse decisions, such as "is this document on topic?". Those rest on wide similarity margins that compression barely touches. A minimal pair, such as a document and its negated twin, rests on a margin one or two orders of magnitude smaller. Compression adds noise that ignores meaning, so the narrow decisions flip while the average barely moves.
+
+**Source:** [Imran, Rasheed, Gómez-Rodríguez, arXiv v1](https://arxiv.org/html/2612.43014v1), December 26, 2026 (UTC; December 27 in IST). **First pass:** read §3.2 (flip rate and the "theory of the codes"), Table 2 and §4.2; skim RQ4–RQ5 and Appendix D.
+
+## Count flips, not accuracy
+
+A **triple** $(a, p, n)$ is passed when the anchor $a$ is closer to the meaning-preserving text $p$ than to the meaning-changing text $n$. With cosine $s$, the margin is $m = s(a,p) - s(a,n)$. The **flip rate** is the share of decisions that compression reverses, with ties counting half:
+
+$$
+\mathrm{FR} = \tfrac{1}{N}\textstyle\sum_i \lvert c_i^{\text{comp}} - c_i^{\text{full}} \rvert .
+$$
+
+Accuracy only shows the net balance. When a set is near chance, compression can break as many correct decisions as it repairs, and accuracy stays flat. On NevIR, about 15% of items go from right to wrong and 12% go back, so accuracy falls by only 3.3 points.
+
+The fine-grained sets cover negation and negation scope (CondaQA), negation in retrieval (NevIR), exclusion (ExcluIR), number edits and antonym swaps. **Same-metric controls** are coarse triples scored the same way. One control reuses NevIR's queries, documents and prompts but removes the negation contrast. The study crosses ten encoders (eight open, from 110M to 8B parameters, plus two OpenAI models) with 57 settings. These are 44 combinations of width and float32, int8, int4 or 1-bit precision, plus 13 alternative 1-bit codes.
+
+## Why sign codes hurt retrieval decisions most
+
+A sign code keeps one bit per coordinate. For random hyperplanes, two vectors at angle $\theta$ disagree on a bit with probability $\theta/\pi$, so binary cosine $\approx 1 - 2\theta/\pi$. Its slope with respect to full-precision cosine $c$ is
+
+$$
+\frac{d}{dc}\Bigl(1 - \tfrac{2}{\pi}\arccos c\Bigr) = \frac{2/\pi}{\sqrt{1-c^2}},
+$$
+
+which is below 1 for $c$ under about 0.77. Queries and documents are only moderately similar (mean cosine 0.33–0.84 across encoders), so binary codes **shrink** their gaps. CondaQA's near-identical passages (cosine above 0.94) have their gaps **stretched**. For a triple, the expected binary margin is $\tfrac{2}{\pi}(\theta_{an} - \theta_{ap})$. Each bit contributes $+1$ or $-1$ with probabilities set by $\theta_{ap}, \theta_{an}, \theta_{pn}$, which gives a variance and a normal-approximation flip probability. **Nothing is fitted.**
+
+Scalar codes (int8, int4) round each coordinate to a grid of step $\Delta$. When two candidates differ by $\delta$ smaller than $\Delta$ in a coordinate, much of their rounding is shared and cancels. The variance of the remaining error difference is $\Delta^2 f(1-f)$, where $f = \delta/\Delta$. Near-identical texts therefore share most of their rounding, which is why int8 rarely changes their decisions. Rounding can also make the two codes identical (a tie), which removes the difference.
+
+### Worked example (illustrative numbers, computed here)
+
+Let $\cos(q, d^+) = 0.60$, $\cos(q, d^-) = 0.59$, and let the twins have $\cos(d^+, d^-) = 0.98$. The float margin is $0.01$.
+
+- Angles: $\theta_{ap} \approx 0.927$, $\theta_{an} \approx 0.940$, $\theta_{pn} \approx 0.200$ rad. The difference is $0.0124$.
+- Expected binary margin: $\tfrac{2}{\pi} \times 0.0124 \approx 0.0079$. That is about 4 net bits out of 1,024, because the margin equals $2 \times$ net bits $/1024$.
+- Per bit, $P(+1) = (0.0124 + 0.200)/2\pi \approx 0.0339$ and $P(-1) \approx 0.0299$. The variance is about $0.0637$, so the margin SD is $2\sqrt{0.0637/1024} \approx 0.0158$, or about 8 bits.
+- $z \approx 0.0079/0.0158 \approx 0.50$, so $P(\text{flip}) \approx \Phi(-0.50) \approx 0.31$.
+
+A coarse competitor at cosine 0.45, with $\cos(d^+, d^-) = 0.5$, gives an expected margin of about 0.113, an SD of about 0.036, $z \approx 3.1$ and a flip probability of about 0.001. The real NevIR item in the paper's Table 6 (bge-large-en-v1.5) shows the same pattern. Its float margin is $+0.0097$ and its binary margin is $-0.0156$, which is 8 bits in 1,024.
+
+## Author-reported results
+
+Eight open encoders; binary means 1 bit at full width (32× smaller than float32).
+
+| Finding | Author-reported value |
+|---|---|
+| Benchmark retention, binary | median 0.966 (86–99% across encoders) |
+| NevIR flip rate, binary | 0.304 [0.263, 0.336]; CondaQA 0.107–0.120; controls 0.000–0.070 |
+| Confident NevIR reversals, binary | 18% of above-median-margin correct decisions, versus at most 3% on other sets |
+| Median full-precision margin | NevIR 0.006, CondaQA 0.002; coarse controls 0.116–0.414 |
+| Parameter-free prediction | angle model r = 0.99 over 288 conditions; rounding model r = 0.98 over 360; r = 0.995 over all 648 |
+| Pooled flip odds, binary (query–doc vs negation) | 3.46 vs 1.11; about 0.96 query–doc once the theory is controlled |
+| NevIR recall@1: float32 / binary / + int8 rescoring | 0.236 / 0.192 / 0.233 |
+| LLM answers changed (Qwen2.5-7B, 600 CondaQA questions) | 12.8% binary; 1.7% with int8 rescoring |
+| Accuracy where float32 retrieves the gold passage | 0.709 float32 vs 0.615 binary |
+| Negation fine-tuning (bge-large, e5-large) | margins 9–20× wider; binary flips 9–15% instead of 30–35%; SciFact nDCG@10 down 13–28 points |
+
+Full-width int8 kept aggregate performance on every set, yet still changed about 0.6% of decisions on average across encoder–set conditions (Table 3). Rescoring the top 20 binary candidates with int8 vectors recovers 73%, 72% and 91% of the full rescoring gain on SciFact, NFCorpus and NevIR. A gate based on the angle model can choose each query's rescoring depth from Hamming distances alone. The 8B encoder flips less because it has 4,096 sign bits; truncated to 1,024 bits, it flips about as often as the others. Negation itself adds little once margin and comparison type are accounted for.
+
+**Caveats.** The study covers English only, and its controlled minimal pairs and small retrieval indexes hold at most about 105k passages. Two of the test sets are generated, although both were validated by two annotators. NevIR is near chance even at full precision, which the confident-reversal analysis addresses only partly. The answer study uses one generator, with greedy decoding and the top passage, and overall answer accuracy stays the same. The fine-tuning runs use one seed and two encoders. Commercial models may change. Learned compression methods are not tested. "97% retention" refers to median benchmark retention over open encoders, not every encoder.
+
+## Connections
+
+- [Rank-1 Fails First](/learning-stack/ir/eval/rank-1-fails-first/) uses margins to predict first-result failures under dimension reduction. This paper adds controlled minimal pairs and a parameter-free model for quantization.
+- [Bit-aware scaling](/learning-stack/ir/embeddings/bit-aware-scaling/) fits aggregate quality as a function of dimensions and bits; flip rates show what such averages miss.
+- [Post-hoc dimensionality reduction](/learning-stack/ir/embeddings/post-hoc-dim-reduction/) compares truncation and PCA on MTEB averages, without quantization.
+- [Quantize, Repair, Check](/learning-stack/ir/eval/quantize-repair-check/) quantizes ranker **weights** and uses a label-free top-10 overlap check, a decision-level view analogous to this paper's flip rate.

@@ -1,0 +1,78 @@
+---
+title: 'A Second Look at System One: what reranking benchmarks miss'
+description: Reproducing the matched reranker vs. decision-model comparison at 8B, and testing whether corrections for unjudged passages are right rather than merely large.
+sidebar:
+  label: System One, unjudged passages
+paper:
+  kind: paper
+  authors: Michael Iannelli, Alan Ai
+  year: 2026
+  arxiv: '2612.45640'
+  links:
+    paper: https://arxiv.org/abs/2612.45640
+    site: https://arxiv.org/html/2612.45640v1
+  track: ir
+  tier: extended
+  era: frontier
+  prereqs: [decisions/models/jev, evals/methods/umbrela]
+  tags: [relevance-judgments, incomplete-judgments, llm-judges, decision-models, reranking, reproducibility]
+  minutes: 15
+  rubric: { F: 1, S: 1, L: 1, T: 1, Q: 2, R: 1 }
+questions:
+  - type: derive
+    q: 'Binary gains, discount 1/log2(rank+1), cutoff 10. A query has two judged relevant passages. Reranker R ranks them 1 and 2; the rest of its top ten is judged nonrelevant. Decision model K ranks one of them first, has unjudged passages at ranks 2 and 3, and judged nonrelevant passages elsewhere. Compute P@10 and nDCG@10 for both systems with unjudged treated as nonrelevant, then again if both unjudged passages are relevant and the ideal is recomputed.'
+    covers:
+      - 'Official: P@10 is 0.2 for R and 0.1 for K. nDCG@10 is 1.0 for R and 1/1.631 ≈ 0.613 for K.'
+      - 'Completed: four relevant passages, IDCG = 1 + 0.631 + 0.5 + 0.431 ≈ 2.562. K: DCG ≈ 2.131, nDCG ≈ 0.832, P@10 = 0.3. R: DCG ≈ 1.631, nDCG ≈ 0.637, P@10 = 0.2.'
+      - 'The winner flips. R loses score without changing its ranking because the ideal grew, so a shared completed ideal matters.'
+  - type: mechanism
+    q: 'Why can a placebo that never reads the query or passage, and assigns each unjudged passage the mean grade of judged passages with the same top-ten membership, close more of Kev-8B''s gap than a calibrated LLM panel, and why is that not evidence that it is the better correction?'
+    covers:
+      - 'Kev-8B has about 1.7× as many top-ten holes as the reranker, so any positive credit for holes favors Kev. Giving every hole grade 1 closes 67% and 71% of the gap.'
+      - 'Judged passages were pooled because systems retrieved them, so they are likely more relevant than real holes. Group means carry that selection into the fill.'
+      - 'Gap shrinkage measures sensitivity. On known-gap masks the placebo recovers 138–141% of the correction against 102–104% for the panel.'
+  - type: design
+    q: 'You must compare a new decision-model reranker with a dedicated cross-encoder on shallow-pooled BEIR collections. You have one LLM judge and 300 human judgments. Design an evaluation that reports both the official gap and a defensible correction, and that can show the correction is wrong.'
+    covers:
+      - 'Report holes per system in the top ten and hold rankings fixed. Report official, condensed and filled scores with a text-free placebo and a grade-1 baseline.'
+      - 'Spend human labels on a stratified, system-blind sample of real holes by collection, membership and rank. Test grade prediction separately from recovery of a known difference.'
+      - 'Mask judged exclusive passages with hole-like allocation to get a known gap. Show how the result changes across mask allocations and grade conversions, and use multiple assessors.'
+---
+
+**Intuition.** Standard scoring treats an unjudged passage (a *hole*) as nonrelevant. If one system retrieves more holes, it loses score even if those passages are good. A correction can shrink that gap without being right. In the paper, a text-free placebo closed more of the observed gap than the calibrated LLM panel but overshot a known (masked) correction by more; the uncalibrated judges overshot it most.
+
+**Source:** [Iannelli and Ai, arXiv v1](https://arxiv.org/html/2612.45640v1), December 28, 2026 (UTC; December 29 IST). **First pass:** read §1, §5.2–5.5 and Table 6. Skip §6–7 (scoring readouts, calibration and multi-hop wording) on a first read.
+
+## What is being compared
+
+The paper reproduces the matched comparison from "System One Models Are Not Better Rerankers" (arXiv 2610.32318) at 8B. It reranks the BM25 top 100 on DL19–23 and five BEIR collections. The dedicated reranker is Qwen3-Reranker-8B. **Kev** (Palmer, 2026) is a separate, open "Jev-like" family of decision models built on Qwen3.5/3.8 that you can train and run yourself. Jev is TypeSafe's hosted model, which defines the interface. Kev encodes the state once and isolates questions with an attention mask or with separate rows that share a cache. A pointer head compares each option delimiter with a final decide token, and a temperature-scaled softmax turns the scores into probabilities. Kev-8B trains an adapter and the pointer head from Qwen3-8B-Base. Passages are ranked by asking whether each one "answers" the query or is "relevant" to it.
+
+## Three questions, not one
+
+Take official judgments as fixed and fill holes in three ways: a **panel** of two LLM judges (GPT-6.1-terra and Claude Haiku 5.5 with the UMBRELA prompt), calibrated against official grades within each collection; a **placebo** that gives each hole the mean official grade of judged passages with the same membership (reranker top ten only, Kev only, both or neither); and grade 1 for every hole. *Condensed* scoring instead drops holes before scoring, in the style of bpref alternatives. The paper then asks separately: how much does the gap shrink, how well are individual grades predicted, and how well is a *known* difference recovered?
+
+**Illustrative example (our numbers).** Suppose a top ten has relevant passages at ranks 1 and 3, a hole at rank 2, and the query has two judged relevant passages. With $\text{DCG}=\sum_i g_i/\log_2(i+1)$, DCG is $1+0.5=1.5$ and IDCG is $1+0.631=1.631$, so nDCG@10 is $0.920$ and P@10 is $0.2$. If the hole is relevant, the ideal has three relevant passages, nDCG@10 becomes $2.131/2.131=1.0$ and P@10 becomes $0.3$. Condensing promotes rank 3 to rank 2 and also gives $1.0$. Keeping the old ideal would give an impossible $2.131/1.631\approx 1.31$.
+
+## Author-reported results
+
+| Measure (eight collections with judged negatives, Touché v3) | Answers / relevant |
+|---|---|
+| Average nDCG@10 over ten collections, official: Kev-8B vs. reranker 59.0 | 51.1 / 52.7 |
+| Top-ten holes, Kev-8B vs. reranker 1,598 (about 1.7×) | 2,748 / 2,674 |
+| Reranker minus Kev-8B gap, official → panel → placebo (nDCG@10 points) | 8.76 → 4.25 → 2.12 / 7.36 → 3.08 → 1.30 |
+| Share of gap closed: panel, placebo, grade 1 for every hole | 51%, 76%, 67% / 58%, 82%, 71% |
+| Hidden-judgment masks: correction recovered, panel vs. placebo (100% is exact) | 102% vs. 138% / 104% vs. 141% |
+| Signed overshoot toward Kev on masks: raw judges, panel, placebo (points) | +1.39, +0.04, +0.76 / +1.38, +0.08, +0.82 |
+| MSE against one author's blind grades: raw, panel, placebo | .197, .493, .690 / .192, .443, .671 |
+| Remaining gap using author-audit gains (95% CI) | 1.65 [0.34, 2.89] / 0.95 [−0.32, 2.19] |
+
+On Touché, later human assessments scored the calibrated panel above the placebo and the raw judges on grade error (MSE .44, .53 and .59). Neither panel nor placebo was reliably closer to the change in the gap. Those assessors judged 54% of reranker-only holes but 18% of Kev-only holes ("answers"), and the reranker's lead **grew** from 16.2 to 22.3 points. The lesson: **a large correction is not evidence of a correct one.** Grade accuracy and recovering a known difference are separate properties. The raw judges gave the best grades against the author yet overshot the masked correction most. Across 847 public runs, the audit's credit for holes would reverse 20.2% of the 9,105 non-tied run pairs less than two points apart outside Touché with the official ideal DCG held fixed, or 19.6% with a refitted ideal.
+
+**Caveats.** All numbers are author-reported. The sole human assessor knew the hypothesis and agreed with NIST on 8 of 20 DL controls (weighted κ = 0.29). Masks can hide only judged passages, which remain more relevant than real holes, and 28.0% of real Kev-only holes ("answers") are on queries with nothing to mask. Results depend on how masks are allocated: uniform or per-side-capped masks are inconclusive. The common-gain audit estimator was chosen after grading. Touché and DBPedia account for 58–60% of the reduction. The grade-prediction, later-judgment and masking analyses are labeled exploratory. Decider and Jev were run only through hosted endpoints. Passages are truncated to 512 tokens. Separately, asking Decider for "needed" instead of "relevant" evidence raised complete-chain recall@5 on held-out MuSiQue from 58.7% to 73.2%, with the wording chosen on development data.
+
+## Connections
+
+- [Jev and System One models](/learning-stack/decisions/models/jev/) summarizes the original matched-backbone finding that this paper reproduces.
+- [Decision models as judges](/learning-stack/decisions/uses/decision-models-as-judges/) covers how relevance probabilities depend on question wording.
+- [UMBRELA](/learning-stack/evals/methods/umbrela/) is the judging prompt behind the LLM panel.
+- [Hidden positives in code search](/learning-stack/ir/eval/hidden-positives-code-search/) is another case where unjudged relevant items distort comparisons.

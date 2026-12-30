@@ -1,0 +1,130 @@
+---
+title: 'Design Debt in Neural Retrieval: encoders that read like BM25'
+description: Normalize text BM25-style (case folding, stemming, stopword and punctuation removal) before tokenizer training, pretraining and fine-tuning, and small dense, late-interaction and sparse retrievers get both shorter inputs and better recall.
+sidebar:
+  label: Design Debt (Normalization)
+paper:
+  kind: paper
+  authors: Pierre Erbacher, Thibault Formal, Paulo Roberto Moura Junior, Cosimo Rulli, Sebastian Bruch
+  year: 2026
+  arxiv: '2612.31336'
+  links:
+    paper: https://arxiv.org/abs/2612.31336
+    site: https://arxiv.org/html/2612.31336v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/splade-v3, ir/late-sparse/colbert]
+  tags: [tokenization, text-normalization, pretraining, late-interaction, learned-sparse, dense-retrieval, efficiency]
+  minutes: 25
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'A late-interaction index stores fp16 token vectors with no compression. Baseline: 130 vectors per document at 128 dimensions and 10 query tokens. Normalized model: 97 vectors per document at 64 dimensions and 8 query tokens. Compute bytes per document, the storage reduction, how much of it comes from fewer vectors versus smaller vectors, and the reduction in MaxSim vector pairs per query–document pair.'
+    covers:
+      - 'Bytes: 130 × 128 × 2 = 33,280 versus 97 × 64 × 2 = 12,416, a 2.68× ratio or about 63% smaller.'
+      - 'Factorization: halving dimensions gives 2×, fewer vectors gives 130/97 ≈ 1.34×, and 2 × 1.34 ≈ 2.68.'
+      - 'Pairs: 10 × 130 = 1,300 versus 8 × 97 = 776, about 40% fewer (the paper reports 45% on its own averages).'
+      - 'Only the vector-count part comes from normalization; the 64-dimension choice is a separate design decision.'
+  - type: mechanism
+    q: 'At 150M parameters, BM25-style normalization adds 2.6 nDCG@10 for dense retrieval on BEIR-13 but only 0.1 for late interaction. Explain why per-token MaxSim makes a late-interaction model less dependent on normalization than a single [CLS] vector, and why it still pays the full cost of discarded cues.'
+    covers:
+      - 'With MaxSim, each fragment of a split word (k / rem / lin) can still find its best match in the document, so subword mismatches are partly repaired at scoring time.'
+      - 'A single pooled vector must absorb fragmentation inside the encoder; lowercase NQ queries against cased Wikipedia are the paper''s key example (+13.6 dense nDCG@10).'
+      - 'Removed stopwords, quote marks and capitals are gone for every architecture; the paper attributes late-interaction losses on HotpotQA and FiQA to this.'
+      - 'Larger encoders absorb surface variation better, so the net benefit shrinks with scale.'
+  - type: ablation
+    q: 'Normalized sequences are about 1.8× shorter, so at an equal token budget the normalized encoder reads more raw text and masks more raw text per step. How does the paper separate these two confounds from normalization itself, and what does each control leave untested?'
+    covers:
+      - 'Text-matched: a raw-text 17M encoder trained on 36B rather than 20B tokens gains only 0.3 nDCG@10 (38.4 vs 45.2 for N5).'
+      - 'Mask-matched: raw text with 54% masking reaches 38.8, still 6.4 below N5.'
+      - 'Ettin, trained on about 2T raw tokens, stays within 2.3 nDCG@10 of the raw-text baseline and below N5 in most settings.'
+      - 'Both direct controls are 17M dense only; they do not test larger scales, late interaction or sparse retrieval.'
+  - type: critique
+    q: 'Match recall rises from 0.52 to 0.98 under normalization. What makes this intrinsic metric partly circular, what does it still show, and which downstream test would show that the tokenizer gain causes the retrieval gain?'
+    covers:
+      - 'A term is defined as the stemmed N5 form, so recall near 1 from stemming onward is expected by construction (the paper says this).'
+      - 'Still informative: raw-text recall does not improve as the vocabulary grows from 8K to 131K, and precision and entropy are not fixed by the definition.'
+      - 'Swapping tokenizers under a fixed encoder is invalid because separate BPE vocabularies reuse IDs for different pieces. Either keep a shared vocabulary and vary only inference-time preprocessing (an inference intervention), or train each tokenizer with its own embeddings under matched architecture, data, masking and compute (an end-to-end comparison), then relate per-query nDCG changes to recall or fragmentation changes.'
+      - 'Report gains and losses separately for stemming conflations such as useful → use.'
+  - type: design
+    q: 'You build a first-stage retriever for a product-support corpus whose queries often contain case-sensitive part numbers, version strings and short titles such as ''It'' or ''The Office''. You have a 17M-parameter budget for CPU serving. Would you adopt full BM25-style normalization, and how would you validate it?'
+    covers:
+      - 'At 17M the paper''s gains are largest, and shorter inputs reduce encoding cost; this favors normalization.'
+      - 'Stopword and punctuation removal deletes entities and codes such as G-A-Y → g y and it; consider a casefold-only or protected-token variant.'
+      - 'Build query slices for identifiers, titles and negation; compare Recall@100 per slice as well as averages.'
+      - 'Treat reranker recovery as a separate measurement; a candidate missed at first stage cannot be recovered.'
+  - type: research
+    q: 'Propose a follow-up that replaces the fixed N0–N5 ladder with selective or learned normalization, stating a hypothesis, the minimal experiment, and the result that would falsify it.'
+    covers:
+      - 'Hypothesis: keeping surface form only for rare, entity-like or code tokens keeps most N5 recall while avoiding the title and stopword failures.'
+      - 'Minimal run: 17M dense with matched tokens and masking, compared with N1, N4, N5 and the selective variant on BEIR-13 plus a slice of known N5 failures.'
+      - 'Falsified if selective normalization does not beat N5 on the failure slice or loses its BEIR-13 recall.'
+      - 'Repeat at 150M and in late interaction, where N5 gains were smallest.'
+---
+
+**Intuition.** BM25 has always lowercased, stemmed and dropped stopwords: a first-stage retriever needs coarse term matching, not surface form. Neural retrievers inherit cased, lossless subword tokenizers built for general-purpose encoders. This paper calls that *design debt*. It retrains the tokenizer and encoder on BM25-normalized text and asks whether retrieval improves.
+
+**Source:** [Erbacher, Formal, Moura Junior, Rulli and Bruch, arXiv v1](https://arxiv.org/html/2612.31336v1), December 18, 2026 (UTC; December 19 IST). **First pass:** read §1.2, §2.3–2.4, Table 1 and Table 2 in §4.1, and the qualitative failures in §4.3. Skim §5 (the scaled-up Racine models).
+
+## The hypothesis and the normalization ladder
+
+The *Racine hypothesis* states that matching in neural retrievers depends mostly on coarse signals. The argument is about pipelines: the first stage only has to put relevant documents into the candidate set, and a cross-encoder reranker, which sees full text, handles fine distinctions. So the paper treats Recall@100 as a first-class metric alongside nDCG@10.
+
+The ladder is cumulative and is applied identically to queries and documents at every stage:
+
+- **N0:** raw text.
+- **N1:** NFKC Unicode normalization, accent stripping, case folding and split punctuation.
+- **N2:** expanded contractions, split hyphens and British-to-American spelling.
+- **N3:** a Snowball (Porter2) stemmer.
+- **N4:** removal of 33 Lucene stopwords. The negations *no* and *not* are kept.
+- **N5:** punctuation removal, which closely matches a standard BM25 pipeline.
+
+The normalizer is built into the tokenizer, so the model is used like any other.
+
+## Intrinsic tokenizer metrics
+
+Byte-level BPE tokenizers are trained at each level and measured on nine collections. Define a word's *term* as its N5 (stemmed) form. For a query word $w$, $D_\text{tok}(w)$ is the set of documents that contain all of $w$'s tokens, and $D_\text{term}(w)$ is the set that contain any word with the same term:
+
+$$\text{precision}(w)=\frac{|D_\text{tok}\cap D_\text{term}|}{|D_\text{tok}|},\qquad \text{recall}(w)=\frac{|D_\text{tok}\cap D_\text{term}|}{|D_\text{term}|}.$$
+
+**Illustrative example (my numbers).** Suppose 8 documents contain a word stemming to *organiz*. Raw BPE splits *Organisations* into ␣Organ + isations. Both pieces appear in 5 documents, but only 3 of these actually discuss organizations; the other two say *organ* and *civilisations*. Precision is 3/5 = 0.6 and recall is 3/8 = 0.375. At N5, every variant becomes the single token *organiz*, so precision and recall are both 1.
+
+Other metrics are *fertility* (tokens per raw word) and *token-to-term entropy* $H(v)=-\sum_t p(t\mid v)\log p(t\mid v)$, where lower means a token belongs to one term. The paper reports these results at 50K entries:
+
+- **Match recall:** 0.52 at N0, regardless of vocabulary size (0.56 at 8K, 0.52 at 131K). It is 0.70 at N1 and 0.98 from N3 onward, which is partly by construction.
+- **Match precision:** 0.92 at N0 and 0.96 from N1 onward.
+- **Entropy:** 0.41 at N0, 0.16 at N3 and 0.20 at N5.
+- **Fertility:** 1.40 at N0 and 0.77 at N5, so sequences are 45% shorter.
+- **Vocabulary:** the N5 vocabulary holds 35,495 distinct terms, compared with 15,828 for N0.
+
+A 16K N3 vocabulary roughly matches a 50K N0 vocabulary on fertility, precision and entropy.
+
+## Controlled downstream study
+
+Encoders at 17M, 68M and 150M parameters (Ettin/ModernBERT recipe, 50,368 vocabulary) are pretrained on 20B, 40B and 96B tokens of N0 or N5 text. Each is fine-tuned as a dense ([CLS], cosine), ColBERT-style (MaxSim) and SPLADE-style (SPARSEUP recipe) retriever. Author-reported BEIR-13 results:
+
+| Setting | N0 → N5 (nDCG@10 / R@100) |
+|---|---|
+| 17M dense | 38.1 / 55.5 → **45.2 / 62.3** |
+| 150M dense | 50.0 / 64.9 → **52.6 / 67.8** |
+| 17M late interaction | 49.1 / 64.5 → **51.8 / 67.0** |
+| 150M late interaction | 55.6 / 68.6 → 55.7 / 69.4 |
+| 150M sparse | 54.0 / 67.7 → 53.0 / 68.2 |
+| 17M dense controls: N0 on 36B tokens; N0 with 54% masking | 38.4 / 55.8; 38.8 / 55.5 |
+| 17M dense ladder N0 / N1 / N3 / N4 / N5 (nDCG@10) | 38.1 / 43.5 / 43.9 / 45.2 / 45.2 |
+| 150M dense ladder N0 / N1 / N3 / N4 / N5 (nDCG@10) | 50.0 / 52.3 / 52.8 / 53.4 / 52.6 |
+
+Across all nine combinations of scale and architecture, Recall@100 increases. nDCG@10 increases in eight of them; gains shrink with scale, and lowercasing contributes most. On NQ, lowercasing a cased N0 model only at test time recovers about two-thirds of the N1 gain (43.4 → 52.5; N1 reaches 57.4).
+
+**Efficiency.** Document encoding is about 1.6× faster on MS MARCO passages and up to 2.3× faster at 7.9K tokens, where quadratic global attention dominates. Late-interaction indexes store 97 rather than 130 vectors per document. At 17M, sparse models stay 1.8–2.5 nDCG@10 ahead of N0 at every matched pruning level. The scaled-up Racine-late (64-dimensional vectors) reports 58.7 BEIR-15 nDCG@10, 1.5 points above LateOn, with a 61% smaller index on MS MARCO and NQ. That result changes the recipe and dimensions too, so it is not a pure normalization effect.
+
+**Caveats.** All of these are author-reported results on English data. The models do not exceed 150M parameters and are not trained on code or math. The text-matched and mask-matched controls, and the step ladder, are run only for dense retrievers; the controls only at 17M. I did not find seed variance reported for the main tables. At 68M and 150M, late interaction is flat on BEIR-13 and behind on MS MARCO, and 150M sparse loses 1.0 nDCG@10. The large T2-RAGBench gains are attributed mainly to fitting more of a long report within the 512-token limit.
+
+Normalization is lossy. Stopwords can be content (*it* the movie, *will* the document), titles lose their markers (*The Office (US)*), and stemming conflates senses (*useful* → *use*). Normalization can erase case, punctuation and function-word cues needed for case-sensitive entities and exact phrases. It preserves the order of surviving terms, including retained negations such as *no* and *not*.
+
+## Connections
+
+- [ColBERT](/learning-stack/ir/late-sparse/colbert/): MaxSim over N5 tokens behaves more like term matching, while also partly repairing N0 subword splits.
+- [SPARSEUP](/learning-stack/ir/late-sparse/sparseup/) and [SPLADE-v3](/learning-stack/ir/late-sparse/splade-v3/): with normalization, a sparse model's output vocabulary consists of stemmed BM25-like index terms, not folded outputs added afterward.
+- [Cross-encoders implement semantic BM25](/learning-stack/interp/ir/cross-encoder-bm25/): mechanistic evidence that neural relevance reconstructs term-matching structure.
