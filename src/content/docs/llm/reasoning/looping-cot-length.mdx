@@ -1,0 +1,69 @@
+---
+title: 'Does looping shorten reasoning? Separate shared weights from more compute'
+description: Starting tied and untied depth variants from the same function isolates weight sharing at matched per-token FLOPs; paired traces distinguish shorter solutions from fewer long failures.
+sidebar:
+  label: Looping and CoT length
+paper:
+  kind: paper
+  authors: Xiaoyang Chen, Zefeng He, Xinyu Zhang, Yunkai Chai, Dehong Zheng, Jingyi Yang, Tong Zhu, Yafu Li, Yun Luo, Yu Cheng
+  year: 2026
+  arxiv: '2612.45939'
+  links:
+    paper: https://arxiv.org/abs/2612.45939
+    site: https://arxiv.org/html/2612.45939v1
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/looped-transformers]
+  tags: [looped-transformers, chain-of-thought, weight-tying, ablation]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In the 100-pair worked example, give each common-correct pair twice the weight of any other pair. What is the new weighted mean length change, and what share now comes from correctness flips?'
+    covers:
+      - 'The total weight is 140. The net weighted sum for correctness flips remains −170,000 tokens; common-correct now contributes −80,000 to the weighted sum.'
+      - 'Divide −250,000 by 140 to get about −1,786 tokens per pair. Net flips explain 170,000/250,000 = 68% of the shortening.'
+  - type: mechanism
+    q: 'Two depth variants start with equal forward functions. Why does one optimizer step need not preserve equality when one variant ties the weights and the other does not?'
+    covers:
+      - 'The tied parameter receives the sum of gradient contributions from all passes. Each untied copy receives its own pass contribution.'
+      - 'The forward compute is initially the same, but optimization and unique parameter storage differ. Pass copies can specialize after training.'
+  - type: ablation
+    q: 'To test whether tying itself helps accuracy, which comparison should you run on a non-looped starting checkpoint, and why is Vanilla versus Shared insufficient?'
+    covers:
+      - 'Compare cloned untied Growth against Shared given the same topology, initial predictions, executed depth and SFT recipe.'
+      - 'Vanilla runs a single core pass, changing depth, extra cross-pass machinery and per-token compute as well as reuse.'
+  - type: critique
+    q: 'Why does a common-correct, natural-end comparison strengthen the length claim without proving that the model internalized the missing reasoning steps?'
+    covers:
+      - 'Restricting to traces that both solve and terminate naturally reduces accuracy-mixture and truncation effects.'
+      - 'It conditions on a model-dependent subset; sampled trajectories are not the same latent computation even on the same question.'
+      - 'A shorter trace does not measure where or how the necessary reasoning occurred.'
+  - type: design
+    q: 'You have a fixed serving memory budget but can spend more sequential FLOPs. How would you test whether tied depth is preferable to untied depth or a stronger single-pass model?'
+    covers:
+      - 'Use separate iso-memory and iso-per-token-compute comparisons; measure effective depth, total tokens, peak memory and actual time to a correct answer.'
+      - 'Report accuracy and token length for common-correct, natural-end pairs and for all examples, under at least two generation caps.'
+---
+
+**Intuition.** A shared block can run twice without storing twice as many weights. That changes compute per generated token even if model size hardly grows. If more questions now get answered correctly before the token cap, the average answer can shrink without a change in how the model writes successful solutions.
+
+**Source:** [Chen et al., arXiv v1](https://arxiv.org/html/2612.45939v1), December 29, 2026 (UTC and IST). **First pass:** read Figure 2, Tables 1–2 and §6.2; defer the output-format audits to a second read.
+
+## Compare two copies of the same function
+
+For a pretrained looped model, keep one shared block or copy it into independent stacks, one per pass (**Expanded**). For a standard backbone, compare one-pass **Vanilla**, a **Shared** loop retrofit, and an untied **Growth** version of the same retrofit. Shared and untied counterparts start from identical pass weights and forward outputs at matched executed depth and per-token FLOPs. Vanilla is not this control: it applies less computation and lacks the extra pass machinery.
+
+The two versions leave their common initialization differently. If $g_r$ is the gradient contributed by pass $r$, a tied block receives $\sum_r g_r$, whereas pass $r$ of an untied block receives $g_r$. Tying constrains the parameter space and reduces weight storage; equal per-token FLOPs do not imply equal weight memory or equal latency.
+
+## Decompose the length change
+
+Pair traces by benchmark, question, and sample index. Split the mean length difference into wrong-to-correct, correct-to-wrong, both correct, and both wrong. Each group's contribution is its fraction of the total weight times its mean change; the paper gives the six benchmarks equal aggregate weight. In a toy 100-pair example, 20 wrong-to-correct pairs shrink by 10,000 tokens, five reverse flips grow by 6,000, 40 both-correct pairs shrink by 1,000 and 35 both-wrong pairs stay fixed. The mean falls by 2,100 tokens, of which 1,700 (about 81%) comes from the net correctness flips.
+
+Across the seven matched-FLOP comparisons, the authors report higher macro accuracy and shorter overall responses for all seven untied models. In six Vanilla-to-retrofit or Vanilla-to-Growth comparisons, net correctness flips account for **61.8–91.9%** of aggregate shortening. The paper also examines pairs where both variants answer correctly and end naturally rather than hitting the generation cap: more depth can still shorten responses there, but no consistent advantage from tying appears. These are math-heavy post-SFT experiments with sampled outputs, not a pretraining comparison or a causal test of latent reasoning. Pairing controls problem composition, not decoding noise.
+
+## Connections
+
+- [Looped transformers](/learning-stack/pretraining/architecture/looped-transformers/) separates effective depth from independent parameters.
+- [Looped self-assessment](/learning-stack/llm/reasoning/looped-self-assessment/) compares spending extra compute as depth with spending it on more tokens.

@@ -1,0 +1,73 @@
+---
+title: 'River-1-Base: sparse compute does not make weights small'
+description: Read the training and serving accounts of a 2.66T open-weight MoE separately, and distinguish post-cutoff loss from a matched pretraining comparison.
+sidebar:
+  label: River-1-Base
+paper:
+  kind: blog
+  authors: River AI Team
+  year: 2026
+  links:
+    blog: https://river.ai/river-1-base
+    site: https://huggingface.co/riverai-org/River-1-Base
+  track: pretraining
+  tier: core
+  era: frontier
+  prereqs: [pretraining/architecture/deepseekmoe, pretraining/architecture/mla]
+  tags: [mixture-of-experts, long-context, pretraining-efficiency, open-weights]
+  minutes: 21
+  rubric: { F: 1, S: 2, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Using the report’s accounting, what would switching from all-BF16 to an idealized one-byte weight representation save in storage, and what would halving training tokens at the original active parameter count do to the 6ND proxy?'
+    covers:
+      - 'One fewer byte per weight saves about 2.66 decimal TB before quantization metadata or packing overhead.'
+      - 'Halving D with N fixed halves the compute proxy to about 2.44e24 FLOPs. Changing storage precision alone does not change the count in that proxy.'
+  - type: mechanism
+    q: 'The router reads an 8,192-dimensional state but each routed expert processes a 4,096-dimensional representation. Why can that reduce the dispatch payload without changing which inputs inform the router?'
+    covers:
+      - 'Routing decisions can use the full state while all-to-all token dispatch carries its projection.'
+      - 'At fixed precision and fan-out, the latent payload halves; bytes for metadata, imbalance and shared computation do not halve automatically.'
+  - type: critique
+    q: 'What can lower bits per byte on recently authored code establish about two base models, and why does adding LoRA-recovered post-trained models with estimated token counts weaken a compute-efficiency claim?'
+    covers:
+      - 'Same text and byte normalization help address tokenizer differences; cutoff and overlap filters reduce but do not prove away contamination.'
+      - 'Recovery is not access to the original base checkpoint; an assumed token count moves a comparator horizontally on the chart.'
+      - 'Keep base-to-base and recovered-model comparisons separate and report scoring windows and numerical precision.'
+  - type: design
+    q: 'You have enough GPU memory for the packed non-Engram weights but not the embedding lookup tables, and need to serve several one-million-token requests. How would you test whether host offload is viable?'
+    covers:
+      - 'Budget host memory, per-request global and local KV state, runtime buffers and packed routed weights separately.'
+      - 'Measure prefill, decode and tail latency under concurrency while checking cache precision and lookup-link bandwidth.'
+  - type: connect
+    q: 'How does comparing published model FLOPs utilization with run-wide training cost change when the reported goodput is a steady-state median rather than a whole-run aggregate?'
+    covers:
+      - 'MFU describes realized model work relative to a stated peak under a precision convention. Steady-state goodput omits some run-wide downtime or interventions.'
+      - 'Compare common accounting boundaries and hardware arithmetic before translating into time or cash; use billed GPU-hours for actual cost when available.'
+---
+
+**Intuition.** An expert model can store trillions of weights but touch far fewer on one token. The unused experts still have to live somewhere. A large lookup table adds capacity with little arithmetic, but puts bytes on a different memory path. Neither parameter count alone tells you what serving costs.
+
+**Source:** [River AI launch report](https://river.ai/river-1-base), December 31, 2026, and its [Hugging Face model card](https://huggingface.co/riverai-org/River-1-Base). This is an open-weight **base checkpoint**, not a chat release; the [River license](https://huggingface.co/riverai-org/River-1-Base/blob/main/LICENSE) includes a naming condition on distributed modified models. **First pass:** read the architecture, efficiency accounting and evaluation definitions before the score tables.
+
+## Three different resource budgets
+
+| Budget | Vendor disclosure | What to count separately |
+|---|---|---|
+| Weights | 2.66T total; roughly 5.32 decimal TB on disk | Serving may pack experts at lower precision and keep the large Engram lookup tables in host memory |
+| Token compute | 52.8B active non-embedding matmul parameters; 16 of 1,536 routed experts per layer, plus two shared experts | The total-to-active ratio is about 50.4, not the routed-expert choice ratio of 96 |
+| Context state | 46 windowed GQA layers and 16 global projected-MLA layers | Local layers have a 2,048-token window; global layers retain all positions, even though each cached vector is small |
+
+The router selects experts from the full-width representation; a separate projection halves the width of the dispatched activation. This reduces activation payload under a fixed routing pattern, not all communication. In the published example, FP8 global KV uses 576 bytes per stored token **per global layer**. Thus 16 layers at 1,048,576 tokens consume 9 GiB for global KV alone under that layout, before local caches, beams or runtime buffers.
+
+## Compare the accounting, not the headlines
+
+With 15.42T training tokens, the report's proxy $6N_{\mathrm{active}}D$ gives about $4.89\times10^{24}$ FLOPs, not an instruction trace or hardware bill. River reports **57.3% sustained BF16-equivalent model FLOPs utilization** at 16K on **2,304 GB300s** and **97.7% median rolling 24-hour goodput** at steady state (reported **89.7%** across active stages). Its roughly **1.38M GPU-hours** are converted to about **7.5 million USD** at an illustrative market rate, not disclosed cash spend.
+
+For evaluation, bits per UTF-8 byte normalize likelihood across tokenizers on the same text. The post-cutoff set is vendor-assembled; time and overlap controls are not proof of zero contamination. Comparisons to post-trained checkpoints, some with separate LoRA recovery variants, are not matched base-to-base comparisons. Some horizontal compute entries in the report assume undisclosed training token counts. Released weights and a numerical contract make independent checks possible, though they do not reproduce the entire training run.
+
+## Connections
+
+- [DeepSeekMoE](/learning-stack/pretraining/architecture/deepseekmoe/) for fine-grained routing and shared experts.
+- [MLA](/learning-stack/pretraining/architecture/mla/) for separating latent KV storage from projected attention computation.
+- [DeepSeek-V4](/learning-stack/pretraining/reports/deepseek-v4/) for another split between training capacity and long-context serving cost.

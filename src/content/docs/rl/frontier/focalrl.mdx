@@ -1,0 +1,72 @@
+---
+title: 'FocalRL: assign credit at a repairable decision'
+description: Branch from an identified failure with a shared prefix, score short repairs locally, and keep full-trajectory outcome supervision.
+sidebar:
+  label: FocalRL
+paper:
+  kind: paper
+  authors: Shengda Fan, Zihao Tang, Shengze Huang, Murong Ma, Haizhen Huang, Weiwei Deng, Yeyun Gong, Jian Jiao, Yankai Lin
+  year: 2026
+  arxiv: '2612.37570'
+  links:
+    paper: https://arxiv.org/abs/2612.37570
+    site: https://arxiv.org/html/2612.37570v1
+    code: https://github.com/microsoft/FocalRL
+  track: rl
+  tier: core
+  era: frontier
+  prereqs: [rl/reasoning/deepseekmath-grpo, agents/agentic-rl/agent-lightning]
+  tags: [agentic-rl, credit-assignment, grpo, search-agents]
+  minutes: 23
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In the worked example, how do the three credit terms change if the trajectory succeeds instead? If the local group adds one more reward of 1, recompute the advantages and explain why an unchanged reward can get a different advantage.'
+    covers:
+      - 'Action credit and history offset stay at +0.3 and −0.4. The sampled residual changes to +0.5, so the trajectory signal is +0.4.'
+      - 'The four local rewards have mean 0.625, yielding advantages −0.625, −0.125, +0.375 and +0.375. Group centering depends on sibling rewards.'
+  - type: mechanism
+    q: 'Why does restarting several samples from the same prefix address a problem that simply shortening every full trajectory would leave in place?'
+    covers:
+      - 'All local samples have the same pre-pivot state, so pre-pivot history cannot account for their relative ranking. Earlier generated tokens incur no local loss.'
+      - 'A local rubric supplies a reward before the final answer; indiscriminate truncation with terminal rewards would often give no useful signal.'
+  - type: ablation
+    q: 'At a fixed pivot and rollout-token budget, how would you separate the contribution of a short horizon from the contribution of the repair rubric?'
+    covers:
+      - 'The paper’s FocalRL-Full comparison changes both horizon and reward. It supports the combined intervention rather than isolating either change.'
+      - 'At the same pivots, retain both local outcomes and terminal continuations when possible; compare matched-budget variants and report judge calls separately.'
+  - type: critique
+    q: 'Which tasks cannot generate focal samples under the paper’s sampling rule, and how could that distort the training distribution?'
+    covers:
+      - 'A failed run needs a successful reference from its own group; all-failure groups yield no focal branch, and all-success groups have no errors to localize.'
+      - 'Coverage can favor tasks the current model nearly solves; plot pivot yield and terminal gains by baseline success rate.'
+  - type: design
+    q: 'A search environment changes between runs and copying a trajectory prefix does not restore tool state. Design a local-repair experiment that distinguishes a changed policy from a changed environment.'
+    covers:
+      - 'Replay against a frozen retrieval snapshot or restore the environment state along with history; log unrepeatable actions.'
+      - 'Measure rubric agreement, continuation cost and full-task outcome on held-out queries. Keep an outcome-only control and charge locator and judge costs.'
+---
+
+**Intuition.** A search agent can take a good recovery step and still fail because it started from a poor state. It can also take an unhelpful step and get rescued later. A single final reward is useful for the whole run but noisy as feedback for any particular turn.
+
+**Source:** [Fan et al., arXiv v1](https://arxiv.org/html/2612.37570v1), December 22, 2026 (UTC and IST); [author code](https://github.com/microsoft/FocalRL). **First pass:** read Eq. 2, Figure 3 and §4.3; defer the environment details.
+
+## Where the wrong sign comes from
+
+Write $V_0$ for initial state value, $V_t$ for expected terminal reward at the current history, $Q_t$ for expected terminal reward after choosing the current action, and $R$ for the sampled terminal outcome. Approximating GRPO's sample group mean with the initial value gives
+
+$$R-V_0=(Q_t-V_t)+(V_t-V_0)+(R-Q_t).$$
+
+The terms are action credit, inherited history offset and downstream sampling noise. For $V_0=0.6,\ V_t=0.2,\ Q_t=0.5,\ R=0$, they are $+0.3,-0.4,-0.5$: the trajectory signal is $-0.6$ even though the action helped in expectation. This is a mismatch for a **sampled** turn; the state-only offset is not an action-dependent gradient bias in an ideal expected score-function update.
+
+## Repair instead of replaying to the end
+
+For a failed run with a successful same-group reference, an LLM locator uses the task, failed trace, ground-truth answer and successful trace to choose a pivot and write a repair rubric. Rollouts branch from the history **before** the error and the shared prefix is not trained on in the local update. A judge scores a short continuation 0 if it fails to avoid the error, 0.5 if it only avoids it and 1 if it also takes a valid corrective step. For one group with local rewards $(0,0.5,1)$ the centered advantages are $(-0.5,0,0.5)$; they are not normalized by the standard deviation in this implementation. Full groups continue to use outcome rewards. The two kinds of groups are centered separately, with the combined loss averaged over training tokens.
+
+The authors report **57.9% versus 43.5%** for FocalRL-9B versus their GRPO baseline on full BrowseComp under the same evaluation setup. Their same-locator, terminal-outcome variant changes both the reward and the rollout horizon, so that comparison does not disentangle them. Local feedback is a surrogate, the locator can be wrong, and all-failure groups do not supply focal branches. A rollout-token comparison is not an accounting of every locator, judge or environment cost.
+
+## Connections
+
+- [GRPO](/learning-stack/rl/reasoning/deepseekmath-grpo/) for group-relative trajectory advantages.
+- [Agent Lightning](/learning-stack/agents/agentic-rl/agent-lightning/) for separating interaction traces from the training update.
+- [SOLO](/learning-stack/agents/agentic-rl/solo/) uses logged trajectories without environment restarts; FocalRL samples new continuations from selected histories.

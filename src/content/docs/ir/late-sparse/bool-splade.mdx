@@ -1,0 +1,73 @@
+---
+title: 'Bool-SPLADE: change the scorer, not the sparse index'
+description: A frozen sparse index can represent a complete match that no signed dot product can put first. Separate requirement scores and alternative branches recover that ranking.
+sidebar:
+  label: Bool-SPLADE
+paper:
+  kind: paper
+  authors: Hua Chen, Ruoxuan Li
+  year: 2026
+  arxiv: '2612.50164'
+  links:
+    paper: https://arxiv.org/abs/2612.50164
+    site: https://arxiv.org/html/2612.50164v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/late-sparse/splade-v3, ir/reasoning/embedding-limits]
+  tags: [learned-sparse, boolean-retrieval, negation, reranking]
+  minutes: 22
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'In the three-slot Soft-AND example, suppose the base linear score gives a partial match two extra points without changing any of its slot scores. How large must μ be for the full match to rank strictly above it?'
+    covers:
+      - 'Subtract the partial’s log sum from the full match’s log sum, obtaining about 5.99 before multiplying by μ.'
+      - 'The full-minus-partial score is about −2 + 5.99μ; require μ above about 0.334. The separation is not unconditional under a changed base score.'
+  - type: mechanism
+    q: 'Why can branch max solve an either-or query even with Soft-AND disabled, and what different failure does Soft-AND solve within a branch?'
+    covers:
+      - 'A max does not add evidence across incompatible alternatives; separate branch scores preserve which requirements occurred together.'
+      - 'Inside one branch, a flat sum lets a strong slot offset a missing one. The capped log term rewards balance and sharply penalizes missing slots.'
+      - 'Neither rescues a qualifying document that was not retrieved for a branch or whose relevant evidence is absent from its vector.'
+  - type: ablation
+    q: 'Design a comparison that attributes a gain to the scoring rule rather than query parsing, token pruning, or first-stage retrieval. What result would weaken the claimed Soft-AND benefit?'
+    covers:
+      - 'Freeze the parse, slot vectors and candidate pool as in §3.1. With branch combination fixed, compare μ = 0 to μ > 0.'
+      - 'Slice by number of mandatory slots and report nDCG plus candidate recall separately. A gain only on one-slot queries would not support the conjunction mechanism.'
+      - 'The paper reports +0.0734 on three-way conjunctions, but +0.0047 overall for μ = 4 versus 0.'
+  - type: critique
+    q: 'In a system that promises strict exclusions, why is a negative sparse weight not enough, even if the parser identifies the correct scope?'
+    covers:
+      - 'A signed penalty can be outweighed by positive terms and sparse expansion can miss the excluded fact or penalize a shared topic word.'
+      - 'Consider an independently verified post-retrieval filter; measure both false exclusions and residual violations.'
+  - type: design
+    q: 'A service has a fixed query latency budget and logs many disjunctions of three branches. How would you spend the candidate budget while separating parser, retrieval and ranking failures?'
+    covers:
+      - 'Compare capped per-branch search with a flat pool and a targeted per-slot union at matched cost; measure branch fan-out and tail latency.'
+      - 'Use an oracle-parse subset, then measure qualifying candidate recall before reranking and rank quality after it.'
+      - 'Use low-confidence parsing or latency as a reason to fall back, and report the performance and coverage of the fallback slice.'
+---
+
+**Intuition.** If a query needs two things, twice as much evidence for one cannot replace the other. A vector can retain evidence for both requirements even when no linear score can put the document containing both at the top. Bool-SPLADE keeps the document vectors and changes how the query is scored.
+
+**Source:** [Chen and Li, arXiv v1](https://arxiv.org/html/2612.50164v1), December 31, 2026 (UTC and IST). **First pass:** read §2.2 and the fixed-parse comparisons in §3.1; skip the parser loss on a first read.
+
+## Two ways a single score loses structure
+
+For three exact slots, take three documents with one unit coordinate each and one document with all coordinates equal to one third. The full match is the mean of the partials. A signed dot product maps means to means: its score on the full match cannot exceed the largest partial score. For query weights $(4,-2,1)$, the partials score $4,-2,1$ and the full match scores $1$.
+
+Instead, use unit slot weights, add their scores, then add $\mu\sum_j\log(\epsilon+\min(s_j/c_j,1))$. Here $s_j$ is the nonnegative match score for requirement $j$, $c_j$ its cap, and $\mu$ controls the adjustment. In the toy example, with unit caps, $\mu=1$ and $\epsilon=0.01$, the shared linear score is 1. The full match scores $1+3\log(0.01+1/3)\approx-2.21$; each partial scores $1+\log(1.01)+2\log(0.01)\approx-8.20$. The cap limits compensation and the log makes an empty slot expensive. Theorem 2.1 uses symmetry and strict concavity of the log to show the separation for any common positive cap in this construction.
+
+For $(A\land B)\lor(C\land D)$, the two full matches $(1,1,0,0)$ and $(0,0,1,1)$ sum to the same vector as the cross-matches $(1,0,1,0)$ and $(0,1,0,1)$. No one linear score can rank both full matches above both cross-matches. With one dot product for $A+B$, one for $C+D$, and the maximum of the two, full matches score 2 and cross-matches 1 before normalization. This does not require Soft-AND.
+
+## What actually changes in retrieval
+
+A learned parser reads the frozen query encoder's hidden states to assign slots and attach them to branches. It expands parallel alternatives but keeps synonym variants pooled in a slot. Each branch retrieves up to 1,000 candidates with a signed sparse dot product. Multi-slot branches rerank those candidates with the capped log adjustment; with multiple branches, the system takes the maximum of normalized scores for branches that retrieved the document. Exclusions are penalties, not guaranteed filters.
+
+On LIMIT+, the authors report mean nDCG@10 of **0.434 → 0.475** and top-result negation violations of **6.0% → 1.0%** across nine backbones when moving from a flat score to structured execution of the same predicted parse. In the scoring-only comparisons, peak-normalized branch max adds **0.1009 nDCG@10** on disjunctions over sum at $\mu=0$. On the same top-1,000 candidates, Soft-AND adds **0.0734** on three-way conjunctions but **0.0047** overall at $\mu=4$. The proofs assume exact slots and candidate inclusion; production gains still depend on parsing, indexed facts, and how far down each branch retrieves. The v1 text promises code and checkpoints rather than documenting their availability.
+
+## Connections
+
+- [SPLADE v3](/learning-stack/ir/late-sparse/splade-v3/) for the underlying sparse representations.
+- [Embedding limits](/learning-stack/ir/reasoning/embedding-limits/) for separating encoding from the geometry of a scoring rule.

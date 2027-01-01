@@ -1,0 +1,70 @@
+---
+title: 'GainRank: rerank for what a search agent has not learned yet'
+description: A cross-encoder learns relevance discounted by coverage from an agent's visit history, without replacing its first-stage retriever.
+sidebar:
+  label: GainRank
+paper:
+  kind: paper
+  authors: Haodong Chen, Shuai Wang, Shengyao Zhuang, Guido Zuccon, Teerapong Leelanupab
+  year: 2026
+  arxiv: '2612.49492'
+  links:
+    paper: https://arxiv.org/abs/2612.49492
+    site: https://arxiv.org/html/2612.49492v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/reasoning/iter, ir/rerankers/monot5]
+  tags: [agentic-retrieval, reranking, novelty, cross-encoder]
+  minutes: 20
+  rubric: { F: 1, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Start from the worked example. If both coverage estimates decrease by the same amount δ while staying valid probabilities, how large would δ have to be to reverse the ranking?'
+    covers:
+      - 'The scores become 0.095 + 0.95δ and 0.52 + 0.65δ, so they would tie at δ = 0.425/0.30 ≈ 1.42.'
+      - 'The smaller initial coverage is 0.20, so δ cannot exceed 0.20. The higher-relevance source cannot overtake by this perturbation.'
+  - type: mechanism
+    q: 'An agent received a useful snippet earlier but never opened it. Why is deduplicating all previously returned results not equivalent to conditioning a reranker on visit history?'
+    covers:
+      - 'A shown document is not necessarily read, so its useful facts can still be novel to the agent.'
+      - 'A never-shown document may be fully redundant with a different visited source; novelty is about useful facts, not IDs.'
+      - 'Visits themselves are an imperfect proxy for what an agent understood or retained.'
+  - type: ablation
+    q: 'How would removing visit history differ from training on relevance-only targets? Explain the experimental controls needed to tell the two explanations apart.'
+    covers:
+      - 'In Table 4, vary the history fields while holding gain labels fixed, or vary the targets while holding full input and training procedure fixed.'
+      - 'The authors report 54.9% without history and 53.9% for relevance-only labels with full input, versus 58.8% for full GainRank on that setup.'
+  - type: design
+    q: 'With only 20 agent turns and a fixed first-stage candidate pool, how would you test whether GainRank just finds evidence earlier or also helps the agent use it?'
+    covers:
+      - 'Log cumulative evidence shown, full documents visited, cited support and final correctness as distinct events.'
+      - 'Use the same agent, pool, turn ceiling and judge; compare relevance versus gain reranking and a control supplying matched evidence directly.'
+      - 'Include reranker compute and visit-history length in the cost, not just agent turns or agent tokens.'
+  - type: critique
+    q: 'Two unseen candidates independently score high because they contain the same missing fact. How would you tell whether explicit within-list diversity beats pointwise gain without squeezing out useful corroboration?'
+    covers:
+      - 'Compare against a set-level or greedy diversity policy with identical pools, budgets and history shown to the model.'
+      - 'Evaluate interchangeable duplicates separately from independent corroboration, unresolved conflicts, and multi-hop coverage.'
+---
+
+**Intuition.** A document can be relevant and still waste the next search result slot. The agent may already have read that fact elsewhere. GainRank asks whether the document has *additional* useful evidence given the agent's history, not just whether it matches the query.
+
+**Source:** [Chen et al., arXiv v1](https://arxiv.org/html/2612.49492v1), December 30, 2026 UTC (December 31 IST). **First pass:** read §3.1–3.2, Table 4 and Figure 3. Skip the larger transfer grid until you have traced which intervention each baseline tests.
+
+## Label once, score during search
+
+At each recorded search step, Qwen3.5-27B separately estimates relevance to the **main question** and whether **all** useful facts in the candidate are already covered by visited documents. It does not see the gold answer. The target $g=p_{\mathrm{rel}}(1-p_{\mathrm{cov}})$ is a soft conjunction of relevance and novelty, not a demonstrated calibrated probability of adding a fact. When the visit history is empty, the target reduces to relevance. As an illustration, a repeat source with $(0.95,0.90)$ scores $0.095$ while a new source with $(0.65,0.20)$ scores $0.52$; the two tie at repeat-source coverage about $0.453$.
+
+The authors fine-tune Qwen3-Reranker-0.6B on these labels. At inference the cross-encoder sees the main question, pre-search reasoning, sub-query and compact visit history (titles and post-visit interpretations), not the larger labeller's full visit-document input. It reranks 100 candidate documents and returns snippets for the top ten; which documents the agent opens is logged separately. Visited documents remain in the first-stage pool. Each candidate is scored against past visits independently, so two unseen candidates in the same list can still repeat each other.
+
+## Read the comparisons at the right budget
+
+The authors report **+7.0 and +8.0 percentage points** in official-judge accuracy versus **no reranking**, averaged across four first-stage retrievers with Tongyi on InfoSeek-Eval and BrowseComp-Plus, respectively. In the BrowseComp-Plus ablation with Tongyi and Qwen3-Emb-0.6B, full GainRank scores **58.8%**, versus **54.9%** for the same gain training without history, **53.9%** for relevance-only targets with full input and **33.3%** for novelty-only targets with full input. The input ablation is not an evaluation of the separately trained ACARe checkpoint.
+
+With ITER-4B and AgentIR-4B as first stages, Figure 3 reports that GainRank surfaces gold evidence earlier than monoT5 and leads at 20 turns, but loses to monoT5 on final answer accuracy at 100 turns. Appearance in a search list is not evidence that the agent used the source. Likewise fewer agent steps do not include cross-encoder cost and do not, on their own, establish lower end-to-end latency. The paper reports two fixed-corpus evaluations and promises code and weights.
+
+## Connections
+
+- [ITER](/learning-stack/ir/reasoning/iter/) learns from trajectory redundancy at the first-stage retriever rather than in a pointwise reranker.
+- [Jev](/learning-stack/decisions/models/jev/) is one of the online proof-of-concept judges; it is not the teacher used to train the final reranker.

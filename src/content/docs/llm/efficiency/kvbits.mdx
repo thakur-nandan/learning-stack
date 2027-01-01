@@ -1,0 +1,61 @@
+---
+title: 'The 2KB Token: attend without rebuilding the KV cache'
+description: A post-training codec shares one int4 token across layers; factoring attention saves reconstruction traffic but does not erase codec or prefill costs.
+sidebar:
+  label: 'KVBits: The 2KB Token'
+paper:
+  kind: paper
+  authors: Lucian Bicsi
+  year: 2026
+  arxiv: '2612.40502'
+  links:
+    site: https://arxiv.org/html/2612.40502v2
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [llm/efficiency/gqa, llm/efficiency/flashattention]
+  tags: [kv-cache, quantization, attention, inference-systems]
+  minutes: 19
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'Suppose every decoded compressed key shares the same additive key bias, and every decoded compressed value shares the same value bias. How do the two biases affect attention when the layer attends only to compressed tokens?'
+    covers:
+      - 'The key bias adds the same query-dependent scalar to every logit, which cancels in the softmax.'
+      - 'The value bias adds once to the output because the probabilities sum to one. This argument does not cover mixing keys with different biases.'
+  - type: derive
+    q: 'For 32,000 compressed tokens, calculate resident code bytes and the logical reads at one layer. How would both tallies change if a hypothetical kernel could use a single scan of the same slice?'
+    covers:
+      - 'Resident codes use 32,000 × 2,048 = 65,536,000 bytes under either kernel.'
+      - 'Logical reads for one layer drop from 49,152,000 to 24,576,000 bytes. This tally omits codec weight reads and does not imply twice the throughput.'
+  - type: mechanism
+    q: 'Why share some latent coordinates across all layers but give each layer a cyclic slice of the rest, rather than letting every layer read the whole code twice?'
+    covers:
+      - 'The shared block can carry reusable features; depth-local slices restrict how much each layer reads and projects.'
+      - 'Wrapping balances latent-coordinate reuse across depth. Restricting the learned code is a model choice, unlike the exact algebraic folding once the code is fixed.'
+  - type: ablation
+    q: 'What comparisons would separate a faster attention kernel, increased cache capacity and amortized codec reads in the reported throughput gains?'
+    covers:
+      - 'At a fixed number of tokens and matched cache bytes, compare direct attention with reconstruction. Use matched-context and matched-batch BF16 as a different control.'
+      - 'Sweep batch and length; report both decode and end-to-end latency, with prefill, codec overhead and peak resident memory included.'
+  - type: design
+    q: 'How would you check whether a codec healed for short-context synthetic generation preserves long reasoning traces with evidence far from the final query?'
+    covers:
+      - 'Run paired frozen-model decodes at several horizons with controlled evidence placement and a matched generation budget.'
+      - 'Report task accuracy, free-running failure modes and memory/latency; retrieval probes alone cannot certify long-form generation.'
+---
+
+**Intuition.** A cache compressor can save capacity but lose speed by reconstructing every old key and value at each layer. KVBits changes what the decode kernel reads: it attends to a shared compressed code and applies the value projection after summing. The model weights stay frozen; the codec is learned separately.
+
+**Source:** [Bicsi, arXiv v2](https://arxiv.org/html/2612.40502v2), December 27, 2026 (v1 December 24). **First pass:** read Figure 1, the matched-batch results and limitations; skip the implementation detail of whitening until the code-space identity is clear.
+
+Suppress bias terms and head indices to expose the algebra. For a layer's slice $z_t$, let reconstructed keys and values be $A z_t$ and $B z_t$. Instead of materializing all $A z_t$, score with $q^\top A z_t=(A^\top q)^\top z_t$. After the softmax, if $p_t$ are attention probabilities, the output is $B\sum_t p_t z_t$ instead of $\sum_t p_t B z_t$. This is exact algebra for the linear components **given** the decoded approximation, not exact attention to the original BF16 cache.
+
+The code has 4,096 int4 coordinates, or **2,048 bytes per compressed token across all layers**. Each layer uses 256 global and 1,280 cyclic, depth-local coordinates. That is 768 bytes per scan, or 1,536 logical bytes per historical token per layer in the two-pass kernel. For the paper's BF16 comparison of 4,096 bytes per historical token per layer, that is about 2.67× less logical cache traffic. Disk/model weights, retained exact tokens and codec matrix reads are separate. The codec learns from frozen-model distributions at chosen positions; it is neither free of supervision nor a new pretraining architecture.
+
+The v2 report finds **1.12–1.32×** faster matched-batch decode than FlashDecoding BF16 on Qwen3-4B on one L4 at 32,000 tokens (batches of 1–3), while the **7.9–9.0×** comparison is attention latency against rebuilding KV at the same compressed footprint. Those are different comparisons. Qwen3-32B scores 49.62 against 49.33 on the reported eight-task LongBench setup, not evidence that compression improves generation generally. The decode results do not imply faster prefill, and the paper does not evaluate long reasoning traces or MoEs. Fixed codec weights and memory traffic matter most at small batches or short contexts.
+
+## Connections
+
+- [DeepSeek MLA](/learning-stack/pretraining/architecture/mla/) also folds projections, but uses latent cache storage per layer learned during model training.
+- [Serving systems](/learning-stack/llm/efficiency/serving-systems/) separates the cache footprint from decode throughput and end-to-end latency.
