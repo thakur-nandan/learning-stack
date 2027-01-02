@@ -4,12 +4,13 @@ description: Follow delayed mixed-depth training, self-distillation across loop 
 sidebar:
   label: Dory2.0
 paper:
-  kind: blog
+  kind: paper
   authors: Faisal Ladhak, Shantanu Acharya, Adi Renduchintala, Brian Chmiel, Santiago Akle Serano, Simeng Sun, Krishna C Puvvada, Boris Ginsburg
   year: 2026
+  arxiv: '2612.47240'
   links:
     site: https://research.nvidia.com/labs/nemotron/dory2.0/
-    paper: https://arxiv.org/abs/2610.12582
+    paper: https://arxiv.org/abs/2612.47240
   track: pretraining
   tier: core
   era: frontier
@@ -47,13 +48,19 @@ questions:
 
 **Intuition.** A deeper model can improve answers by writing more reasoning tokens or by doing more computation *before* each token. Dory2.0 lets one checkpoint repeat a block, then uses its deeper predictions to improve its shallower modes.
 
-**Primary sources:** [NVIDIA release, December 22, 2026](https://research.nvidia.com/labs/nemotron/dory2.0/), [BF16 model card](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16), and [Elastic Latent Recurrence paper, October 8 UTC](https://arxiv.org/abs/2610.12582). That earlier paper presents the training recipe and Koi results, not the December Dory2.0 benchmark suite. **First pass:** read the architecture, depth distillation and cost figures; leave individual benchmark rows for later.
+**Primary sources:** [NVIDIA release, December 22, 2026](https://research.nvidia.com/labs/nemotron/dory2.0/), [BF16 model card](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16), and [Dory2.0 technical report, December 29 UTC / December 30 IST](https://arxiv.org/html/2612.47240v1). The earlier [Elastic Latent Recurrence paper](https://arxiv.org/abs/2610.12582) presents the training recipe and Koi results, not the December Dory2.0 benchmark suite. **First pass:** read the architecture, depth distillation and cost figures; leave individual benchmark rows for later.
 
 ## Keep shallow depth useful
 
 The dense 4B model combines Gated DeltaProduct layers with full attention. An input block and an output block each run once. Between them a 24-layer block runs $k$ times, so depth in layer visits is $28+24k$: 52 at one loop, 76 at two and 124 at four. It is not a FLOP or latency ratio because layer types have different costs. A learned per-token, per-channel gate and a loop-dependent exit gate control how far the current state moves toward the proposed update. Conditioning tells each loop both its progress fraction and the requested budget.
 
 NVIDIA reports 3.5T pretraining tokens at one loop, then 3.5T at mixed depths before context extension. A rotating 10% of data-parallel ranks stay at one loop per mixed-depth microbatch. After supervised and reinforcement learning, a shallow student samples its own responses; the next-deeper teacher scores the sampled tokens. Two- and three-loop teachers use current weights; the four-loop teacher is frozen at the start of distillation. NVIDIA's 13-benchmark average at one loop moves from **38.5 to 43.3**; not every benchmark improves.
+
+## Technical report: separate the schedule and the teacher
+
+In §3.2, each microbatch draws one of four depths uniformly; all non-overridden ranks share that draw. With the nominal 10% rank override, a rank runs one loop with probability $0.1+0.9/4=0.325$ and averages $0.1(1)+0.9(2.5)=2.35$ loops during the mixed phase. That gives $(28+24(2.35))/52\approx1.62$ times the layer visits for that phase, or about **1.31×** across the 7T-token pretraining schedule before context extension. This counts layer executions, not measured FLOPs or elapsed training time.
+
+In §4.3.3, the dynamic ladder scores **59.3** at one loop on the five recipe-selection benchmarks, compared with **57.4** for the single rung and **55.6** for the static ladder. These vendor figures use selected checkpoints on those benchmarks, not the 13-benchmark average above. The dynamic ladder's selected checkpoint is step 94 of a 128-step schedule with optimizer resets; the other two recipes ran only 64 steps. A matched-budget experiment is needed to isolate the effect of moving teachers.
 
 ## Separate compute, cache and cost
 

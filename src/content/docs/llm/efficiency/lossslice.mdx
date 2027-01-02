@@ -1,0 +1,69 @@
+---
+title: 'LossSlice: read the tool output without updating every token'
+description: Trace which upper-layer token updates can affect sparse supervision, and distinguish exact slicing from bounded local replay.
+sidebar:
+  label: LossSlice
+paper:
+  kind: paper
+  authors: Zhiyi Hong, Shilin Li, Shoukun Han, Yuyang Ding, Mingqing Yuan, Juntao Li
+  year: 2026
+  arxiv: '2612.46746'
+  links:
+    paper: https://arxiv.org/abs/2612.46746
+    site: https://arxiv.org/html/2612.46746v1
+    code: https://github.com/ACEEE-1222/LossSlice
+  track: llm
+  tier: core
+  era: frontier
+  prereqs: [llm/efficiency/serving-systems, pretraining/architecture/looped-transformers]
+  tags: [shared-kv, agent-training, sparse-supervision, context-parallelism]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 2, R: 2 }
+questions:
+  - type: derive
+    q: 'Positions 5, 7 and 8 are supervised in one document. With two reader layers left and a causal local radius of one, count the rows needed at their input with exact slicing and with a replay cap of one per span.'
+    covers:
+      - 'Exact expansion reaches 3–5 and 5–8. Count their union only once: six rows, 3 through 8.'
+      - 'Cap one admits positions 4 and 6 in addition to the three supervised rows, so five rows remain. The shared producer keys and values are not dropped.'
+  - type: mechanism
+    q: 'Why can a loss on an assistant token still teach the model to use an earlier tool-output token even when no upper reader updates that earlier position?'
+    covers:
+      - 'The tool-output position contributes keys and values from the lower producer; the assistant position can still attend to them.'
+      - 'That attention path carries gradients to the producers. The missing upper-row updates are irrelevant only if no retained computation reads their outputs.'
+  - type: ablation
+    q: 'How would you test whether slicing helps because supervision is split across many turns rather than because the supervised fraction is small?'
+    covers:
+      - 'Hold sequence length, inputs and supervised count fixed, change only the positions of the loss mask, and compare Full, Tight Span and LossSlice.'
+      - 'Tight Span retains internal gaps and closes most of the gap to exact slicing when all supervised positions are in one final span (Figure 4b).'
+  - type: critique
+    q: 'Why is matching reader logits in real arithmetic not a guarantee of identical runs on a mixture-of-experts implementation with capacity limits?'
+    covers:
+      - 'Exactness requires routing on retained rows not to depend on discarded rows; a shared capacity cap can change who is dispatched.'
+      - 'Even without that coupling, different reduction orders and kernel shapes can change floating-point values. Compare gradients and routing at fixed shapes before attributing differences to the algorithm.'
+  - type: design
+    q: 'Design a sweep for a locally writing reader whose outputs diverge after tool calls when replay is disabled. How would you pick a replay bound?'
+    covers:
+      - 'Use full or exact execution as a reference, vary the bound, and report divergence and task results for post-tool positions separately.'
+      - 'Record retained rows, imbalance and wall time. Vary window size and spacing of supervision; select on held-out workloads rather than assuming one window is universal.'
+---
+
+**Intuition.** A tool response may contain the fact that determines the answer even though none of its tokens are targets for the training loss. If lower layers already wrote its keys and values, higher layers can read the fact without updating the tool token again.
+
+**Source:** [Hong et al., arXiv v1](https://arxiv.org/html/2612.46746v1), December 29, 2026 UTC and IST. **First pass:** read Figure 1, §4.1–4.3 and Table 1; leave the kernel and communication details for later.
+
+## Trace dependencies, not the loss mask alone
+
+Producer layers run on the full input. In a read-only upper layer, each needed query can attend to the shared producer keys and values while the reader only updates supervised positions. In a reader with local writeback, another reader may use its updated rows to build local keys or values. Trace those dependencies backward from the loss. With causal radius $w$ and $d$ reader layers to go, the required inputs extend up to $dw$ positions back from each supervised span, respecting document boundaries. Cap the extension at $B$ before a span to get bounded replay; leaving shared producer memory intact does **not** make this approximation exact.
+
+For supervised positions 5, 6 and 10 in one document, two radius-one reader layers require seven input rows (3–6 and 8–10). A cap of one preceding row per span uses five (4–6 and 9–10). These are input rows, not all queries at every layer: some rows supply local keys and values only.
+
+## Separate exactness from speed
+
+The exact algorithm retains every dependency path and preserves parameter gradients in real arithmetic when other operations are row-wise and routing is independent of dropped rows. A loss on one position can still flow through shared memory to the full producers. Contiguous slicing does not remove gaps between supervised turns; redistribution in context-parallel execution addresses the imbalance when remaining rows cluster on a few devices.
+
+The authors report **1.47× search and 1.37× coding** speedups versus full training over three SFT epochs on Gemma-4-E4B. In the tested DeepSeek-V4.1-Flash setup, one-window replay is **approximate**: it removes 94% of the post-tool prediction divergence from omitting local history and speeds 32K LoRA updates by **1.54×**. Those are separate model and workload regimes. Reader-row reduction does not measure producer, attention or rollout cost, and a one-window approximation is not a general fidelity guarantee.
+
+## Connections
+
+- [Looped Transformers](/learning-stack/pretraining/architecture/looped-transformers/) explains parameter sharing across depth; the same weights can still have different cross-position dependencies.
+- [Serving systems](/learning-stack/llm/efficiency/serving-systems/) separates attention-memory and throughput accounting at inference, rather than training.

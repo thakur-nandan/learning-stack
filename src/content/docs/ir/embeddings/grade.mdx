@@ -1,0 +1,70 @@
+---
+title: 'GRADE: learn which embedding directions to keep'
+description: Fit a relevance-supervised orthogonal projection on frozen vectors and distinguish score retention at a target width from ANN serving cost.
+sidebar:
+  label: GRADE
+paper:
+  kind: paper
+  authors: Jing Miao, Yuren Mao, Yunjun Gao, Yaobo Liang, Ying Zhang
+  year: 2026
+  arxiv: '2612.50340'
+  links:
+    paper: https://arxiv.org/abs/2612.50340
+    site: https://arxiv.org/html/2612.50340v1
+  track: ir
+  tier: core
+  era: frontier
+  prereqs: [ir/embeddings/post-hoc-dim-reduction, ir/eval/fixed-quality-ann]
+  tags: [dense-retrieval, dimensionality-reduction, contrastive-learning, ann]
+  minutes: 25
+  rubric: { F: 2, S: 1, L: 2, T: 2, Q: 1, R: 2 }
+questions:
+  - type: derive
+    q: 'For query (2, 1), relevant item (1, 0) and negative (0, 4), calculate the full dot-product margin and the margin after keeping only the first coordinate. Which term changes the sign?'
+    covers:
+      - 'Take relevant minus negative: the full-space margin is 2 − 4 = −2 and the retained margin is 2 − 0 = 2.'
+      - 'The discarded direction contributes −4. The additive decomposition applies to dot products, not independently normalized cosine scores.'
+  - type: mechanism
+    q: 'Why does a rotation of the retained basis leave ranking unchanged, while projecting the gradient away from that basis can still improve the ranking?'
+    covers:
+      - 'Both compressed vectors rotate together, preserving inner products and norms; the projector UUᵀ is unchanged.'
+      - 'The horizontal gradient moves the span into discarded directions; thin QR re-orthonormalizes without undoing that move.'
+  - type: ablation
+    q: 'At a fixed 64 dimensions, how would you isolate the effect of relevance supervision from the effect of switching from projected dot products to projected cosine?'
+    covers:
+      - 'Compare PCA and learned projections under each scoring rule, with the same frozen encoder and corpus. Keep hard negatives and tuning allowances fixed across learned variants.'
+      - 'Compare exact search first; then tune each ANN index at matched quality so search approximation cannot explain the embedding effect.'
+  - type: critique
+    q: 'Why could a multi-positive loss improve nDCG at one cutoff but fail to preserve evidence coverage at a deeper cutoff? Design an audit to detect that.'
+    covers:
+      - 'The loss rewards total probability assigned to positives, so one high-scoring positive can compensate for another.'
+      - 'Compare recall and per-query losses of distinct judged positives at the served depths, especially for multi-evidence queries and out-of-domain data.'
+  - type: design
+    q: 'Choose a width and index for a million frozen embeddings under a 2 GB serving budget and a tail-latency target. How would you validate your choice?'
+    covers:
+      - 'At 256 dimensions FP32 vectors alone take 1.024 GB; 1024 dimensions take 4.096 GB. Measure peak RSS with the index and build/serving buffers rather than treating vector bytes as the budget.'
+      - 'Compare exact-search ranking loss and matched-retention ANN curves over widths, then recheck throughput and tail latency on a held-out query mix.'
+---
+
+**Intuition.** PCA keeps directions in which the corpus varies most. A retrieval index should instead keep directions that help separate relevant items from plausible alternatives. GRADE learns that projection without changing the encoder.
+
+**Source:** [Miao et al., arXiv v1](https://arxiv.org/html/2612.50340v1), December 31, 2026 UTC and IST. **First pass:** read §III–IV for the geometry and Table I for the serving trade-off; skip the wide-subspace optimizations initially.
+
+## Learn a subspace, not a coordinate system
+
+Compress both queries and documents with $z_x=U^\top x$, where the $k$ columns of $U$ are orthonormal. If $R$ is any orthogonal $k$-dimensional rotation, replacing $U$ by $UR$ replaces each $z$ by $R^\top z$. The dot product and the norms used by cosine are unchanged. What matters is the span, represented by the projector $P=UU^\top$. The Grassmann manifold is the space of such fixed-dimensional spans.
+
+The authors start with corpus PCA and mine hard negatives from frozen embeddings. The per-query loss is the negative log of the summed softmax probability on known positives among that query's positives and sampled negatives. They train separate dot-product and cosine variants. From the ordinary gradient $G$, take the horizontal component $G-U(U^\top G)$, then use thin QR with fixed column signs after the step to restore an orthonormal basis. Export the best development checkpoint by nDCG@10. The corpus is projected once; queries need one matrix-vector product and, for cosine, normalization.
+
+## See what was discarded
+
+For the dot product, $q^\top d=q^\top P d+q^\top(I-P)d$. With query $(1,1)$, positive $(2,0)$ and negative $(0,3)$, the full space ranks the negative first ($3>2$). Keeping only the first coordinate ranks the positive first ($2>0$). The discarded direction contributes $-3$ to the relevant-minus-negative margin. This additive diagnosis does not extend to cosine, which renormalizes after projection and requires nonzero projected vectors.
+
+## Separate ranking from serving
+
+In the authors' evaluation, at 64 dimensions GRADE-cos has the best mean nDCG@10 among tested compression methods on all three encoders across five datasets. On MS MARCO with Qwen3-Embedding-0.6B and IVFFlat, Table I reports **95.32% of full-width test nDCG@10**, **6.17× QPS**, and **4.36 vs. 33.89 GiB peak RSS** at 128 dimensions. The stricter **98% target is a development-set criterion**: GRADE-cos reaches it at width 256 in the paper's comparison, not at 128. These measurements depend on the labels and negatives, encoder, width and ANN settings; they are not assurances for a new domain or a new query mix.
+
+## Connections
+
+- [GeoPres](/learning-stack/ir/embeddings/post-hoc-dim-reduction/) trains a projection to preserve geometry rather than relevance judgments.
+- [Compression flips](/learning-stack/ir/embeddings/compression-flips/) tests which decisions can change even when average retrieval quality barely moves.
